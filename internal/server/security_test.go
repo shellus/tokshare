@@ -189,7 +189,7 @@ func TestSecurityKeysStoredOnlyAsSHA256(t *testing.T) {
 	}
 
 	// 验证大小写与连字符归一登录均正常。
-	rec := doReq(t, srv, http.MethodPost, "/api/v1/session", map[string]string{"key": strings.ToLower(FormatKey(ukey))}, nil, nil)
+	rec := doReq(t, srv, http.MethodPost, "/api/v1/session", map[string]string{"key": strings.ToLower(model.FormatKey(ukey))}, nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("normalized key login failed: %d %s", rec.Code, rec.Body.String())
 	}
