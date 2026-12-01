@@ -5,8 +5,8 @@
 ```text
 各机器                                        服务器
 采集器 ─┐
-账号识别 ├─> 统一事件 -> 本地发件箱 ─HTTPS─> 接入 API -> SQLite
-配额观测 ┘              (每目标一份游标)        查询 API / SSE -> 网页
+账号识别 ├─> 统一事件 -> 本地事件库 ─HTTPS─> 接入 API -> SQLite
+配额观测 ┘              (每目标一份确认状态)        查询 API / SSE -> 网页
 ```
 
 一个 Go 程序，子命令：
@@ -19,7 +19,7 @@
 | `tokshare uninstall` | 还原第三方配置并移除自启 |
 | `tokshare target add/list/remove` | 管理多个目标 |
 | `tokshare status` / `doctor` | 显示采集器、账号、配额来源、各目标上报状态 |
-| `tokshare update` | 升级，校验 SHA-256 |
+| `tokshare update` | 立即检查并升级，或设置 `auto`/`notify`/`off` |
 | `tokshare hook statusline` | 供 statusLine 调用，快速落盘后转发原命令 |
 | `tokshare hook plugin` | App 插件进程入口 |
 
@@ -28,10 +28,54 @@
 ## 客户端
 
 - 配置 `config.yaml` 含 `host_id`、各目标、各工具数据目录覆盖项；文件权限仅当前用户可读。
-- 本地状态库保存文件游标、账号时间线、发件箱。事件先入发件箱再发送，服务端确认后按目标删除。
-- 加入目标时记录 `joined_at`，只投递事件时间不早于它的事件；发件箱按目标独立，一个目标故障不影响其他目标。
-- 失败按指数退避（上限 5 分钟）重试；4xx 鉴权错误停止重试并在 `status` 中显示。
-- 发件箱默认上限 50 万条，溢出时丢最旧并上报丢弃计数，页面显示。
+- 本地状态库保存文件游标、账号时间线、事件库和各目标的确认状态。事件与配额观测先入库再发送。
+- 加入目标时记录 `joined_at`，只投递事件时间不早于它的事件；确认状态按目标独立，一个目标故障不影响其他目标。
+
+## 补报与对账
+
+事件来源是各工具写在磁盘上的日志，游标只在事件入本地库后推进，上报以 `event_id` 幂等，因此可以随时重扫、重发。
+
+| 故障 | 处理 |
+| --- | --- |
+| 断网、服务端停机 | 指数退避重试，上限 5 分钟；恢复后按时间顺序补报 |
+| 服务端已入库但响应丢失 | 重发，按 `event_id` 去重 |
+| 鉴权失败或反向代理误返回 4xx | 不永久停止，每 10 分钟重试一次，`status` 显示错误 |
+| 批次中个别事件非法 | 服务端逐条返回接受或拒绝及原因；被拒事件隔离并计数，不阻塞其余事件 |
+| agent 停止期间使用了 AI | 启动后从游标继续读取日志；statusLine hook 独立追加落盘，配额观测不丢 |
+| 本地状态库损坏 | 重建后从 `joined_at` 重扫，去重后合计不变 |
+| 服务端丢数据（如从旧备份恢复） | 对账发现后重发 |
+| 协议版本过旧 | 服务端返回 426；事件留在本地，立即触发升级后补报 |
+
+- 本地事件库保留 30 天。目标中断更久时，从仍存在的源日志重扫补齐；源日志已被工具清理的部分无法恢复（Claude Code 默认清理 30 天前的会话）。
+- 对账：启动、连接恢复后以及每 6 小时，agent 按目标提交最近 30 天每天、每客户端的事件数与 token 合计，服务端返回不一致的日期，agent 重发这些日期的事件。按日期只比较不早于 `joined_at` 的部分。
+- 补报的事件按发生时间计入原周期，服务端重算受影响的份额、缺口与可疑区间，原提示随之撤销。“最后用量”取事件时间，“最后心跳”取接收时间。
+- App 插件的配额观测无法补取；缺失时段靠同组其他观测，不影响用量补报。
+- `uninstall` 默认保留配置与状态，重装沿用 `host_id` 与 `joined_at`，期间用量会补报；`--purge` 才删除。
+
+### 更正
+
+`parser_version` 随事件上报。同一 `event_id`：版本更高的整条覆盖，版本相同的按分量取较大值，更低的忽略。解析规则修复后，新版 agent 重扫最近 30 天仍存在的源日志，与本地事件库比较，发送更正后的事件，并对不应存在的事件发送 `deleted` 标记；源文件已不存在的事件不动。对账合计不含已删除事件。主机页显示更正条数。
+
+## 自动升级（OTA）
+
+```text
+CI 构建 -> 签名清单 -> GitHub Releases -> 服务端镜像 /download
+agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重启 -> 健康确认
+                                                          └ 失败：回退旧版
+```
+
+- 信任：清单用 Ed25519 签名，公钥内置于客户端（主、备两把），服务端只是镜像，没有私钥。agent 拒绝签名无效、版本不高于当前、平台不符的包，因此被攻破的服务器或他人搭建的服务器不能向客户端下发程序。私钥只放 CI 密钥与离线备份。
+- 下载源：依次尝试各目标服务器的 `/download`，最后 GitHub Releases。服务端定时从 GitHub 同步并验签，支持配置 HTTP 代理，也可用 `tokshare server release import` 离线导入。
+- 触发：心跳响应携带当前版本号；无心跳时每 6 小时自查。随机延迟 0～10 分钟后升级。
+- 通道：`stable`（默认）与 `beta`，先用 beta 在自有机器验证再转 stable。
+- 策略：默认 `auto`，安装时说明；可本机设为 `notify` 或 `off`。服务端不能强制更改。
+- 结构：系统服务拉起很小的 `tokshare-launcher`，由它启动 `bin/tokshare agent`；statusLine 等 hook 始终调用固定路径 `bin/tokshare`，升级不改第三方配置。
+- 替换：旧文件改名为 `.prev` 后放入新文件（Windows 允许改名运行中的程序），agent 退出，launcher 重启。launcher 自身同法更新，下次启动生效。
+- 健康确认：新版 2 分钟内完成打开状态库、读配置、扫描一轮并写健康标记；不要求联网成功。未完成或连续崩溃 3 次则 launcher 换回 `.prev`，该版本记入本机黑名单，并在心跳中上报失败原因。
+- 迁移状态库前先备份，回退时一并恢复；多扫的部分靠去重。
+- 要退回旧功能时发布更高版本号，不允许降级。
+- 兼容：先升级服务端再发客户端；服务端至少兼容最近两个协议版本，且 426 响应不影响下载升级。
+- 主机页显示客户端版本、通道、最近一次升级结果。服务端自身不走 OTA，按部署流程升级。
 
 ## 统一事件
 
@@ -39,7 +83,9 @@
 | --- | --- |
 | `event_id` | 幂等键，生成规则见采集器规范 |
 | `ts` | 模型调用时间（UTC 毫秒） |
-| `client`、`client_version` | 客户端 |
+| `client`、`client_version`、`parser_version` | 客户端与解析规则版本 |
+| `clock_offset` | 采集时的主机时钟偏差；补报时用它校正，不用上报时的偏差 |
+| `deleted` | 更正用的删除标记 |
 | `account_ref`、`account_confidence` | 账号与归属可信度：`exact`/`inferred`/`unknown` |
 | `model` | 原始模型 ID |
 | `input`、`cache_read`、`cache_write_5m`、`cache_write_1h`、`output`、`reasoning` | 互斥的 token 分量；`reasoning` 已含于 `output`，仅供展示，不重复计价 |
@@ -56,7 +102,7 @@
 | --- | --- |
 | `sets` | id、key_hash、admin_hash、name、created_at、disabled_at |
 | `members` | set_id、name、hidden、merged_into |
-| `hosts` | set_id、host_id、member_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、dropped_count |
+| `hosts` | set_id、host_id、member_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status |
 | `accounts` | set_id、provider、kind、label、account_key |
 | `quota_groups` | set_id、provider、name |
 | `quota_group_accounts` | group_id、account_id、valid_from、valid_to |
@@ -72,15 +118,16 @@
 | 接口 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `POST /api/v1/sets` | 无，限流 | 创建套，返回 KEY 与管理码（仅此一次） |
-| `POST /api/v1/ingest` | `Bearer KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，返回已接收的 `event_id` 与服务器时间 |
+| `POST /api/v1/ingest` | `Bearer KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，逐条返回接受或拒绝，以及服务器时间、当前客户端版本号 |
+| `POST /api/v1/reconcile` | `Bearer KEY` | 提交按日合计，返回不一致的日期 |
 | `POST /api/v1/session` | KEY | 换取 HttpOnly、SameSite=Lax Cookie，网页使用 |
 | `GET /api/v1/overview`、`/events`、`/cycles`、`/hosts` | Cookie 或 Bearer | 查询，支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
 | `GET /api/v1/stream` | Cookie | SSE，只推送“有变化”，网页据此重新查询 |
 | `/api/v1/set-admin/*` | KEY + 管理码 | 套管理，含额度组命名、合并、拆分 |
 | `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用套、自助创建开关 |
-| `GET /download/*` | 无 | 各平台安装包与校验和 |
+| `GET /download/*` | 无 | 各平台安装包、签名清单 |
 
-主机时钟偏差由 `sent_at` 与服务器接收时间估算；超过 2 分钟时校正事件与观测时间并在主机页提示。
+主机时钟偏差由 `sent_at` 与服务器接收时间估算；超过 2 分钟时按各事件采集时的偏差校正事件与观测时间并在主机页提示。
 
 ## 网页
 
