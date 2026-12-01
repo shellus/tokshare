@@ -7,14 +7,16 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"time"
 
 	"tokshare/internal/config"
 	"tokshare/internal/hook"
 	"tokshare/internal/model"
 )
 
-// 集成接线点：由采集器模块注入载荷落盘实现与 Antigravity App 插件入口。
+// 集成测试可覆写以下变量；默认直接接 internal/hook 的解析、spool 与 App 插件进程。
 var (
 	hookSpooler      hook.Spooler
 	hookPluginRunner hook.PluginRunner
@@ -46,16 +48,30 @@ func runHookStatusLine(args []string) error {
 
 	client := model.Client(*clientStr)
 	var origCmd string
+	var layout config.Layout
 	if root, err := config.Home(); err == nil {
-		if saved, err := hook.LoadSavedStatusLine(config.Layout{Root: root}, client); err == nil {
+		layout = config.Layout{Root: root}
+		if saved, err := hook.LoadSavedStatusLine(layout, client); err == nil {
 			origCmd = saved.ActiveOriginalCommand()
 		}
+	}
+
+	spooler := hookSpooler
+	if spooler == nil && layout.Root != "" {
+		sp := hook.NewSpool(layout.Spool())
+		spooler = hook.SpoolFunc(func(c model.Client, raw []byte, env []string) error {
+			rec, err := hook.ParseStatusLine(c, raw, envLookup(env), time.Now().UTC().UnixMilli())
+			if err != nil || rec == nil {
+				return err
+			}
+			return sp.Append(rec)
+		})
 	}
 
 	code := hook.RunStatusLine(context.Background(), hook.StatusLineOptions{
 		Client:          client,
 		OriginalCommand: origCmd,
-		Spooler:         hookSpooler,
+		Spooler:         spooler,
 		Stdin:           os.Stdin,
 		Stdout:          os.Stdout,
 		Stderr:          os.Stderr,
@@ -66,10 +82,29 @@ func runHookStatusLine(args []string) error {
 }
 
 func runHookPlugin(_ []string) error {
-	if hookPluginRunner == nil {
-		return errors.New("App 插件采集器尚未接线")
+	runner := hookPluginRunner
+	if runner == nil {
+		root, err := config.Home()
+		if err != nil {
+			return err
+		}
+		runner = hook.NewAppPluginRunner(hook.AppPluginOptions{
+			Spool: hook.NewSpool(config.Layout{Root: root}.Spool()),
+		})
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return hookPluginRunner.Run(ctx)
+	return runner.Run(ctx)
+}
+
+func envLookup(env []string) func(string) string {
+	return func(key string) string {
+		prefix := key + "="
+		for i := len(env) - 1; i >= 0; i-- {
+			if strings.HasPrefix(env[i], prefix) {
+				return env[i][len(prefix):]
+			}
+		}
+		return os.Getenv(key)
+	}
 }

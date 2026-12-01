@@ -193,6 +193,13 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		return nil, err
 	}
 	res.HostID = cfg.HostID
+	if hc, ok := srv.(*HTTPServerClient); ok {
+		hc.HostID = cfg.HostID
+		hc.Channel = cfg.Update.Channel
+		if hc.PersonalKey == "" {
+			hc.PersonalKey = personalKey
+		}
+	}
 
 	// 接入第三方 statusLine 与 App 插件。
 	integrations, err := IntegrateThirdParty(IntegrateOptions{
@@ -265,7 +272,7 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 
 	// 交互模式下，对除 Antigravity CLI 外的客户端询问“最近 7 天是否一直用当前账号”。
 	if opts.Interactive {
-		assignments, err := promptRecent7Days(ctx, reader, opts.Out, cfg.HostID, detectedByClient, srv, serverURL, personalKey, nowFn())
+		assignments, err := promptRecent7Days(ctx, reader, opts.Out, cfg.HostID, cfg.Update.Channel, detectedByClient, srv, serverURL, personalKey, nowFn())
 		if err != nil {
 			return res, err
 		}
@@ -402,7 +409,7 @@ func promptAccountShare(r *bufio.Reader, w io.Writer, accounts []model.Account) 
 	return out, nil
 }
 
-func promptRecent7Days(ctx context.Context, r *bufio.Reader, w io.Writer, hostID string, byClient map[model.Client]model.Account, srv ServerClient, serverURL, personalKey string, now time.Time) ([]AssignmentRequest, error) {
+func promptRecent7Days(ctx context.Context, r *bufio.Reader, w io.Writer, hostID, channel string, byClient map[model.Client]model.Account, srv ServerClient, serverURL, personalKey string, now time.Time) ([]AssignmentRequest, error) {
 	// Antigravity CLI 可从日志确定历史账号，因此仅询问其余三个客户端。
 	clients := []model.Client{model.ClientAntigravityApp, model.ClientCodex, model.ClientClaudeCode}
 	var confirmed []AssignmentRequest
@@ -432,6 +439,8 @@ func promptRecent7Days(ctx context.Context, r *bufio.Reader, w io.Writer, hostID
 		}
 		if srv == nil && serverURL != "" && personalKey != "" {
 			if hc, err := NewHTTPServerClient(serverURL, nil); err == nil {
+				hc.HostID = hostID
+				hc.Channel = channel
 				if _, err := hc.Login(ctx, personalKey); err == nil {
 					srv = hc
 				}

@@ -2,6 +2,7 @@ package install
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"tokshare/internal/config"
 	"tokshare/internal/hook"
 	"tokshare/internal/model"
+	"tokshare/internal/protocol"
 )
 
 type fakeAccountSource struct {
@@ -234,12 +236,15 @@ func TestThirdParty_ByteForByteRestoreAndUserModificationProtection(t *testing.T
 }
 
 func TestInstallScenariosAndInteractiveSharing(t *testing.T) {
-	// 搭建模拟服务端，验证 HTTP 契约（users / session / me/pools / me/shares / me/assignments）
+	// 搭建符合 docs/dev-spec/api.md 的模拟服务端（users / session / ingest / me/accounts / me/pools / me/shares / me/assignments）
 	var (
 		createdUsers int
 		joinedPools  []string
 		sharedKeys   []string
 		assignments  []AssignmentRequest
+		nextAccID    int64 = 1
+		accIDToModel       = map[int64]model.Account{}
+		accKeyToID         = map[string]int64{}
 	)
 	const (
 		generatedPersonalKey = "ABCD1234EFGH"
@@ -250,11 +255,45 @@ func TestInstallScenariosAndInteractiveSharing(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/users", func(w http.ResponseWriter, r *http.Request) {
 		createdUsers++
+		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"key": generatedPersonalKey})
 	})
 	mux.HandleFunc("/api/v1/session", func(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, &http.Cookie{Name: "tokshare_session", Value: "ok", Path: "/"})
-		_ = json.NewEncoder(w).Encode(map[string]string{"kind": "user"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "user"})
+	})
+	mux.HandleFunc("/api/v1/ingest", func(w http.ResponseWriter, r *http.Request) {
+		gr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			http.Error(w, "bad gzip", http.StatusBadRequest)
+			return
+		}
+		defer gr.Close()
+		var req protocol.IngestRequest
+		if err := json.NewDecoder(gr).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		for _, a := range req.Accounts {
+			if _, ok := accKeyToID[a.Key]; !ok {
+				id := nextAccID
+				nextAccID++
+				accKeyToID[a.Key] = id
+				accIDToModel[id] = a
+			}
+		}
+		_ = json.NewEncoder(w).Encode(protocol.IngestResponse{ServerTime: time.Now().UnixMilli()})
+	})
+	mux.HandleFunc("/api/v1/me/accounts", func(w http.ResponseWriter, r *http.Request) {
+		type accItem struct {
+			ID  int64  `json:"id"`
+			Key string `json:"key"`
+		}
+		out := make([]accItem, 0, len(accKeyToID))
+		for k, id := range accKeyToID {
+			out = append(out, accItem{ID: id, Key: k})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"accounts": out})
 	})
 	mux.HandleFunc("/api/v1/me/pools", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := r.Cookie("tokshare_session"); err != nil {
@@ -264,22 +303,45 @@ func TestInstallScenariosAndInteractiveSharing(t *testing.T) {
 		var req map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		joinedPools = append(joinedPools, req["pool_key"]+":"+req["nickname"])
-		_ = json.NewEncoder(w).Encode(PoolInfo{ID: "pool-1", Name: "TeamPool"})
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"pool_id": "pool-1", "pool_name": "TeamPool"})
 	})
 	mux.HandleFunc("/api/v1/me/shares", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
-			PoolID     string `json:"pool_id"`
-			AccountKey string `json:"account_key"`
+			PoolID    string `json:"pool_id"`
+			AccountID int64  `json:"account_id"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		sharedKeys = append(sharedKeys, req.PoolID+":"+req.AccountKey)
-		w.WriteHeader(http.StatusOK)
+		acct, ok := accIDToModel[req.AccountID]
+		if !ok {
+			http.Error(w, "account not found", http.StatusNotFound)
+			return
+		}
+		sharedKeys = append(sharedKeys, req.PoolID+":"+acct.Key)
+		w.WriteHeader(http.StatusCreated)
 	})
 	mux.HandleFunc("/api/v1/me/assignments", func(w http.ResponseWriter, r *http.Request) {
-		var req AssignmentRequest
+		var req struct {
+			HostID    string       `json:"host_id"`
+			Client    model.Client `json:"client"`
+			ValidFrom int64        `json:"valid_from"`
+			ValidTo   int64        `json:"valid_to"`
+			AccountID int64        `json:"account_id"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
-		assignments = append(assignments, req)
-		w.WriteHeader(http.StatusOK)
+		acct, ok := accIDToModel[req.AccountID]
+		if !ok {
+			http.Error(w, "account not found", http.StatusNotFound)
+			return
+		}
+		assignments = append(assignments, AssignmentRequest{
+			HostID:  req.HostID,
+			Client:  req.Client,
+			From:    req.ValidFrom,
+			To:      req.ValidTo,
+			Account: acct,
+		})
+		w.WriteHeader(http.StatusCreated)
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

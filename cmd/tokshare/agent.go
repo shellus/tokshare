@@ -8,10 +8,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sync/atomic"
 	"syscall"
 
 	"tokshare/internal/agent"
 	"tokshare/internal/config"
+	"tokshare/internal/ota"
 )
 
 func init() {
@@ -53,26 +56,47 @@ func runAgent(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "提示: 检测到本地状态库损坏，已重建并将全量重扫")
 	}
 
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	runCtx, cancelRun := context.WithCancel(sigCtx)
+	defer cancelRun()
+
+	var restartForUpgrade atomic.Bool
+
 	deps := agentDepsFunc(layout, cfg)
+	if deps.AgentVersion == "" {
+		deps.AgentVersion = ota.Version
+	}
+	if setter, ok := deps.Updater.(interface{ SetOnRestart(func(string)) }); ok {
+		setter.SetOnRestart(func(newVer string) {
+			fmt.Fprintf(stderr, "提示: OTA 已替换至 %s，准备优雅退出以重启新版\n", newVer)
+			restartForUpgrade.Store(true)
+			cancelRun()
+		})
+	}
+
 	ag, err := agent.New(cfg, store, deps, agent.Options{
-		ConfigPath: layout.Config(),
+		ConfigPath:             layout.Config(),
+		InitialAssignmentsPath: filepath.Join(layout.Install(), "initial_assignments.json"),
 	})
 	if err != nil {
 		return err
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	if *once {
-		if err := ag.RunOnce(ctx); err != nil {
+		if err := ag.RunOnce(runCtx); err != nil {
 			return err
 		}
 		fmt.Fprintln(stdout, "单轮扫描与上报完成")
 		return nil
 	}
 
-	err = ag.Run(ctx)
+	err = ag.Run(runCtx)
+	if restartForUpgrade.Load() {
+		// 先由 defer store.Close() 落盘退出，再以 ExitCodeRestartForUpgrade 通知 launcher 立即重启新版。
+		return exitCodeError{code: ota.ExitCodeRestartForUpgrade}
+	}
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

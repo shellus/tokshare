@@ -12,6 +12,7 @@ import (
 
 	"tokshare/internal/agent"
 	"tokshare/internal/config"
+	"tokshare/internal/ota"
 )
 
 func init() {
@@ -113,7 +114,7 @@ func collectStatusOutput(ctx context.Context) (*statusOutput, error) {
 	layout := config.Layout{Root: home}
 	out := &statusOutput{
 		Home:    home,
-		Version: version,
+		Version: ota.Version,
 	}
 
 	cfg, err := config.Load(layout.Config())
