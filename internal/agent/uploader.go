@@ -28,15 +28,17 @@ const (
 
 // SyncResult 描述单次目标上报尝试的结果。
 type SyncResult struct {
-	StatusCode    int
-	SentEvents    int
-	SentObs       int
-	Accepted      int
-	Rejected      int
-	HitCap        bool // 本批达到条数或字节上限，说明可能还有存量待补录
-	ClockOffsetMS int64
-	RetryAfter    time.Duration
-	UpgradeNeeded bool
+	StatusCode            int
+	SentEvents            int
+	SentObs               int
+	Accepted              int
+	Rejected              int  // 永久拒绝条数（已隔离）
+	RetryableEventRejects int  // 暂时拒绝的事件条数（未隔离，保留重试）
+	RetryableObsRejects   int  // 暂时拒绝的观测条数（未隔离，保留重试）
+	HitCap                bool // 本批达到条数或字节上限，说明可能还有存量待补录
+	ClockOffsetMS         int64
+	RetryAfter            time.Duration
+	UpgradeNeeded         bool
 }
 
 // targetWorker 独立负责单个目标的上报、心跳、退避与对账。
@@ -49,8 +51,10 @@ type targetWorker struct {
 
 	lastSentAt          time.Time
 	nextRetryAt         time.Time
+	eventPausedUntil    time.Time // 事件限流暂停截止时间（期间心跳与观测照常发送）
 	lastReconcileAt     time.Time
 	consecutiveFailures int
+	quotaFailures       int
 	reconciledOnce      bool
 	drainingBackfill    bool
 }
@@ -108,16 +112,20 @@ func (w *targetWorker) computeDelay(ctx context.Context) time.Duration {
 	if !w.nextRetryAt.IsZero() && now.Before(w.nextRetryAt) {
 		return w.nextRetryAt.Sub(now)
 	}
-	pending, _, err := w.agent.store.PendingCountForTarget(ctx, w.targetID)
+	pendingEv, pendingObs, _, err := w.agent.store.PendingBreakdownForTarget(ctx, w.targetID)
 	if err != nil {
 		return w.agent.opts.UploadMinInterval
 	}
 	if w.lastSentAt.IsZero() {
 		return 0
 	}
+
+	eventsPaused := !w.eventPausedUntil.IsZero() && now.Before(w.eventPausedUntil)
 	elapsed := now.Sub(w.lastSentAt)
-	if pending > 0 {
-		if w.drainingBackfill {
+
+	canSendNow := pendingObs > 0 || (pendingEv > 0 && !eventsPaused)
+	if canSendNow {
+		if w.drainingBackfill && !eventsPaused {
 			if elapsed >= w.agent.opts.BackfillBatchDelay {
 				return 0
 			}
@@ -128,21 +136,27 @@ func (w *targetWorker) computeDelay(ctx context.Context) time.Duration {
 		}
 		return w.agent.opts.UploadMinInterval - elapsed
 	}
-	// 无待发数据时，同时考虑心跳周期与 6 小时对账周期。
-	hbWait := w.agent.opts.HeartbeatInterval - elapsed
-	if hbWait < 0 {
-		hbWait = 0
+
+	// 无立即可发数据（或仅剩处于限流暂停期的事件）时：
+	// 心跳照常按 HeartbeatInterval 发送，并在事件限流到期或 6 小时对账到期时及时唤醒。
+	wait := w.agent.opts.HeartbeatInterval - elapsed
+	if wait < 0 {
+		wait = 0
 	}
-	if w.reconciledOnce && !w.lastReconcileAt.IsZero() {
-		recWait := w.agent.opts.ReconcileInterval - now.Sub(w.lastReconcileAt)
-		if recWait < hbWait {
-			if recWait < 0 {
-				return 0
-			}
-			return recWait
+	if pendingEv > 0 && eventsPaused {
+		if unpause := w.eventPausedUntil.Sub(now); unpause < wait {
+			wait = unpause
 		}
 	}
-	return hbWait
+	if w.reconciledOnce && !w.lastReconcileAt.IsZero() {
+		if recWait := w.agent.opts.ReconcileInterval - now.Sub(w.lastReconcileAt); recWait < wait {
+			wait = recWait
+		}
+	}
+	if wait < 0 {
+		return 0
+	}
+	return wait
 }
 
 func (w *targetWorker) step(ctx context.Context) time.Duration {
@@ -151,9 +165,36 @@ func (w *targetWorker) step(ctx context.Context) time.Duration {
 		return w.nextRetryAt.Sub(now)
 	}
 
+	eventsPaused := !w.eventPausedUntil.IsZero() && now.Before(w.eventPausedUntil)
 	wasFailing := w.consecutiveFailures > 0
-	res, err := w.agent.syncTarget(ctx, w.targetID, w.target, w.consecutiveFailures)
+	res, err := w.agent.syncTarget(ctx, w.targetID, w.target, w.consecutiveFailures, !eventsPaused)
 	if err != nil {
+		// 携带事件的批次收到 429：仅暂停事件上报（等待有上限），心跳与配额观测不中断。
+		if res.StatusCode == http.StatusTooManyRequests && res.SentEvents > 0 {
+			w.quotaFailures++
+			w.drainingBackfill = false
+			wait := res.RetryAfter
+			if wait <= 0 {
+				wait = w.agent.computeRateLimitBackoff(w.quotaFailures)
+			}
+			nowAfter := w.agent.opts.Now()
+			w.eventPausedUntil = nowAfter.Add(wait)
+			_ = w.agent.store.RecordTargetError(
+				ctx, w.targetID, w.target.Server, err.Error(),
+				nowAfter.UnixMilli(), w.eventPausedUntil.UnixMilli(), w.quotaFailures,
+			)
+			if ctx.Err() == nil {
+				w.agent.opts.Logger.Warn("事件上报触发 429 限流，暂停事件并继续心跳与观测",
+					"server", w.target.Server, "err", err, "pause_events_for", wait)
+			}
+			// 若本批含尚未送达的观测，或尚未发送过心跳，短暂间隔后立即发一轮纯心跳+观测。
+			if res.SentObs > 0 || w.lastSentAt.IsZero() {
+				w.nextRetryAt = nowAfter.Add(w.agent.opts.InitialBackoff)
+				return w.agent.opts.InitialBackoff
+			}
+			return w.computeDelay(ctx)
+		}
+
 		w.consecutiveFailures++
 		w.drainingBackfill = false
 		delay := res.RetryAfter
@@ -171,16 +212,39 @@ func (w *targetWorker) step(ctx context.Context) time.Duration {
 		return delay
 	}
 
-	// 成功响应。
+	// 成功响应（200 OK）。
 	w.consecutiveFailures = 0
 	w.nextRetryAt = time.Time{}
-	w.lastSentAt = w.agent.opts.Now()
-	w.drainingBackfill = res.HitCap
+	nowAfter := w.agent.opts.Now()
+	w.lastSentAt = nowAfter
+
+	if res.RetryableEventRejects > 0 {
+		// 部分收下 + 其余事件暂时拒绝（如每日配额）：不隔离、暂停事件至上限内，心跳与观测照常。
+		w.quotaFailures++
+		wait := res.RetryAfter
+		if wait <= 0 {
+			wait = w.agent.computeRateLimitBackoff(w.quotaFailures)
+		}
+		w.eventPausedUntil = nowAfter.Add(wait)
+		w.drainingBackfill = false
+		if ctx.Err() == nil {
+			w.agent.opts.Logger.Warn("部分事件暂时被拒，暂停事件并继续心跳与观测",
+				"server", w.target.Server, "retryable_events", res.RetryableEventRejects, "pause_events_for", wait)
+		}
+	} else if res.SentEvents > 0 {
+		// 事件批次全部未触发限流，解除事件暂停。
+		w.quotaFailures = 0
+		w.eventPausedUntil = time.Time{}
+		w.drainingBackfill = res.HitCap
+	} else {
+		// 纯心跳/观测请求：保持事件暂停状态不变，仅在观测达到批次上限时继续补发观测。
+		w.drainingBackfill = res.HitCap
+	}
 
 	// 启动首次连接成功、故障恢复后或距上次对账满 6 小时 -> 立即对账。
 	needReconcile := !w.reconciledOnce || wasFailing ||
 		w.lastReconcileAt.IsZero() ||
-		w.agent.opts.Now().Sub(w.lastReconcileAt) >= w.agent.opts.ReconcileInterval
+		nowAfter.Sub(w.lastReconcileAt) >= w.agent.opts.ReconcileInterval
 
 	if needReconcile {
 		mismatched, rErr := w.agent.ReconcileTargetOnce(ctx, w.target)
@@ -189,8 +253,8 @@ func (w *targetWorker) step(ctx context.Context) time.Duration {
 		} else {
 			w.reconciledOnce = true
 			w.lastReconcileAt = w.agent.opts.Now()
-			if mismatched > 0 {
-				// 对账发现服务端缺数据，立即开启补发。
+			if mismatched > 0 && (w.eventPausedUntil.IsZero() || !w.agent.opts.Now().Before(w.eventPausedUntil)) {
+				// 对账发现服务端缺数据且当前未限流，立即开启补发。
 				w.drainingBackfill = true
 				return 0
 			}
@@ -203,7 +267,7 @@ func (w *targetWorker) step(ctx context.Context) time.Duration {
 // SyncTargetOnce 对单个目标执行一次上报或心跳（不含后台退避循环）。
 func (a *Agent) SyncTargetOnce(ctx context.Context, target config.Target) (SyncResult, error) {
 	tid := TargetID(target.Server, target.Key)
-	res, err := a.syncTarget(ctx, tid, target, 0)
+	res, err := a.syncTarget(ctx, tid, target, 0, true)
 	if err != nil {
 		delay := res.RetryAfter
 		if delay <= 0 {
@@ -216,26 +280,29 @@ func (a *Agent) SyncTargetOnce(ctx context.Context, target config.Target) (SyncR
 	return res, nil
 }
 
-func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.Target, prevFailures int) (SyncResult, error) {
+func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.Target, prevFailures int, includeEvents bool) (SyncResult, error) {
 	var result SyncResult
 
-	pendingTotal, hasPreInstall, err := a.store.PendingCountForTarget(ctx, targetID)
+	pendingEvCount, pendingObsCount, hasPreInstall, err := a.store.PendingBreakdownForTarget(ctx, targetID)
 	if err != nil {
 		return result, err
 	}
+	pendingTotal := pendingEvCount + pendingObsCount
 
-	// 优先为观测留出额度，避免海量历史事件补录饿死配额观测；其余额度全部给事件。
+	// 优先为观测留出额度，避免海量历史事件补录饿死配额观测；限流暂停事件期间仅发送观测与心跳。
 	var pendingEvents []PendingEvent
 	var pendingObs []PendingObs
-	if pendingTotal > 0 {
+	if pendingObsCount > 0 {
 		obsLimit := maxObsPerBatch
-		if obsLimit > protocol.MaxItems {
+		if !includeEvents || obsLimit > protocol.MaxItems {
 			obsLimit = protocol.MaxItems
 		}
 		_, pendingObs, err = a.store.PendingForTarget(ctx, targetID, 0, obsLimit)
 		if err != nil {
 			return result, err
 		}
+	}
+	if includeEvents && pendingEvCount > 0 {
 		evLimit := protocol.MaxItems - len(pendingObs)
 		if evLimit > 0 {
 			pendingEvents, _, err = a.store.PendingForTarget(ctx, targetID, evLimit, 0)
@@ -252,7 +319,11 @@ func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.T
 	}
 	result.SentEvents = len(sentEvents)
 	result.SentObs = len(sentObs)
-	result.HitCap = hitCap || int64(len(sentEvents)+len(sentObs)) < pendingTotal
+	if includeEvents {
+		result.HitCap = hitCap || int64(len(sentEvents)+len(sentObs)) < pendingTotal
+	} else {
+		result.HitCap = hitCap || int64(len(sentObs)) < pendingObsCount
+	}
 
 	endpoint := strings.TrimRight(strings.TrimSpace(target.Server), "/") + "/api/v1/ingest"
 
@@ -285,7 +356,23 @@ func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.T
 	}
 
 	result.Accepted = ingestResp.Accepted
-	result.Rejected = len(ingestResp.Rejected)
+	for _, r := range ingestResp.Rejected {
+		if r.Retryable {
+			switch r.Kind {
+			case "event":
+				result.RetryableEventRejects++
+			case "observation":
+				result.RetryableObsRejects++
+			}
+		} else {
+			result.Rejected++
+		}
+	}
+	if result.RetryableEventRejects > 0 || result.RetryableObsRejects > 0 {
+		if d, ok := parseRetryAfter(resp.Header.Get("Retry-After"), a.opts.Now()); ok {
+			result.RetryAfter = a.clampRateLimitWait(d)
+		}
+	}
 
 	// 估算时钟偏差（NTP 中点法）。
 	clockOffset := a.clockOffset.Load()
@@ -305,7 +392,11 @@ func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.T
 		}
 	}
 
-	remainingAfter := pendingTotal - int64(len(sentEvents)+len(sentObs))
+	ackedInBatch := len(sentEvents) + len(sentObs) - result.RetryableEventRejects - result.RetryableObsRejects
+	if ackedInBatch < 0 {
+		ackedInBatch = 0
+	}
+	remainingAfter := pendingTotal - int64(ackedInBatch)
 	backfilling := remainingAfter > 0 || (hasPreInstall && len(sentEvents) > 0)
 
 	if err := a.store.RecordIngestResult(
@@ -319,7 +410,7 @@ func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.T
 	return result, nil
 }
 
-// ReconcileTargetOnce 对指定目标提交全部已确认事件的按日合计，并对服务端返回的不一致日期清除确认以便重发。
+// ReconcileTargetOnce 对指定目标提交全部已确认事件的按日合计，并对服务端返回的不一致日期清除事件与观测确认以便重发。
 func (a *Agent) ReconcileTargetOnce(ctx context.Context, target config.Target) (int, error) {
 	tid := TargetID(target.Server, target.Key)
 	days, err := a.store.ReconcileDays(ctx, tid)
@@ -332,19 +423,18 @@ func (a *Agent) ReconcileTargetOnce(ctx context.Context, target config.Target) (
 		HostID:   cfg.HostID,
 		Days:     days,
 	}
-	gzBody, err := marshalAndGzip(req)
+	rawBody, err := json.Marshal(req)
 	if err != nil {
 		return 0, err
 	}
 
 	endpoint := strings.TrimRight(strings.TrimSpace(target.Server), "/") + "/api/v1/reconcile"
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(gzBody))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
 	if err != nil {
 		return 0, err
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+target.Key)
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Content-Encoding", "gzip")
 	httpReq.Header.Set("User-Agent", "tokshare/"+a.deps.AgentVersion)
 
 	resp, err := a.opts.HTTPClient.Do(httpReq)
@@ -524,14 +614,11 @@ func (a *Agent) handleHTTPFailure(ctx context.Context, server string, resp *http
 		}
 		return result, fmt.Errorf("HTTP 426 协议版本过旧: %s", errMsg)
 
-	case resp.StatusCode == http.StatusTooManyRequests: // 429
+	case resp.StatusCode == http.StatusTooManyRequests: // 429：遵守 Retry-After 但受 MaxRateLimitWait 上限约束
 		if d, ok := parseRetryAfter(resp.Header.Get("Retry-After"), a.opts.Now()); ok {
-			if d < a.opts.InitialBackoff {
-				d = a.opts.InitialBackoff
-			}
-			result.RetryAfter = d
+			result.RetryAfter = a.clampRateLimitWait(d)
 		} else {
-			result.RetryAfter = a.computeBackoff(prevFailures + 1)
+			result.RetryAfter = a.computeRateLimitBackoff(prevFailures + 1)
 		}
 		return result, fmt.Errorf("HTTP 429 限流: %s", errMsg)
 
@@ -543,6 +630,31 @@ func (a *Agent) handleHTTPFailure(ctx context.Context, server string, resp *http
 		result.RetryAfter = a.computeBackoff(prevFailures + 1)
 		return result, fmt.Errorf("HTTP %d: %s", resp.StatusCode, errMsg)
 	}
+}
+
+func (a *Agent) clampRateLimitWait(d time.Duration) time.Duration {
+	if d < a.opts.InitialBackoff {
+		d = a.opts.InitialBackoff
+	}
+	if d > a.opts.MaxRateLimitWait {
+		d = a.opts.MaxRateLimitWait
+	}
+	return d
+}
+
+func (a *Agent) computeRateLimitBackoff(failures int) time.Duration {
+	if failures <= 1 {
+		return a.clampRateLimitWait(a.opts.InitialBackoff)
+	}
+	shift := failures - 1
+	if shift > 20 {
+		return a.opts.MaxRateLimitWait
+	}
+	d := time.Duration(float64(a.opts.InitialBackoff) * math.Pow(2, float64(shift)))
+	if d <= 0 || d > a.opts.MaxRateLimitWait {
+		return a.opts.MaxRateLimitWait
+	}
+	return d
 }
 
 func (a *Agent) computeBackoff(failures int) time.Duration {
@@ -602,14 +714,6 @@ func readServerError(r io.Reader) string {
 		s = s[:200]
 	}
 	return s
-}
-
-func marshalAndGzip(v any) ([]byte, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, err
-	}
-	return gzipBytes(raw)
 }
 
 func gzipBytes(raw []byte) ([]byte, error) {
