@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"tokshare/internal/model"
@@ -82,7 +84,16 @@ func EffectiveDate(year int, month time.Month, day int) int64 {
 
 // Catalog 持有合并后的只读价格表，可安全并发查询。
 type Catalog struct {
-	entries []compiledEntry
+	entries    []compiledEntry
+	candCache  sync.Map // rawModel string -> cachedModelMatch
+	cacheCount atomic.Int32
+}
+
+const maxModelCacheEntries = 4096
+
+type cachedModelMatch struct {
+	norm       string
+	candidates []pricedCandidate
 }
 
 type compiledEntry struct {
@@ -163,17 +174,20 @@ func (c *Catalog) Entries() []Entry {
 	return out
 }
 
-// Lookup 按模型名和事件时刻（UTC 毫秒）查找生效价格。
-// 若事件早于该模型最早生效日期，返回最早已知价格且 beforeEarliest=true。
-// 查不到返回 (nil, false, false)。
-func (c *Catalog) Lookup(rawModel string, at int64) (entry *Entry, found bool, beforeEarliest bool) {
-	if c == nil {
-		return nil, false, false
+func (c *Catalog) resolveModel(rawModel string) cachedModelMatch {
+	if cached, ok := c.candCache.Load(rawModel); ok {
+		return cached.(cachedModelMatch)
 	}
 	raw := strings.ToLower(strings.TrimSpace(rawModel))
 	norm := NormalizeModel(rawModel)
 	if raw == "" && norm == "" {
-		return nil, false, false
+		m := cachedModelMatch{norm: norm}
+		if c.cacheCount.Load() < maxModelCacheEntries {
+			if _, loaded := c.candCache.LoadOrStore(rawModel, m); !loaded {
+				c.cacheCount.Add(1)
+			}
+		}
+		return m
 	}
 
 	// 按匹配精度收集候选：精确原始名 > 精确归一名 > 最长前缀通配模式。
@@ -208,11 +222,29 @@ func (c *Catalog) Lookup(rawModel string, at int64) (entry *Entry, found bool, b
 				candidates = append(candidates, pricedCandidate{entry: pm.entry})
 			}
 		}
-	} else {
-		return nil, false, false
 	}
 
-	picked, before := pickCandidate(candidates, at)
+	m := cachedModelMatch{norm: norm, candidates: candidates}
+	if c.cacheCount.Load() < maxModelCacheEntries {
+		if _, loaded := c.candCache.LoadOrStore(rawModel, m); !loaded {
+			c.cacheCount.Add(1)
+		}
+	}
+	return m
+}
+
+// Lookup 按模型名和事件时刻（UTC 毫秒）查找生效价格。
+// 若事件早于该模型最早生效日期，返回最早已知价格且 beforeEarliest=true。
+// 查不到返回 (nil, false, false)。
+func (c *Catalog) Lookup(rawModel string, at int64) (entry *Entry, found bool, beforeEarliest bool) {
+	if c == nil {
+		return nil, false, false
+	}
+	m := c.resolveModel(rawModel)
+	if len(m.candidates) == 0 {
+		return nil, false, false
+	}
+	picked, before := pickCandidate(m.candidates, at)
 	cp := cloneEntry(picked)
 	return &cp, true, before
 }
@@ -220,15 +252,23 @@ func (c *Catalog) Lookup(rawModel string, at int64) (entry *Entry, found bool, b
 // Calculate 按事件时刻生效的单价折算美元。
 // Reasoning 已含于 Output，不重复计价；查不到返回 Priced=false 且 UnpricedLabel="未定价"。
 func (c *Catalog) Calculate(rawModel string, at int64, tokens model.Tokens) Result {
-	norm := NormalizeModel(rawModel)
-	entry, ok, before := c.Lookup(rawModel, at)
-	if !ok {
+	if c == nil {
 		return Result{
-			NormalizedModel: norm,
+			NormalizedModel: NormalizeModel(rawModel),
 			Priced:          false,
 			UnpricedLabel:   UnpricedLabel,
 		}
 	}
+	m := c.resolveModel(rawModel)
+	if len(m.candidates) == 0 {
+		return Result{
+			NormalizedModel: m.norm,
+			Priced:          false,
+			UnpricedLabel:   UnpricedLabel,
+		}
+	}
+	picked, before := pickCandidate(m.candidates, at)
+	entry := cloneEntry(picked)
 
 	rates := entry.Rates
 	longCtx := false
@@ -245,12 +285,12 @@ func (c *Catalog) Calculate(rawModel string, at int64, tokens model.Tokens) Resu
 		float64(tokens.Output)*rates.Output) / 1_000_000
 
 	return Result{
-		NormalizedModel: norm,
+		NormalizedModel: m.norm,
 		Priced:          true,
 		USD:             usd,
 		BeforeEarliest:  before,
 		LongContext:     longCtx,
-		Entry:           entry,
+		Entry:           &entry,
 	}
 }
 
