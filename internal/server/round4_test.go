@@ -281,7 +281,10 @@ func TestRound4EmbeddedInstallScriptsAndVerifiedDownloadsAndOTASyncProxy(t *test
 		t.Fatalf("unverified manifests must not populate LatestVersions, got %v", lv)
 	}
 
-	// 3. 经 HTTP 代理从 GitHub 同步并验签落盘。
+	// 3. 经 HTTP 代理从 GitHub 同步并验签落盘；先移除预置产物，确保清单与产物都经代理下载。
+	if err := os.Remove(filepath.Join(dlDir, artifactName)); err != nil {
+		t.Fatal(err)
+	}
 	res, err := srv.SyncOTANow(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("SyncOTANow failed: %v", err)

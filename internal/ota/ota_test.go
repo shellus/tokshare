@@ -420,6 +420,41 @@ func TestMirrorSyncWithProxyAndOfflineImport(t *testing.T) {
 		t.Fatalf("expected requests via proxy, got %d hits", proxyHits.Load())
 	}
 
+	// 3. 断点续传：产物已完整落盘但清单尚未写入时，重跑不再下载产物；产物损坏则重新下载。
+	var assetHits atomic.Int32
+	countSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, fname) {
+			assetHits.Add(1)
+		}
+		ghMux.ServeHTTP(w, r)
+	}))
+	defer countSrv.Close()
+	assetSrvURL = countSrv.URL
+	resync := func() {
+		t.Helper()
+		if err := os.Remove(filepath.Join(mirrorDir, ManifestFilename("stable"))); err != nil {
+			t.Fatal(err)
+		}
+		r2, err := SyncFromGitHub(context.Background(), MirrorConfig{
+			Dir: mirrorDir, GitHubRepo: "example/tokshare", GitHubAPIBase: countSrv.URL,
+			PublicKeys: []ed25519.PublicKey{pub}, Channels: []string{"stable"},
+		})
+		if err != nil || r2.Updated["stable"] != "v1.3.0" {
+			t.Fatalf("resync: %+v err=%v", r2, err)
+		}
+	}
+	resync()
+	if n := assetHits.Load(); n != 0 {
+		t.Fatalf("已校验产物不应重复下载，got %d", n)
+	}
+	if err := os.WriteFile(filepath.Join(mirrorDir, fname), []byte("broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resync()
+	if n := assetHits.Load(); n != 1 {
+		t.Fatalf("损坏产物应重新下载一次，got %d", n)
+	}
+
 	// 验证 DownloadHandler 拒绝路径穿越并正常返回文件
 	dlSrv := httptest.NewServer(DownloadHandler(mirrorDir))
 	defer dlSrv.Close()

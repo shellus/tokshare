@@ -61,7 +61,7 @@ func (s *Server) StartOTASyncLoop(ctx context.Context) {
 	}
 
 	runOnce := func() {
-		syncCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		syncCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
 		res, err := s.SyncOTANow(syncCtx, nil)
 		if res != nil && len(res.Updated) > 0 {

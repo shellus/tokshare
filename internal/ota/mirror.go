@@ -130,6 +130,10 @@ func SyncFromGitHub(ctx context.Context, cfg MirrorConfig) (*SyncResult, error) 
 				break
 			}
 			dst := filepath.Join(cfg.Dir, art.File)
+			// 上一轮已下完且与清单一致的产物直接沿用，慢链路下可跨多轮完成同步。
+			if sum, size, herr := fileSHA256AndSize(dst); herr == nil && size == art.Size && strings.EqualFold(sum, art.SHA256) {
+				continue
+			}
 			tmp := dst + ".sync.tmp"
 			rc, err := httpGetStream(ctx, client, dlURL)
 			if err != nil {
@@ -292,6 +296,6 @@ func buildMirrorHTTPClient(cfg MirrorConfig) (*http.Client, error) {
 	}
 	return &http.Client{
 		Transport: tr,
-		Timeout:   5 * time.Minute,
+		Timeout:   30 * time.Minute, // 慢代理下单个产物可能超过 5 分钟，整轮由调用方 ctx 限时
 	}, nil
 }
