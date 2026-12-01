@@ -130,6 +130,8 @@ func TestParseClaudeStatusLine(t *testing.T) {
 
 func TestParseAppPluginResponse(t *testing.T) {
 	now := int64(1796106770000)
+
+	// 1. GetUserStatus 按模型给 quotaInfo（无窗口与分组池名）：只提取账号，不产出可能误建周期的观测
 	body := []byte(`{
 		"userStatus": {
 			"email": "app-user@example.com",
@@ -149,8 +151,37 @@ func TestParseAppPluginResponse(t *testing.T) {
 	if rec.Client != model.ClientAntigravityApp || rec.Account == nil || rec.Account.Key != "login|google|app-user@example.com|" {
 		t.Fatalf("rec=%+v", rec)
 	}
-	if len(rec.Observations) != 1 || rec.Observations[0].QuotaPool != "gemini-4-neon" || math.Abs(rec.Observations[0].UsedFraction-0.2) > 1e-9 {
-		t.Fatalf("obs=%+v", rec.Observations)
+	if len(rec.Observations) != 0 {
+		t.Fatalf("GetUserStatus per-model quotaInfo must not emit observations, got %+v", rec.Observations)
+	}
+
+	// 2. GetUserStatus 无 email 且仅有单模型 quotaInfo -> 返回 nil（无可用数据）
+	noEmail := []byte(`{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[{"model":"gemini-4-neon","quotaInfo":{"remainingFraction":0.5,"resetTime":"2026-12-01T15:00:00Z"}}]}}}`)
+	if rec, err := ParseAppPluginResponse(noEmail, now); err != nil || rec != nil {
+		t.Fatalf("want nil when no email and only per-model quotaInfo, got rec=%+v err=%v", rec, err)
+	}
+
+	// 3. RetrieveUserQuotaSummary 带明确分组 bucketId 与窗口 -> 正常产出观测；无窗口标识的分组丢弃
+	summary := []byte(`{
+		"email": "app-user@example.com",
+		"groups": [
+			{"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.8, "resetTime": "2026-12-01T15:00:00Z"},
+			{"bucketId": "3p-weekly", "remainingFraction": 0.4, "resetTime": "2026-12-08T00:00:00Z"},
+			{"bucketId": "mystery-model", "remainingFraction": 0.5, "resetTime": "2026-12-01T15:00:00Z"}
+		]
+	}`)
+	rec, err = ParseAppPluginResponse(summary, now)
+	if err != nil || rec == nil {
+		t.Fatalf("err=%v rec=%v", err, rec)
+	}
+	if len(rec.Observations) != 2 {
+		t.Fatalf("want 2 windowed group observations, got %d: %+v", len(rec.Observations), rec.Observations)
+	}
+	if rec.Observations[0].QuotaPool != "gemini-5h" || rec.Observations[0].WindowMin != 300 || math.Abs(rec.Observations[0].UsedFraction-0.2) > 1e-9 {
+		t.Fatalf("obs[0]=%+v", rec.Observations[0])
+	}
+	if rec.Observations[1].QuotaPool != "3p-weekly" || rec.Observations[1].WindowMin != 10080 || math.Abs(rec.Observations[1].UsedFraction-0.6) > 1e-9 {
+		t.Fatalf("obs[1]=%+v", rec.Observations[1])
 	}
 }
 

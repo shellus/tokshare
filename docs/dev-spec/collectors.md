@@ -12,7 +12,7 @@
 | token 来源 | `brain/<会话>/.system_generated/logs/transcript.jsonl` 中带 `output_tokens` 的行；时间字段 `created_at`（RFC3339 UTC） | CLI 已大量验证（57 会话 / 3174 去重事件）；App 本机仅 1 条样本（多轮/子代理/CHECKPOINT 未实测） |
 | 分量 | `input_tokens` 不含 `cache_read_tokens`；两者相加才是总输入 | 已验证 |
 | 排除 | 同目录 `transcript_full.jsonl` 是重复记录，不得读取 | 已验证 |
-| `event_id` | `client + 会话ID + step_index`，同 step 重复时取后出现的值 | 已验证（存在重复 step，后值可能同时降低 `input` 并提高 `cache_read`/`output`，须取后出现整条） |
+| `event_id` | `client + 会话ID + step_index`，同 step 重复时整条取舍（`Total` 较大→`Output` 较大→固定次序，与到达顺序无关） | 已验证（本机 3 组重复 step 与取后值/取最大 output 100% 一致，且避免逐分量拼接多算 `input`） |
 | CHECKPOINT 与无模型行 | CHECKPOINT 及少数无映射名的 `PLANNER_RESPONSE` 有 token 但无 `model`；归入同会话最近模型并标 `model_inferred`，整会话均无模型时留空 | 已验证（23 条 CHECKPOINT、75 条无模型名 `PLANNER_RESPONSE`） |
 | 思考 token | `transcript.jsonl` 无独立字段；`gen_metadata` 中思考与可见输出两字段之和 100%（3152/3152）等于 `output_tokens`，确认已含于 `output_tokens`（`reasoning` 置 0） | 已验证 |
 | 子代理会话 | 子代理有独立 `brain/<会话>/.../transcript.jsonl`（DB 含 `parent_references`），与父会话零重叠，直接全扫不重复计数 | CLI 已验证；App 未实测 |
@@ -31,7 +31,9 @@ CLI：使用官方 [statusLine](https://antigravity.google/docs/cli/statusline/)
 
 statusLine 的限制：仅交互式会话触发，`agy -p` 不触发。同一额度组任一主机的观测都可用于整个拼车池，因此可接受。
 
-App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `sidecars/`，需在 `~/.gemini/config/config.json` 启用，App 自动拉起并重启；据官方文档 `docs/sidecars`）。由插件进程读取注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`，请求本机 `/exa.language_server_pb.LanguageServerService/GetUserStatus`，取 `userStatus.cascadeModelConfigData.clientModelConfigs[].quotaInfo`（`remainingFraction`、`resetTime`）及可选 `userStatus.email`。该接口未在公开文档中声明，**未实测**（不改动真实 App 配置）；失败时只丢观测，不影响 token 采集，配额可由 CLI 观测补充。
+App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `sidecars/`，需在 `~/.gemini/config/config.json` 启用，App 自动拉起并重启；据官方文档 `docs/sidecars`）。插件进程读取注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN` 请求本机未公开接口（**未实测**，不改动真实 App 配置）：
+- `GetUserStatus` 的 `clientModelConfigs[].quotaInfo` 仅按单个模型返回 `remainingFraction`/`resetTime`，不区分 5h 与 7d（也不能靠 `resetTime - now` 反推，7d 临近重置时同样 ≤5h），且与 CLI 分组池名（`gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly`）无法可靠归并。为避免误建按模型的“未知窗口”或重复周期，`GetUserStatus` **仅提取账号（`email`/`planTier`），不产出配额观测**。
+- 仅当接口返回带明确分组池名与窗口的 `RetrieveUserQuotaSummary`（`groups[]`，含 `bucketId` 与可判定的 5h/weekly 窗口）时才产出观测，池名直接取 `bucketId` 与 CLI 归并到同一池；窗口不明确的分组一律丢弃。失败时只丢观测，不影响 token 采集，App 配额默认依赖同额度组的 CLI 观测。
 
 ### 接入 statusLine
 
@@ -53,8 +55,8 @@ App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `si
 ## Claude Code
 
 - 根目录 `CLAUDE_CONFIG_DIR`，默认 `~/.claude`（macOS/Linux/Windows 同位于用户主目录，据官方文档 `code.claude.com/docs/en/settings` 核对，Windows 已验证）；读取 `projects/**/*.jsonl`（含 `subagents/*.jsonl`）。
-- 同一 `message.id` 会出现多行，也会跨文件重复（已验证：实测 22,248 行去重为 10,926 条，27 个跨文件重复）。必须全局去重，取各分量较大值；`event_id` 为 `message.id`，缺失时用 `uuid`。`model == "<synthetic>"` 且全 0 token 的占位行跳过。
-- 先到的流式行可能是中间值（已验证：实测存在中间行 `output_tokens=0`、终行 `output_tokens=661`），因此服务端对同一 `event_id`（`parser_version` 相同）按分量取较大值更新，而不是忽略。
+- 同一 `message.id` 会出现多行，也会跨文件重复（已验证：实测 22,286 行去重为 10,916 条，27 个跨文件重复）。必须全局去重，按整条取舍规则（`Total` 较大→`Output` 较大→固定次序，实测 7,613 组重复与取后值/取最大 `output_tokens` 100% 一致）；`event_id` 为 `message.id`，缺失时用 `uuid`。`model == "<synthetic>"` 且全 0 token 的占位行跳过。
+- 先到的流式行可能是中间值（已验证：实测存在中间行 `output_tokens=0`、终行 `output_tokens=661`），因此采集器、本地库与服务端对同一 `event_id`（`parser_version` 相同）统一按 `model.Tokens.Max` 整条取舍，与到达顺序无关。
 - 缓存写入按 `cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` 分别记录（缺失子对象时回退 `cache_creation_input_tokens` 至 `cache_write_5m`）；`output_tokens_details.thinking_tokens` 记入 `reasoning`（含于 `output_tokens`）。
 - 配额与 statusLine（已验证官方文档 + `--settings` 实机启动验证）：stdin JSON 含 `session_id`、`transcript_path`、`rate_limits.five_hour`、`rate_limits.seven_day`（`used_percentage` 0~100、`resets_at` Unix 秒）；仅 Pro/Max/Ultra 订阅在首次 API 响应后出现，启动首帧缺失。实测子进程继承父 shell 的 `ANTHROPIC_BASE_URL` 等环境变量。
 - 账号（已验证）：默认目录在 `~/.claude.json`（设置 `CLAUDE_CONFIG_DIR` 时据官方文档在 `$CLAUDE_CONFIG_DIR/.claude.json`）的 `oauthAccount`（`emailAddress` + `organizationUuid`）；API 模式优先由 statusLine hook 读取自身继承的 `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN`，就地算出脱敏账号键并绑定会话；其次取 `settings.json` 的 `env`。后台 agent 看不到终端里临时设置的环境变量。

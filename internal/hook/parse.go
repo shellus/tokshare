@@ -282,7 +282,15 @@ type appPluginPayload struct {
 }
 
 // ParseAppPluginResponse 解析 Antigravity App 插件从本机 GetUserStatus 或 RetrieveUserQuotaSummary 得到的响应。
-// 未实测（按未公开接口文档结构实现）；解析失败或无数据时调用方应静默丢弃观测。
+//
+// 配额池与周期策略：
+//   - GetUserStatus 的 clientModelConfigs[].quotaInfo 仅按单个模型返回 remainingFraction/resetTime，
+//     既无窗口长度字段（无法可靠区分 5h 与 7d，也不能从 resetTime-now 推断，因 7d 临近重置时同样 <=5h），
+//     也无法与 CLI 的分组池名（gemini-5h/gemini-weekly/3p-5h/3p-weekly）安全归并；
+//     为避免误建按模型的“未知窗口”或重复周期，此处只提取账号（email/planTier），不产出单模型配额观测。
+//   - RetrieveUserQuotaSummary 的 groups[] 携带分组 bucketId 与 window 字段；
+//     仅当 bucketId 非空且窗口长度可明确判定（window 字段解析出有效分钟数，或 bucketId 本身含 5h/weekly 等窗口标识）
+//     时才产出观测，池名直接取 bucketId（与 CLI 池名保持同一命名空间），无法确定窗口的一律丢弃。
 func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
 	var p appPluginPayload
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -308,26 +316,7 @@ func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
 	}
 
 	var obs []model.Observation
-	if p.UserStatus != nil && p.UserStatus.CascadeModelConfigData != nil {
-		for _, cfg := range p.UserStatus.CascadeModelConfigData.ClientModelConfigs {
-			if cfg.QuotaInfo == nil || cfg.QuotaInfo.RemainingFraction == nil {
-				continue
-			}
-			pool := firstNonEmpty(cfg.Model, cfg.Label)
-			if pool == "" {
-				continue
-			}
-			obs = append(obs, model.Observation{
-				AccountRef:   accKey,
-				QuotaPool:    pool,
-				UsedFraction: clampTinyNoise(1.0 - *cfg.QuotaInfo.RemainingFraction),
-				ResetAt:      parseRFC3339Millis(cfg.QuotaInfo.ResetTime),
-				ObservedAt:   now,
-				Client:       model.ClientAntigravityApp,
-				PlanTier:     planTier,
-			})
-		}
-	}
+	// GetUserStatus.clientModelConfigs[].quotaInfo 不产出观测，理由见函数注释。
 	for _, g := range p.Groups {
 		if g.RemainingFraction == nil {
 			continue
@@ -336,12 +325,20 @@ func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
 		if pool == "" {
 			continue
 		}
+		winMin := parseWindowLabel(g.Window)
+		if winMin == 0 {
+			winMin = inferWindowFromBucketID(pool)
+		}
+		if winMin == 0 {
+			// 无法确定对应 5h 还是 7d 窗口，丢弃以免误建“未知窗口”周期
+			continue
+		}
 		obs = append(obs, model.Observation{
 			AccountRef:   accKey,
 			QuotaPool:    pool,
 			UsedFraction: clampTinyNoise(1.0 - *g.RemainingFraction),
 			ResetAt:      parseRFC3339Millis(g.ResetTime),
-			WindowMin:    parseWindowLabel(g.Window),
+			WindowMin:    winMin,
 			ObservedAt:   now,
 			Client:       model.ClientAntigravityApp,
 			PlanTier:     planTier,
@@ -390,6 +387,18 @@ func parseWindowLabel(w string) int {
 	default:
 		return 0
 	}
+}
+
+func inferWindowFromBucketID(bucketID string) int {
+	lower := strings.ToLower(strings.TrimSpace(bucketID))
+	for _, tok := range strings.FieldsFunc(lower, func(r rune) bool {
+		return r == '-' || r == '_' || r == '/' || r == ':' || r == ' ' || r == '.'
+	}) {
+		if w := parseWindowLabel(tok); w > 0 {
+			return w
+		}
+	}
+	return 0
 }
 
 func clampTinyNoise(v float64) float64 {
