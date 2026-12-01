@@ -3,8 +3,8 @@ package server
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"regexp"
 	"strconv"
@@ -41,31 +41,42 @@ func ingestHelper(t *testing.T, srv *Server, userKey string, req protocol.Ingest
 	return mustDecode[protocol.IngestResponse](t, rec)
 }
 
-func startSSEStream(t *testing.T, ts *httptest.Server, path string, cookies []*http.Cookie) (<-chan string, func()) {
+type ssePipeWriter struct {
+	header http.Header
+	code   int
+	pw     *io.PipeWriter
+}
+
+func (w *ssePipeWriter) Header() http.Header         { return w.header }
+func (w *ssePipeWriter) WriteHeader(statusCode int)  { w.code = statusCode }
+func (w *ssePipeWriter) Write(p []byte) (int, error) { return w.pw.Write(p) }
+func (w *ssePipeWriter) Flush()                      {}
+
+func startSSEStream(t *testing.T, srv *Server, path string, cookies []*http.Cookie) (<-chan string, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://tokshare.local"+path, nil)
 	if err != nil {
+		cancel()
 		t.Fatal(err)
 	}
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		cancel()
-		t.Fatalf("connect SSE failed: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		cancel()
-		t.Fatalf("SSE status: %d", resp.StatusCode)
-	}
+	pr, pw := io.Pipe()
+	w := &ssePipeWriter{header: make(http.Header), code: http.StatusOK, pw: pw}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer pw.Close()
+		srv.ServeHTTP(w, req)
+	}()
+
 	ch := make(chan string, 32)
 	go func() {
-		defer resp.Body.Close()
+		defer pr.Close()
 		defer close(ch)
-		sc := bufio.NewScanner(resp.Body)
+		sc := bufio.NewScanner(pr)
 		var eventName, dataLine string
 		for sc.Scan() {
 			line := sc.Text()
@@ -79,24 +90,29 @@ func startSSEStream(t *testing.T, ts *httptest.Server, path string, cookies []*h
 			}
 		}
 	}()
+
+	stop := func() {
+		cancel()
+		_ = pr.Close()
+		<-done
+	}
+
 	// 等待 ready 事件确保订阅已建立。
 	select {
 	case msg := <-ch:
 		if !strings.HasPrefix(msg, "ready:") {
-			cancel()
+			stop()
 			t.Fatalf("expected ready event, got %q", msg)
 		}
 	case <-time.After(2 * time.Second):
-		cancel()
+		stop()
 		t.Fatal("timed out waiting for SSE ready")
 	}
-	return ch, cancel
+	return ch, stop
 }
 
 func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 	srv, clk := newTestServer(t)
-	ts := httptest.NewServer(srv)
-	defer ts.Close()
 
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
 	_, bobKey := createUserHelper(t, srv, "Bob", "198.51.100.2")
@@ -263,9 +279,9 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 	}
 
 	// 5. SSE 隔离测试：同时订阅 Alice 个人流与 CarPool 池流。
-	poolSSE, cancelPool := startSSEStream(t, ts, "/api/v1/stream", poolCookies)
+	poolSSE, cancelPool := startSSEStream(t, srv, "/api/v1/stream", poolCookies)
 	defer cancelPool()
-	aliceSSE, cancelAlice := startSSEStream(t, ts, "/api/v1/stream", aliceCookies)
+	aliceSSE, cancelAlice := startSSEStream(t, srv, "/api/v1/stream", aliceCookies)
 	defer cancelAlice()
 
 	// 5a. 上报未共享账号事件 & 未贡献主机心跳 -> 个人流收到，池流绝不收到！
