@@ -489,15 +489,24 @@ func TestSecurityCleanupAndDailyQuota(t *testing.T) {
 		t.Fatalf("first 5 events (3 daily + 2 backfill) should pass, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 第 6 条超出配额 -> 429。
+	// 第 6 条超出配额 -> HTTP 200 + Retryable=true + Retry-After，且不记入 rejected_events。
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/ingest", protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    clk.Now().UnixMilli(),
 		Heartbeat: protocol.Heartbeat{HostID: "h1"},
 		Events:    []model.Event{makeEv("e6")},
 	}, map[string]string{"Authorization": "Bearer " + uActiveKey}, nil)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 when daily+backfill exhausted, got %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 200 with Retry-After when daily+backfill exhausted, got %d %s", rec.Code, rec.Body.String())
+	}
+	qResp := mustDecode[protocol.IngestResponse](t, rec)
+	if qResp.Accepted != 0 || len(qResp.Rejected) != 1 || !qResp.Rejected[0].Retryable || qResp.Rejected[0].Reason != "daily_quota_exceeded" {
+		t.Fatalf("expected retryable quota reject, got %+v", qResp)
+	}
+	var rejRows int
+	_ = srv.db.QueryRow(`SELECT COUNT(*) FROM rejected_events`).Scan(&rejRows)
+	if rejRows != 0 {
+		t.Fatalf("retryable quota rejects must NOT be persisted to rejected_events, got %d", rejRows)
 	}
 
 	// 纯心跳在配额耗尽时仍应成功。

@@ -45,7 +45,7 @@ func TestRework1QuotaBoundaryPersistsHeartbeatObsAndPartialEvents(t *testing.T) 
 	}
 
 	// 推进 5 分钟，单批提交 4 条新事件 + 1 条配额观测 + 心跳（剩余配额 2）：
-	// 期望：返回 429 + Retry-After，但心跳、观测与前 2 条事件 (e2, e3) 已落库！
+	// 期望：返回 HTTP 200 + Retry-After，心跳、观测与前 2 条事件 (e2, e3) 落库，超出的 e4/e5 逐条 Retryable=true 且不写 rejected_events！
 	clk.Advance(5 * time.Minute)
 	t1 := clk.Now().UnixMilli()
 	makeEv := func(id string, ts int64) model.Event {
@@ -65,20 +65,36 @@ func TestRework1QuotaBoundaryPersistsHeartbeatObsAndPartialEvents(t *testing.T) 
 			ResetAt: t1 + 4*3600*1000, WindowMin: 300, ObservedAt: t1, Client: model.ClientClaudeCode,
 		}},
 	}, auth, nil)
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
-		t.Fatalf("expected 429 with Retry-After, got %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 200 with Retry-After, got %d %s", rec.Code, rec.Body.String())
+	}
+	partResp := mustDecode[protocol.IngestResponse](t, rec)
+	// Accepted = 2 events (e2, e3) + 1 observation = 3；Rejected = e4(idx 2), e5(idx 3) 均 Retryable=true。
+	if partResp.Accepted != 3 || len(partResp.Rejected) != 2 {
+		t.Fatalf("expected 3 accepted + 2 retryable rejected, got %+v", partResp)
+	}
+	for idx, rj := range partResp.Rejected {
+		if rj.Kind != "event" || !rj.Retryable || rj.Reason != "daily_quota_exceeded" || rj.Index != idx+2 {
+			t.Fatalf("unexpected retryable reject[%d]: %+v", idx, rj)
+		}
 	}
 
-	// 检查主机在线状态与心跳时间：必须为 online 且 last_heartbeat == t1。
+	// 检查主机在线状态、心跳时间与 rejected_count：必须为 online，且 retryable 不计入 rejected_count / rejected_events。
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/hosts", nil, auth, nil)
 	hosts := mustDecode[struct {
 		Hosts []struct {
 			LastHeartbeat int64  `json:"last_heartbeat"`
 			OnlineStatus  string `json:"online_status"`
+			RejectedCount int64  `json:"rejected_count"`
 		} `json:"hosts"`
 	}](t, rec).Hosts
-	if len(hosts) != 1 || hosts[0].OnlineStatus != "online" || hosts[0].LastHeartbeat != t1 {
-		t.Fatalf("429 must not cause host offline; got %+v", hosts)
+	if len(hosts) != 1 || hosts[0].OnlineStatus != "online" || hosts[0].LastHeartbeat != t1 || hosts[0].RejectedCount != 0 {
+		t.Fatalf("quota retryable must keep host online and rejected_count=0; got %+v", hosts)
+	}
+	var rejRows int
+	_ = srv.db.QueryRow(`SELECT COUNT(*) FROM rejected_events`).Scan(&rejRows)
+	if rejRows != 0 {
+		t.Fatalf("retryable events must not enter rejected_events, got %d", rejRows)
 	}
 
 	// 检查配额内事件 e1, e2, e3 已落库（共 3 条）且观测已落库（1 条）。
@@ -94,10 +110,10 @@ func TestRework1QuotaBoundaryPersistsHeartbeatObsAndPartialEvents(t *testing.T) 
 		Observations []PersonalObservation `json:"observations"`
 	}](t, rec).Observations
 	if len(obsList) != 1 {
-		t.Fatalf("expected observation persisted on 429 batch, got %d", len(obsList))
+		t.Fatalf("expected observation persisted on quota-boundary batch, got %d", len(obsList))
 	}
 
-	// 配额已满后再过 5 分钟再次重试（携带 e4, e5）：仍返回 429，但心跳依然更新，主机持续 online！
+	// 配额已满后再过 5 分钟再次重试（携带 e4, e5）：仍返回 200 + Retryable=true，心跳依然更新，主机持续 online！
 	clk.Advance(5 * time.Minute)
 	t2 := clk.Now().UnixMilli()
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/ingest", protocol.IngestRequest{
@@ -106,17 +122,22 @@ func TestRework1QuotaBoundaryPersistsHeartbeatObsAndPartialEvents(t *testing.T) 
 		Heartbeat: protocol.Heartbeat{HostID: "h1", Hostname: "box-q"},
 		Events:    []model.Event{makeEv("e4", t1+2), makeEv("e5", t1+3)},
 	}, auth, nil)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 when full, got %d", rec.Code)
+	if rec.Code != http.StatusOK || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("expected 200+Retry-After when full, got %d", rec.Code)
+	}
+	fullResp := mustDecode[protocol.IngestResponse](t, rec)
+	if fullResp.Accepted != 0 || len(fullResp.Rejected) != 2 || !fullResp.Rejected[0].Retryable {
+		t.Fatalf("expected 0 accepted + 2 retryable, got %+v", fullResp)
 	}
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/hosts", nil, auth, nil)
 	hosts = mustDecode[struct {
 		Hosts []struct {
 			LastHeartbeat int64  `json:"last_heartbeat"`
 			OnlineStatus  string `json:"online_status"`
+			RejectedCount int64  `json:"rejected_count"`
 		} `json:"hosts"`
 	}](t, rec).Hosts
-	if hosts[0].OnlineStatus != "online" || hosts[0].LastHeartbeat != t2 {
+	if hosts[0].OnlineStatus != "online" || hosts[0].LastHeartbeat != t2 || hosts[0].RejectedCount != 0 {
 		t.Fatalf("heartbeat must update even when quota is full; got %+v", hosts)
 	}
 
@@ -518,5 +539,230 @@ func TestRework4And5RejectedEventsPerCycleIsolationAndHostFields(t *testing.T) {
 	meRes := mustDecode[cycles.Result](t, rec)
 	if len(meRes.Cycles) != 2 || meRes.Cycles[0].KStatus != cycles.KStatusUnavailable || meRes.Cycles[0].GapUSD != 0 {
 		t.Fatalf("unexpected personal cycles result: %+v", meRes.Cycles)
+	}
+}
+
+// TestRound3CycleCacheTimeExpiry 验证第三轮要求 2：
+// 整个池没有任何新数据时，周期缓存按短 TTL 与最近状态跃迁时刻（周期结束、主机离线 10m）自动到期更新。
+func TestRound3CycleCacheTimeExpiry(t *testing.T) {
+	srv, clk := newTestServer(t, func(o *Options, _ *ServerConfig) {
+		o.CycleCacheTTL = 30 * time.Second
+	})
+	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
+	pid, pkey, _ := createPoolHelper(t, srv, "TTLPool", "198.51.100.2")
+	auth := map[string]string{"Authorization": "Bearer " + aliceKey}
+	poolCookies := loginSessionHelper(t, srv, pkey)
+
+	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
+		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+
+	acc := model.LoginAccount(model.ProviderAnthropic, "ttl@example.invalid", "org-ttl")
+	// 建立一个 5 分钟后结束的活跃 5h 周期。
+	now := clk.Now().UnixMilli()
+	cEnd := now + 5*60*1000
+	cStart := cEnd - 5*3600*1000
+
+	ingestHelper(t, srv, aliceKey, protocol.IngestRequest{
+		Protocol:  protocol.Version,
+		SentAt:    now,
+		Heartbeat: protocol.Heartbeat{HostID: "h1", Hostname: "box1"},
+		Accounts:  []model.Account{acc},
+		Observations: []model.Observation{{
+			AccountRef: acc.Key, QuotaPool: "five_hour", UsedFraction: 0.30,
+			ResetAt: cEnd, WindowMin: 300, ObservedAt: now - 1000, Client: model.ClientClaudeCode,
+		}},
+		Events: []model.Event{{
+			EventID: "ttl-ev1", TS: now - 1000, Client: model.ClientClaudeCode, ParserVersion: 1,
+			AccountRef: acc.Key, Confidence: model.ConfidenceExact, Model: "claude-sonnet-4-5",
+			Tokens: model.Tokens{Input: 1000, Output: 500},
+		}},
+	})
+	// 强制将 share valid_from 设为 cStart 之前，确保初始时周期 Complete=true。
+	var accID int64
+	_ = srv.db.QueryRow(`SELECT id FROM accounts WHERE account_key = ?`, acc.Key).Scan(&accID)
+	rec := doReq(t, srv, http.MethodPost, "/api/v1/me/shares",
+		map[string]any{"pool_id": pid, "account_id": accID}, auth, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("share failed: %d", rec.Code)
+	}
+	_, _ = srv.db.Exec(`UPDATE pool_members SET joined_at = ? WHERE pool_id = ?`, cStart-60_000, pid)
+	_, _ = srv.db.Exec(`UPDATE shares SET valid_from = ? WHERE pool_id = ?`, cStart-60_000, pid)
+	srv.cycleCache.InvalidateAll()
+
+	// T=0：首次查询 -> 周期 active，主机 online（Complete=true）。
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, poolCookies)
+	r0 := mustDecode[cycles.Result](t, rec)
+	if len(r0.Cycles) != 1 || r0.Cycles[0].Status != cycles.StatusActive || !r0.Cycles[0].Complete {
+		t.Fatalf("expected active & complete cycle at T=0, got %+v", r0.Cycles)
+	}
+
+	// T=+10s（TTL 30s 内、无状态跃迁）：命中缓存，GeneratedAt 保持不变。
+	clk.Advance(10 * time.Second)
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, poolCookies)
+	r10 := mustDecode[cycles.Result](t, rec)
+	if r10.GeneratedAt != r0.GeneratedAt {
+		t.Fatalf("expected cache hit within TTL: gen %d != %d", r10.GeneratedAt, r0.GeneratedAt)
+	}
+
+	// T=+4m55s（距离周期结束仅 5 秒）：先触发一次刷新，此时仍 active，且缓存到期时间被自动收紧到 cEnd（5 秒后）！
+	clk.Advance(4*time.Minute + 45*time.Second)
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, poolCookies)
+	rNearEnd := mustDecode[cycles.Result](t, rec)
+	if rNearEnd.Cycles[0].Status != cycles.StatusActive {
+		t.Fatalf("expected still active 5s before end, got %s", rNearEnd.Cycles[0].Status)
+	}
+
+	// 再推进 6 秒（刚好跨过 cEnd，远小于 30s TTL，且全池无新数据）：必须立即自动过期并变为 ended！
+	clk.Advance(6 * time.Second)
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, poolCookies)
+	rEnded := mustDecode[cycles.Result](t, rec)
+	if rEnded.Cycles[0].Status != cycles.StatusEnded {
+		t.Fatalf("expected cycle status transitioned to ended right after EndsAt without new data, got %s", rEnded.Cycles[0].Status)
+	}
+
+	// 再推进到 T=+10m10s（超过主机 10 分钟离线阈值，全池无新数据）：自动过期刷新，且因主机离线前 LastHeartbeat < cEnd 标为 host_offline_unbackfilled！
+	clk.Advance(5*time.Minute + 9*time.Second)
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, poolCookies)
+	rOffline := mustDecode[cycles.Result](t, rec)
+	if rOffline.Cycles[0].Complete {
+		t.Fatalf("expected host offline (>10m without heartbeat) to mark cycle incomplete without new data")
+	}
+	foundOffline := false
+	for _, reason := range rOffline.Cycles[0].IncompleteReasons {
+		if reason == cycles.IncompleteHostOffline {
+			foundOffline = true
+		}
+	}
+	if !foundOffline {
+		t.Fatalf("expected host_offline_unbackfilled, got %+v", rOffline.Cycles[0].IncompleteReasons)
+	}
+}
+
+// TestRound3EmptyModelAndRejectedCountSemantics 验证第三轮要求 3 & 4：
+// - 被拒观测不累加 hosts.rejected_count；重复被拒的同一 event_id 不重复累加；后续被接受则清零。
+// - 空模型事件（model==""）合法接收，按未定价、未匹配模型处理，总览与明细原样返回 ""。
+func TestRound3EmptyModelAndRejectedCountSemantics(t *testing.T) {
+	srv, clk := newTestServer(t)
+	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
+	pid, pkey, _ := createPoolHelper(t, srv, "NoModelPool", "198.51.100.2")
+	auth := map[string]string{"Authorization": "Bearer " + ukey}
+	poolCookies := loginSessionHelper(t, srv, pkey)
+
+	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
+		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+
+	acc := model.LoginAccount(model.ProviderGoogle, "nm@example.invalid", "")
+	now := clk.Now().UnixMilli()
+
+	// 1. 发送：1 条空模型事件（应接受）、1 条非法事件（计入 rejected_count=1）、1 条非法观测（不计入 rejected_count）。
+	res := ingestHelper(t, srv, ukey, protocol.IngestRequest{
+		Protocol:  protocol.Version,
+		SentAt:    now,
+		Heartbeat: protocol.Heartbeat{HostID: "h1", Hostname: "box"},
+		Accounts:  []model.Account{acc},
+		Events: []model.Event{
+			{
+				EventID: "ev-nomodel", TS: now, Client: model.ClientAntigravityCLI, ParserVersion: 1,
+				AccountRef: acc.Key, Confidence: model.ConfidenceExact, Model: "",
+				Tokens: model.Tokens{Input: 800, Output: 44},
+			},
+			{
+				EventID: "ev-bad-1", TS: now, Client: model.ClientAntigravityCLI, ParserVersion: 1,
+				AccountRef: acc.Key, Confidence: model.ConfidenceExact, Model: "gemini-2.5-pro",
+				Tokens: model.Tokens{Input: -1},
+			},
+		},
+		Observations: []model.Observation{
+			{
+				AccountRef: acc.Key, QuotaPool: "gemini-5h", UsedFraction: 1.5, // 非法观测 > 1
+				ResetAt: now + 3600*1000, ObservedAt: now, Client: model.ClientAntigravityCLI,
+			},
+			{
+				AccountRef: acc.Key, QuotaPool: "gemini-5h", UsedFraction: 0.2,
+				ResetAt: now + 4*3600*1000, WindowMin: 300, ObservedAt: now, Client: model.ClientAntigravityCLI,
+			},
+		},
+	})
+	// Accepted: ev-nomodel + valid obs = 2; Rejected: ev-bad-1 + invalid obs = 2.
+	if res.Accepted != 2 || len(res.Rejected) != 2 {
+		t.Fatalf("unexpected accept/reject for empty model + bad obs: %+v", res)
+	}
+
+	// 重发同一条 ev-bad-1 和另一条非法观测 -> rejected_count 必须仍为 1（不重复累加、不含观测）！
+	ingestHelper(t, srv, ukey, protocol.IngestRequest{
+		Protocol:  protocol.Version,
+		SentAt:    now + 1000,
+		Heartbeat: protocol.Heartbeat{HostID: "h1", Hostname: "box"},
+		Events: []model.Event{{
+			EventID: "ev-bad-1", TS: now, Client: model.ClientAntigravityCLI, ParserVersion: 1,
+			AccountRef: acc.Key, Confidence: model.ConfidenceExact, Model: "gemini-2.5-pro",
+			Tokens: model.Tokens{Input: -1},
+		}},
+		Observations: []model.Observation{{
+			AccountRef: acc.Key, QuotaPool: "gemini-5h", UsedFraction: -0.5,
+			ResetAt: now + 3600*1000, ObservedAt: now + 1000, Client: model.ClientAntigravityCLI,
+		}},
+	})
+	rec := doReq(t, srv, http.MethodGet, "/api/v1/me/hosts", nil, auth, nil)
+	hosts := mustDecode[struct {
+		Hosts []struct {
+			RejectedCount int64 `json:"rejected_count"`
+		} `json:"hosts"`
+	}](t, rec).Hosts
+	if len(hosts) != 1 || hosts[0].RejectedCount != 1 {
+		t.Fatalf("rejected_count must equal distinct unresolved rejected events (1), got %+v", hosts)
+	}
+
+	// 修复 ev-bad-1 后接受 -> rejected_count 归零！
+	ingestHelper(t, srv, ukey, protocol.IngestRequest{
+		Protocol:  protocol.Version,
+		SentAt:    now + 2000,
+		Heartbeat: protocol.Heartbeat{HostID: "h1", Hostname: "box"},
+		Events: []model.Event{{
+			EventID: "ev-bad-1", TS: now, Client: model.ClientAntigravityCLI, ParserVersion: 1,
+			AccountRef: acc.Key, Confidence: model.ConfidenceExact, Model: "gemini-2.5-pro",
+			Tokens: model.Tokens{Input: 100, Output: 50},
+		}},
+	})
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/hosts", nil, auth, nil)
+	hosts = mustDecode[struct {
+		Hosts []struct {
+			RejectedCount int64 `json:"rejected_count"`
+		} `json:"hosts"`
+	}](t, rec).Hosts
+	if hosts[0].RejectedCount != 0 {
+		t.Fatalf("expected rejected_count=0 after ev-bad-1 accepted, got %d", hosts[0].RejectedCount)
+	}
+
+	// 共享账号到池，验证空模型事件在总览为未定价（cost_usd=null/unpriced_events>=1）且在 cycles 中进入 unmatched_models！
+	var accID int64
+	_ = srv.db.QueryRow(`SELECT id FROM accounts WHERE account_key = ?`, acc.Key).Scan(&accID)
+	rec = doReq(t, srv, http.MethodPost, "/api/v1/me/shares",
+		map[string]any{"pool_id": pid, "account_id": accID}, auth, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("share failed: %d", rec.Code)
+	}
+	_, _ = srv.db.Exec(`UPDATE shares SET valid_from = ? WHERE pool_id = ?`, now-60_000, pid)
+	srv.cycleCache.InvalidateAll()
+
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/overview", nil, nil, poolCookies)
+	ov := mustDecode[poolread.PoolOverview](t, rec)
+	if ov.Summary.UnpricedEvents != 1 || ov.Summary.UnpricedTokens != 844 {
+		t.Fatalf("empty model event must be unpriced (1 event, 844 tokens), got %+v", ov.Summary)
+	}
+	foundEmptyModel := false
+	for _, mb := range ov.ByModel {
+		if mb.Model == "" && mb.Usage.TotalTokens == 844 && mb.Usage.CostUSD == nil {
+			foundEmptyModel = true
+		}
+	}
+	if !foundEmptyModel {
+		t.Fatalf("expected empty model bucket in by_model, got %+v", ov.ByModel)
+	}
+
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, poolCookies)
+	cycRes := mustDecode[cycles.Result](t, rec)
+	if len(cycRes.UnmatchedModels) != 1 || cycRes.UnmatchedModels[0].Model != "" || cycRes.UnmatchedModels[0].Tokens.Total() != 844 {
+		t.Fatalf("expected empty model in cycles.UnmatchedModels, got %+v", cycRes.UnmatchedModels)
 	}
 }
