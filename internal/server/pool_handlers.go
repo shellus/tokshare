@@ -176,7 +176,8 @@ func (s *Server) handlePoolCycles(w http.ResponseWriter, r *http.Request) {
 
 	// 若使用内建 cycles 实现，启用按拼车池隔离的缓存（只缓存经 poolread 过滤的完整历史结果，随后再应用查询筛选以保证 K 校准准确）。
 	if bc, isBuiltin := s.cycles.(builtinCycleCalculator); isBuiltin {
-		if cached, gen, hit := s.cycleCache.Get("pool", poolID, tzOffset); hit {
+		now := s.now().UnixMilli()
+		if cached, gen, hit := s.cycleCache.Get("pool", poolID, tzOffset, now); hit {
 			writeJSON(w, http.StatusOK, filterCyclesResult(cached, from, to, qgID, qPool))
 			return
 		} else {
@@ -185,14 +186,18 @@ func (s *Server) handlePoolCycles(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 				return
 			}
-			now := s.now().UnixMilli()
 			in, err := s.poolRead.LoadCycleInput(ctx, poolID, 0, 0, "", "", now, catalogPricer{cat: cat}, overrides)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "internal_error", "装载周期输入数据失败")
 				return
 			}
 			full := bc.computePoolCyclesWithCatalog(*in, cat, now, tzOffset)
-			s.cycleCache.Set("pool", poolID, tzOffset, gen, full)
+			hbs := make([]int64, len(in.Hosts))
+			for i, h := range in.Hosts {
+				hbs[i] = h.LastHeartbeat
+			}
+			exp := s.cycleCache.ComputeExpiry(now, full, hbs)
+			s.cycleCache.Set("pool", poolID, tzOffset, gen, exp, full)
 			writeJSON(w, http.StatusOK, filterCyclesResult(full, from, to, qgID, qPool))
 			return
 		}

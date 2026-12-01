@@ -99,6 +99,7 @@ type Options struct {
 	DailyEventQuota       int64 // 默认 200_000
 	HostBackfillQuota     int64 // 默认 2_000_000
 	SSEKeepalive          time.Duration
+	CycleCacheTTL         time.Duration // 周期缓存最大有效期，默认 30s
 }
 
 // Server 是 tokshare 服务端实例。
@@ -208,7 +209,7 @@ func New(opts Options) (*Server, error) {
 		backfillQuota: backfillQuota,
 		sseKeepalive:  keepalive,
 		mux:           http.NewServeMux(),
-		cycleCache:    newCycleCache(),
+		cycleCache:    newCycleCache(opts.CycleCacheTTL),
 	}
 	if s.cycles == nil {
 		s.cycles = builtinCycleCalculator{srv: s}

@@ -464,9 +464,16 @@ func filterCyclesResult(res cycles.Result, from, to int64, groupID, quotaPool st
 	return out
 }
 
-// cycleCache 按 (scope, spaceID) 缓存周期计算结果，并在数据变更时通过代数递增原子失效。
+const defaultCycleCacheTTL = 30 * time.Second
+
+// cycleCache 按 (scope, spaceID) 缓存周期计算结果，具备：
+//  1. 数据变更时通过代数递增原子失效；
+//  2. 短 TTL 上限（默认 30s）+ 最近状态变化边界（活跃周期结束、主机离线 10m 阈值）提前到期，
+//     确保无新数据时状态仍随时间推移按时更新。
+//
 // 缓存键严格隔离 pool:<pool_id> 与 user:<user_id>，且池缓存只写入经 poolread 过滤的结果。
 type cycleCache struct {
+	ttlMs   int64
 	mu      sync.RWMutex
 	global  uint64
 	gens    map[string]uint64
@@ -479,12 +486,17 @@ type cycleCacheKey struct {
 }
 
 type cycleCacheEntry struct {
-	gen    uint64
-	result cycles.Result
+	gen       uint64
+	expiresAt int64
+	result    cycles.Result
 }
 
-func newCycleCache() *cycleCache {
+func newCycleCache(ttl time.Duration) *cycleCache {
+	if ttl <= 0 {
+		ttl = defaultCycleCacheTTL
+	}
 	return &cycleCache{
+		ttlMs:   ttl.Milliseconds(),
 		gens:    make(map[string]uint64),
 		entries: make(map[cycleCacheKey]cycleCacheEntry),
 	}
@@ -498,21 +510,41 @@ func (c *cycleCache) currentGenLocked(spaceKey string) uint64 {
 	return c.global + c.gens[spaceKey]
 }
 
-// Get 返回缓存命中的结果及当前空间版本号；未命中返回 (zero, gen, false)。
-func (c *cycleCache) Get(scope, id string, tzOffset int) (cycles.Result, uint64, bool) {
+// ComputeExpiry 结合短 TTL 上限与最近状态跃迁时刻（周期结束、主机离线阈值）计算缓存到期时间。
+func (c *cycleCache) ComputeExpiry(nowMs int64, res cycles.Result, hostHeartbeats []int64) int64 {
+	exp := nowMs + c.ttlMs
+	for _, cyc := range res.Cycles {
+		if cyc.Status == cycles.StatusActive && cyc.EndsAt > nowMs && cyc.EndsAt < exp {
+			exp = cyc.EndsAt
+		}
+	}
+	for _, hb := range hostHeartbeats {
+		if hb <= 0 {
+			continue
+		}
+		offlineAt := hb + cycles.DelayedThresholdMs + 1
+		if offlineAt > nowMs && offlineAt < exp {
+			exp = offlineAt
+		}
+	}
+	return exp
+}
+
+// Get 返回未过期且版本匹配的缓存结果及当前空间版本号；未命中返回 (zero, gen, false)。
+func (c *cycleCache) Get(scope, id string, tzOffset int, nowMs int64) (cycles.Result, uint64, bool) {
 	sk := spaceCacheKey(scope, id)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	gen := c.currentGenLocked(sk)
 	e, ok := c.entries[cycleCacheKey{spaceKey: sk, tzOffset: tzOffset}]
-	if ok && e.gen == gen {
+	if ok && e.gen == gen && nowMs < e.expiresAt {
 		return e.result, gen, true
 	}
 	return cycles.Result{}, gen, false
 }
 
-// Set 仅当计算期间未发生失效（gen 仍匹配当前版本）时写入缓存，防止陈旧计算覆盖新数据。
-func (c *cycleCache) Set(scope, id string, tzOffset int, gen uint64, res cycles.Result) {
+// Set 仅当计算期间未发生失效（gen 仍匹配当前版本）且未即时过期时写入缓存。
+func (c *cycleCache) Set(scope, id string, tzOffset int, gen uint64, expiresAt int64, res cycles.Result) {
 	sk := spaceCacheKey(scope, id)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -520,8 +552,9 @@ func (c *cycleCache) Set(scope, id string, tzOffset int, gen uint64, res cycles.
 		return
 	}
 	c.entries[cycleCacheKey{spaceKey: sk, tzOffset: tzOffset}] = cycleCacheEntry{
-		gen:    gen,
-		result: res,
+		gen:       gen,
+		expiresAt: expiresAt,
+		result:    res,
 	}
 }
 
