@@ -39,6 +39,7 @@ type SyncResult struct {
 	ClockOffsetMS         int64
 	RetryAfter            time.Duration
 	UpgradeNeeded         bool
+	BootID                string // 服务端启动标识，旧服务端为空
 }
 
 // targetWorker 独立负责单个目标的上报、心跳、退避与对账。
@@ -53,6 +54,7 @@ type targetWorker struct {
 	nextRetryAt         time.Time
 	eventPausedUntil    time.Time // 事件限流暂停截止时间（期间心跳与观测照常发送）
 	lastReconcileAt     time.Time
+	lastBootID          string // 最近一次对账成功时的服务端启动标识
 	consecutiveFailures int
 	quotaFailures       int
 	reconciledOnce      bool
@@ -241,8 +243,10 @@ func (w *targetWorker) step(ctx context.Context) time.Duration {
 		w.drainingBackfill = res.HitCap
 	}
 
-	// 启动首次连接成功、故障恢复后或距上次对账满 6 小时 -> 立即对账。
+	// 启动首次连接成功、故障恢复后、服务端重启过或距上次对账满 6 小时 -> 立即对账。
+	// 服务端停机可能短于心跳间隔而不产生失败（例如快速回滚到旧备份），须靠启动标识识别。
 	needReconcile := !w.reconciledOnce || wasFailing ||
+		(res.BootID != "" && res.BootID != w.lastBootID) ||
 		w.lastReconcileAt.IsZero() ||
 		nowAfter.Sub(w.lastReconcileAt) >= w.agent.opts.ReconcileInterval
 
@@ -252,6 +256,7 @@ func (w *targetWorker) step(ctx context.Context) time.Duration {
 			w.agent.opts.Logger.Warn("目标对账失败", "server", w.target.Server, "err", rErr)
 		} else {
 			w.reconciledOnce = true
+			w.lastBootID = res.BootID
 			w.lastReconcileAt = w.agent.opts.Now()
 			if mismatched > 0 && (w.eventPausedUntil.IsZero() || !w.agent.opts.Now().Before(w.eventPausedUntil)) {
 				// 对账发现服务端缺数据且当前未限流，立即开启补发。
@@ -356,6 +361,7 @@ func (a *Agent) syncTarget(ctx context.Context, targetID string, target config.T
 	}
 
 	result.Accepted = ingestResp.Accepted
+	result.BootID = ingestResp.BootID
 	for _, r := range ingestResp.Rejected {
 		if r.Retryable {
 			switch r.Kind {

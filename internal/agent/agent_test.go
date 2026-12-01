@@ -651,6 +651,61 @@ func TestFault_ServerDataLossRollbackAndReconcile(t *testing.T) {
 	}
 }
 
+// 服务端快速回滚到旧备份：停机短于心跳、agent 没有任何失败请求，仅凭启动标识变化即对账补齐；标识不变时不重复对账。
+func TestFault_QuickRollbackDetectedByBootID(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	srv.mu.Lock()
+	srv.bootID = "boot-1"
+	srv.mu.Unlock()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	ts := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/boot.jsonl",
+		modTime: ts,
+		events:  []collect.RawEvent{makeRawEvent("e1", model.ClientCodex, ts, 100, 10, "s1", ts, "/synth/codex/boot.jsonl")},
+	})
+	opts := fastOptions(nil)
+	opts.ReconcileInterval = time.Hour
+	ag, err := New(newTestConfig(config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}), store, Deps{Collectors: []collect.Collector{col}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	waitUntil(t, 5*time.Second, func() bool {
+		cnt, _ := srv.ActiveEventTotals()
+		_, rc := srv.Stats()
+		return cnt == 1 && rc >= 1
+	}, "首次上报与对账")
+	time.Sleep(200 * time.Millisecond) // 多个心跳周期
+	if _, rc := srv.Stats(); rc != 1 {
+		t.Fatalf("启动标识未变时不应重复对账，got %d", rc)
+	}
+
+	if lost := srv.DeleteEventsOnDay("2026-11-09"); lost != 1 {
+		t.Fatalf("应删除 1 条，got %d", lost)
+	}
+	srv.mu.Lock()
+	srv.bootID = "boot-2"
+	srv.mu.Unlock()
+	waitUntil(t, 5*time.Second, func() bool {
+		cnt, _ := srv.ActiveEventTotals()
+		return cnt == 1
+	}, "启动标识变化后应对账补齐")
+}
+
 // 故障表 8 + 429 + 心跳新版本通知：426 保留本地事件并立即触发 OTA；429 遵守 Retry-After；心跳带新版本通知 OTA。
 func TestFault_Protocol426_429_AndHeartbeatOTA(t *testing.T) {
 	srv := newFakeServer("SYNTHKEY1234")

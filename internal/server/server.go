@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -124,6 +125,7 @@ type Server struct {
 	backfillQuota int64
 	sseKeepalive  time.Duration
 	mux           *http.ServeMux
+	bootID        string
 
 	priceMu         sync.RWMutex
 	cachedCatalog   *pricing.Catalog
@@ -219,6 +221,7 @@ func New(opts Options) (*Server, error) {
 		backfillQuota: backfillQuota,
 		sseKeepalive:  keepalive,
 		mux:           http.NewServeMux(),
+		bootID:        rand.Text(),
 		cycleCache:    newCycleCache(opts.CycleCacheTTL),
 	}
 	if s.cycles == nil {

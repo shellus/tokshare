@@ -39,6 +39,7 @@ type fakeServer struct {
 	mode          serverMode
 	dropOnce      bool // 仅丢弃下一次响应（写入后断开），随后恢复正常
 	retryAfter    string
+	bootID        string
 	clockSkewMS   int64 // ServerTime = now + clockSkewMS
 	latestVersion map[string]string
 	rejectEvents  map[string]string // event_id -> reason
@@ -370,7 +371,11 @@ func (fs *fakeServer) handleIngest(w http.ResponseWriter, r *http.Request) {
 	if sendRetryAfter {
 		w.Header().Set("Retry-After", retryAfter)
 	}
+	fs.mu.Lock()
+	bootID := fs.bootID
+	fs.mu.Unlock()
 	resp := protocol.IngestResponse{
+		BootID:        bootID,
 		ServerTime:    time.Now().UnixMilli() + clockSkew,
 		LatestVersion: latestVer,
 		Accepted:      accepted,

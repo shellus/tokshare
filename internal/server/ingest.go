@@ -717,6 +717,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, protocol.IngestResponse{
 		ServerTime:    now,
+		BootID:        s.bootID,
 		LatestVersion: s.latestVersions(),
 		Accepted:      accepted,
 		Rejected:      rejected,

@@ -45,6 +45,7 @@ type Reject struct {
 
 type IngestResponse struct {
 	ServerTime    int64             `json:"server_time"`
+	BootID        string            `json:"boot_id,omitempty"`        // 服务端进程启动标识，变化时 agent 立即对账
 	LatestVersion map[string]string `json:"latest_version,omitempty"` // 通道 -> 版本
 	Accepted      int               `json:"accepted"`
 	Rejected      []Reject          `json:"rejected,omitempty"`
