@@ -10,6 +10,7 @@ import {
   PanelSkeleton,
 } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
+import { formatAccountDisplay } from '../../utils/accountLabel';
 import { formatDateTime, providerLabel } from '../../utils/format';
 import { getMemberColor } from '../../utils/memberColors';
 import { usePoolOutlet } from './PoolLayout';
@@ -26,7 +27,7 @@ const POOL_SHARES_SCHEMA = {
 };
 
 export default function PoolSharesPage() {
-  const { poolId, poolInfo, memberColors, refreshTick } = usePoolOutlet();
+  const { poolId, poolInfo, accountDisplayMap, refreshTick } = usePoolOutlet();
   const { filters, setFilters, clearFilters, hasActiveFilters } = useUrlFilterState(
     `tokshare:pool:${poolId}:shares:v1`,
     POOL_SHARES_SCHEMA,
@@ -74,12 +75,13 @@ export default function PoolSharesPage() {
       if (filters.member_id && s.user_id !== filters.member_id) return false;
       if (filters.active_only === 'true' && !s.active) return false;
       if (q) {
-        const hay = `${s.nickname} ${s.account_label} ${s.account_key} ${s.provider}`.toLowerCase();
+        const display = formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label);
+        const hay = `${s.nickname} ${display} ${s.provider}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [shares, filters]);
+  }, [shares, filters, accountDisplayMap]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -152,7 +154,7 @@ export default function PoolSharesPage() {
         />
       ) : (
         <section className="panel">
-          <div className="data-table-wrap">
+          <div className="desktop-only-table data-table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -175,17 +177,14 @@ export default function PoolSharesPage() {
                             width: 8,
                             height: 8,
                             borderRadius: 2,
-                            background: getMemberColor(s.user_id, memberColors),
+                            background: getMemberColor(s.user_id),
                           }}
                         />
                         {s.nickname}
                       </span>
                     </td>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{s.account_label}</div>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        {s.account_key}
-                      </div>
+                    <td style={{ fontWeight: 500 }}>
+                      {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       {providerLabel(s.provider)} · {s.kind === 'api' ? 'API' : '登录'}
@@ -211,6 +210,44 @@ export default function PoolSharesPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          <div className="mobile-only-cards" style={{ padding: 10 }}>
+            <div className="mobile-stack-list tabular-nums">
+              {filtered.map((s) => (
+                <div key={s.id} className="mobile-stack-item">
+                  <div className="mobile-stack-head">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: 2,
+                          background: getMemberColor(s.user_id),
+                        }}
+                      />
+                      {s.nickname}
+                    </span>
+                    <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
+                      {s.active ? '共享中' : '已停止'}
+                    </span>
+                  </div>
+                  <div style={{ fontWeight: 500, wordBreak: 'break-all' }}>
+                    {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
+                  </div>
+                  <div className="mobile-kv-grid">
+                    <div>
+                      <span className="mobile-kv-label">起点:</span>
+                      {formatDateTime(s.valid_from)}
+                    </div>
+                    <div>
+                      <span className="mobile-kv-label">终点:</span>
+                      {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </section>
       )}

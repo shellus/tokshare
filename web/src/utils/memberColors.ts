@@ -1,5 +1,5 @@
-// Fixed 8-color categorical palette for pool members.
-// Visually distinct from official gauge (neutral/amber/red) and gap diagonal hatch.
+// Deterministic member color assignment purely from member user_id.
+// Independent of list order, active filters, or page; light & dark themes keep the same hue.
 
 const MEMBER_COLOR_VARS = [
   'var(--member-0)',
@@ -10,6 +10,10 @@ const MEMBER_COLOR_VARS = [
   'var(--member-5)',
   'var(--member-6)',
   'var(--member-7)',
+  'var(--member-8)',
+  'var(--member-9)',
+  'var(--member-10)',
+  'var(--member-11)',
 ] as const;
 
 export function hashMemberIndex(userId: string): number {
@@ -22,20 +26,9 @@ export function hashMemberIndex(userId: string): number {
 }
 
 /**
- * 为池内成员生成稳定的颜色映射：按传入顺序优先无冲突分配，保证同一池内成员颜色固定且不重色（<= 8 人）。
+ * 按成员 user_id 固定分配分类色，与列表顺序、筛选条件、所在页面完全无关。
  */
-export function buildMemberColorMap(userIds: string[]): Record<string, string> {
-  const unique = Array.from(new Set(userIds.filter(Boolean))).sort();
-  const map: Record<string, string> = {};
-  unique.forEach((uid, idx) => {
-    map[uid] = MEMBER_COLOR_VARS[idx % MEMBER_COLOR_VARS.length];
-  });
-  return map;
-}
-
-export function getMemberColor(userId: string, colorMap?: Record<string, string>): string {
-  if (colorMap && colorMap[userId]) {
-    return colorMap[userId];
-  }
+export function getMemberColor(userId: string): string {
+  if (!userId) return MEMBER_COLOR_VARS[0];
   return MEMBER_COLOR_VARS[hashMemberIndex(userId)];
 }

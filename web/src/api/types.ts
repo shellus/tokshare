@@ -602,9 +602,34 @@ export interface CyclesResult {
 
 // --- Pricing & Site Admin ---
 
+export interface PricingRates {
+  input: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  output: number;
+}
+
+export interface PricingLongContextTier {
+  threshold_tokens: number;
+  rates: PricingRates;
+}
+
+export interface PricingEntry {
+  model: string;
+  provider?: string;
+  scope: 'builtin' | 'site' | 'pool' | string;
+  effective_from: number;
+  rates: PricingRates;
+  long_context?: PricingLongContextTier;
+  source_url?: string;
+  note?: string;
+}
+
 export interface PriceRule {
   id: number;
   model_pattern: string;
+  provider: string;
   effective_from: number;
   input_per_mtok: number;
   cache_read_per_mtok: number;
@@ -618,6 +643,7 @@ export interface PriceRule {
   long_cache_write_1h_per_mtok: number;
   long_output_per_mtok: number;
   source_url: string;
+  note: string;
   scope: string;
   updated_at: number;
 }

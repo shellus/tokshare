@@ -10,17 +10,17 @@ import {
   Users,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { PoolInfo, PoolMember } from '../../api/types';
+import type { PoolAccount, PoolInfo } from '../../api/types';
 import { AppShellLayout, type NavItem } from '../../components/AppShellLayout';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
 import { useEventStream } from '../../hooks/useEventStream';
-import { buildMemberColorMap } from '../../utils/memberColors';
+import { buildAccountDisplayMap } from '../../utils/accountLabel';
 
 export interface PoolOutletContext {
   poolId: string;
   poolInfo: PoolInfo;
-  memberColors: Record<string, string>;
+  accountDisplayMap: Record<string, string>;
   refreshTick: number;
   triggerRefresh: () => void;
 }
@@ -35,7 +35,7 @@ export default function PoolLayout() {
   const navigate = useNavigate();
 
   const [poolInfo, setPoolInfo] = useState<PoolInfo | null>(null);
-  const [members, setMembers] = useState<PoolMember[]>([]);
+  const [poolAccounts, setPoolAccounts] = useState<PoolAccount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -43,12 +43,12 @@ export default function PoolLayout() {
   const loadMeta = useCallback(async () => {
     if (!poolId) return;
     try {
-      const [info, memRes] = await Promise.all([
+      const [info, accRes] = await Promise.all([
         api.getPoolInfo(poolId),
-        api.getPoolMembers(poolId),
+        api.getPoolAccounts(poolId),
       ]);
       setPoolInfo(info);
-      setMembers(memRes.members || []);
+      setPoolAccounts(accRes.accounts || []);
       setError(null);
     } catch (err) {
       setError(err);
@@ -79,9 +79,9 @@ export default function PoolLayout() {
     onChanged: handleChanged,
   });
 
-  const memberColors = useMemo(
-    () => buildMemberColorMap(members.map((m) => m.user_id)),
-    [members],
+  const accountDisplayMap = useMemo(
+    () => buildAccountDisplayMap(poolAccounts),
+    [poolAccounts],
   );
 
   if (sessionLoading || loading) {
@@ -134,7 +134,7 @@ export default function PoolLayout() {
         context={{
           poolId,
           poolInfo,
-          memberColors,
+          accountDisplayMap,
           refreshTick,
           triggerRefresh: handleChanged,
         }}

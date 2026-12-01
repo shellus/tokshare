@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 /**
  * 合成演示数据写入脚本（仅调用公开 HTTP API，不含任何真实域名、邮箱、IP、凭据）。
- * 构造场景：
- * - 3 个成员（Alice、Bob、Carol），5 台主机（含在线、延迟、离线、不同 OS）
- * - 混合拼车：Alice/Bob 各自登录账号 + Carol 共用席位合并为一个 Google 家庭组，另有共登 Claude 账号与未共享私有 API 账号
- * - 多周期观测（5h + 7d）与事件，含未知账号事件用于验证手动指定
- * - 若提供 --admin-password，同时写入若干合成价格规则
+ * 构造完整周期与边界场景：
+ * - 3 个成员（Alice、Bob、Carol），4 台主机（含不同 OS、时钟偏差与解析错误提示）
+ * - 混合拼车：Alice/Bob 各自登录账号 + Carol 共用席位合并为一个 Google 家庭组
+ * - Google 家庭组 gemini_5h：5 个已结束完整周期（K 已校准）+ 1 个当前进行中周期（含估算缺口、可疑区间、Bob 多账号展开、未定价模型、未匹配模型、空模型 "" 事件）
+ * - Google 家庭组 gemini_7d：Alice 与 Bob 持续 >30 分钟给出不同重置时间（触发冲突观测）
+ * - 共登 Claude 账号 five_hour：2 个已结束周期（样本不足 2/5）+ 1 个当前周期（官方用量达 99.6%+，含耗尽后用量）
+ * - 共享 API 账号（无官方观测，触发自然窗口 / 非官方周期）
+ * - 个人空间：同邮箱双工作空间账号区分（org-alpha / org-beta）、未共享私有 API 账号、未知账号事件
+ * - 若提供 --admin-password，同时写入合成站点价格覆盖规则
  *
  * 用法：
  *   node scripts/seed-demo.mjs --server http://127.0.0.1:8080 [--admin-password <密码>]
@@ -51,7 +55,7 @@ function makeEvent({
   confidence,
   model,
   input,
-  cacheRead,
+  cacheRead = 0,
   cacheWrite5m = 0,
   output,
   reasoning = 0,
@@ -89,21 +93,7 @@ async function main() {
   const carol = (await req('POST', '/api/v1/users', { body: { name: 'Carol 工作空间' } })).json;
   const pool = (await req('POST', '/api/v1/pools', { body: { name: '核心研发拼车组' } })).json;
 
-  // 2. 成员加入拼车池
-  await req('POST', '/api/v1/me/pools', {
-    bearer: alice.key,
-    body: { pool_key: pool.key, nickname: 'Alice' },
-  });
-  await req('POST', '/api/v1/me/pools', {
-    bearer: bob.key,
-    body: { pool_key: pool.key, nickname: 'Bob' },
-  });
-  await req('POST', '/api/v1/me/pools', {
-    bearer: carol.key,
-    body: { pool_key: pool.key, nickname: 'Carol' },
-  });
-
-  // 合成账号定义
+  // 2. 合成账号定义（全部使用 RFC 2606 example.invalid 域名与合成指纹）
   const accAliceGoogle = {
     key: 'login|google|alice-fam@example.invalid|',
     provider: 'google',
@@ -132,108 +122,530 @@ async function main() {
     label: 'shared-claude@example.invalid',
     plan_tier: 'max',
   };
+  const accSharedApi = {
+    key: 'api|https://shared-api.example.invalid|sk-s-9876fedc',
+    provider: 'openai',
+    kind: 'api',
+    label: 'https://shared-api.example.invalid sk-s-9876fedc',
+  };
   const accAlicePrivateApi = {
     key: 'api|https://private-api.example.invalid|sk-p-a1b2c3d4',
     provider: 'openai',
     kind: 'api',
     label: 'https://private-api.example.invalid sk-p-a1b2c3d4',
   };
+  // 同邮箱不同工作空间，用于验证页面区分显示
+  const accAliceOrgAlpha = {
+    key: 'login|anthropic|alice-work@example.invalid|org-alpha',
+    provider: 'anthropic',
+    kind: 'login',
+    label: 'alice-work@example.invalid',
+    plan_tier: 'pro',
+  };
+  const accAliceOrgBeta = {
+    key: 'login|anthropic|alice-work@example.invalid|org-beta',
+    provider: 'anthropic',
+    kind: 'login',
+    label: 'alice-work@example.invalid',
+    plan_tier: 'max',
+  };
 
-  // 3. Alice 主机 1（在线 linux/amd64）：上报多周期事件 + 观测
+  // 5 个已结束的 gemini_5h 周期（在 now - 100h ~ now - 15h 区间，早于 joined_at，均落入 7d 前移后的 valid_from 之内）
+  // 每个周期 used_fraction = 0.50，且三成员合计 ~$25.00（仅含已定价 gemini-2.5-pro），使 K 校准稳定得到 ~$0.50 / 1%
+  const endedGeminiResetOffsetsHours = [95, 75, 55, 35, 15];
   const aliceWsEvents = [];
-  for (let d = 5; d >= 0; d--) {
-    const baseTs = now - d * day - 2 * hour;
+  const bobWinEvents = [];
+  const carolMacEvents = [];
+  const aliceObs = [];
+  const bobObs = [];
+  const carolObs = [];
+
+  for (let i = 0; i < endedGeminiResetOffsetsHours.length; i++) {
+    const resetAt = now - endedGeminiResetOffsetsHours[i] * hour;
+    const evBase = resetAt - 3 * hour;
+
+    // Alice: input 160k ($0.20) + output 1,230k ($12.30) = $12.50
     aliceWsEvents.push(
       makeEvent({
-        id: `evt-alice-ws-g-${d}-1`,
-        ts: baseTs,
+        id: `evt-alice-g5h-ended-${i}`,
+        ts: evBase,
         client: 'antigravity-cli',
         accountRef: accAliceGoogle.key,
         confidence: 'exact',
-        model: 'gemini-2.5-pro-high',
-        input: 82_000 + d * 7_000,
-        cacheRead: 420_000 + d * 25_000,
-        cacheWrite5m: 18_000,
-        output: 26_000 + d * 2_000,
-        reasoning: 9_500,
+        model: 'gemini-2.5-pro',
+        input: 160_000,
+        cacheRead: 0,
+        output: 1_230_000,
+        reasoning: 12_000,
       }),
+    );
+    // Bob: input 160k ($0.20) + output 980k ($9.80) = $10.00
+    bobWinEvents.push(
       makeEvent({
-        id: `evt-alice-ws-c-${d}-2`,
-        ts: baseTs + 40 * min,
+        id: `evt-bob-g5h-ended-${i}`,
+        ts: evBase + 25 * min,
+        client: 'antigravity-cli',
+        accountRef: accBobGoogle.key,
+        confidence: 'exact',
+        model: 'gemini-2.5-pro',
+        input: 160_000,
+        cacheRead: 0,
+        output: 980_000,
+        reasoning: 8_000,
+      }),
+    );
+    // Carol: input 160k ($0.20) + output 230k ($2.30) = $2.50
+    carolMacEvents.push(
+      makeEvent({
+        id: `evt-carol-g5h-ended-${i}`,
+        ts: evBase + 50 * min,
+        client: 'antigravity-cli',
+        accountRef: accSharedGoogle.key,
+        confidence: 'exact',
+        model: 'gemini-2.5-pro',
+        input: 160_000,
+        cacheRead: 0,
+        output: 230_000,
+        reasoning: 3_000,
+      }),
+    );
+
+    aliceObs.push({
+      account_ref: accAliceGoogle.key,
+      quota_pool: 'gemini_5h',
+      used_fraction: 0.5,
+      reset_at: resetAt,
+      window_minutes: 300,
+      observed_at: resetAt - 10 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    });
+  }
+
+  // 当前进行中 gemini_5h 周期（reset_at = now + 2h，starts_at = now - 3h）
+  // - 观测：now-120m (20%) -> now-55m (50%) 期间无事件 => 触发可疑区间；now-3m (76%)
+  // - 应有 ~$38.00，已上报 ~$19.00 => 触发明显估算缺口（~50%）
+  // - Bob 同时使用 accBobGoogle 和 accSharedGoogle => 展开行可见 2 个账号
+  // - 包含未定价模型（gemini-experimental-synth）、未匹配模型（custom-synth-router）、空模型（"" -> 未知模型）
+  const activeGeminiReset = now + 2 * hour;
+  aliceObs.push(
+    {
+      account_ref: accAliceGoogle.key,
+      quota_pool: 'gemini_5h',
+      used_fraction: 0.2,
+      reset_at: activeGeminiReset,
+      window_minutes: 300,
+      observed_at: now - 120 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+    {
+      account_ref: accAliceGoogle.key,
+      quota_pool: 'gemini_5h',
+      used_fraction: 0.5,
+      reset_at: activeGeminiReset,
+      window_minutes: 300,
+      observed_at: now - 55 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+    {
+      account_ref: accAliceGoogle.key,
+      quota_pool: 'gemini_5h',
+      used_fraction: 0.76,
+      reset_at: activeGeminiReset,
+      window_minutes: 300,
+      observed_at: now - 3 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+  );
+  bobObs.push({
+    account_ref: accBobGoogle.key,
+    quota_pool: 'gemini_5h',
+    used_fraction: 0.75,
+    reset_at: activeGeminiReset,
+    window_minutes: 300,
+    observed_at: now - 4 * min,
+    clock_offset: 0,
+    client: 'antigravity-cli',
+    plan_tier: 'ultra',
+  });
+
+  // 活跃 gemini_5h 事件（全部避开 [now-135m, now-53m]，确保可疑区间干净触发）
+  aliceWsEvents.push(
+    // Alice $9.00
+    makeEvent({
+      id: 'evt-alice-g5h-cur-1',
+      ts: now - 160 * min,
+      client: 'antigravity-cli',
+      accountRef: accAliceGoogle.key,
+      confidence: 'exact',
+      model: 'gemini-2.5-pro',
+      input: 160_000,
+      output: 880_000,
+      reasoning: 9_000,
+    }),
+    // 空模型事件（""），前端展示为「未知模型」
+    makeEvent({
+      id: 'evt-alice-g5h-cur-empty-model',
+      ts: now - 8 * min,
+      client: 'antigravity-cli',
+      accountRef: accAliceGoogle.key,
+      confidence: 'exact',
+      model: '',
+      input: 18_000,
+      cacheRead: 42_000,
+      output: 4_200,
+    }),
+  );
+
+  bobWinEvents.push(
+    // Bob 账号 1：$5.00
+    makeEvent({
+      id: 'evt-bob-g5h-cur-1',
+      ts: now - 26 * min,
+      client: 'antigravity-cli',
+      accountRef: accBobGoogle.key,
+      confidence: 'exact',
+      model: 'gemini-2.5-pro',
+      input: 160_000,
+      output: 480_000,
+      reasoning: 4_500,
+    }),
+    // Bob 账号 2（共用席位）：$3.00 -> 点击 Bob 可展开双账号
+    makeEvent({
+      id: 'evt-bob-g5h-cur-2',
+      ts: now - 20 * min,
+      client: 'antigravity-cli',
+      accountRef: accSharedGoogle.key,
+      confidence: 'exact',
+      model: 'gemini-2.5-pro',
+      input: 160_000,
+      output: 280_000,
+      reasoning: 2_800,
+    }),
+    // 未定价但匹配 Gemini 池的模型
+    makeEvent({
+      id: 'evt-bob-g5h-cur-unpriced',
+      ts: now - 12 * min,
+      client: 'antigravity-cli',
+      accountRef: accBobGoogle.key,
+      confidence: 'exact',
+      model: 'gemini-experimental-synth',
+      input: 32_000,
+      cacheRead: 85_000,
+      output: 9_400,
+    }),
+  );
+
+  carolMacEvents.push(
+    // Carol：$2.00
+    makeEvent({
+      id: 'evt-carol-g5h-cur-1',
+      ts: now - 16 * min,
+      client: 'antigravity-cli',
+      accountRef: accSharedGoogle.key,
+      confidence: 'exact',
+      model: 'gemini-2.5-pro',
+      input: 160_000,
+      output: 180_000,
+      reasoning: 1_900,
+    }),
+    // 未匹配任何已知池的模型
+    makeEvent({
+      id: 'evt-carol-g5h-cur-unmatched',
+      ts: now - 10 * min,
+      client: 'antigravity-cli',
+      accountRef: accSharedGoogle.key,
+      confidence: 'exact',
+      model: 'custom-synth-router',
+      input: 24_000,
+      cacheRead: 40_000,
+      output: 6_500,
+    }),
+  );
+
+  // Google 家庭组 gemini_7d 冲突：Alice 与 Bob 持续 >30 分钟上报相差 4 小时的 reset_at
+  const gemini7dResetAlice = now + 1 * day;
+  const gemini7dResetBob = now + 1 * day + 4 * hour;
+  aliceObs.push(
+    {
+      account_ref: accAliceGoogle.key,
+      quota_pool: 'gemini_7d',
+      used_fraction: 0.52,
+      reset_at: gemini7dResetAlice,
+      window_minutes: 10080,
+      observed_at: now - 50 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+    {
+      account_ref: accAliceGoogle.key,
+      quota_pool: 'gemini_7d',
+      used_fraction: 0.55,
+      reset_at: gemini7dResetAlice,
+      window_minutes: 10080,
+      observed_at: now - 5 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+  );
+  bobObs.push(
+    {
+      account_ref: accBobGoogle.key,
+      quota_pool: 'gemini_7d',
+      used_fraction: 0.44,
+      reset_at: gemini7dResetBob,
+      window_minutes: 10080,
+      observed_at: now - 48 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+    {
+      account_ref: accBobGoogle.key,
+      quota_pool: 'gemini_7d',
+      used_fraction: 0.46,
+      reset_at: gemini7dResetBob,
+      window_minutes: 10080,
+      observed_at: now - 4 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+    // 让 Bob 共享 accSharedGoogle 时也能按 7d 周期前移起点，在活跃周期展开 Bob 时可见双账号
+    {
+      account_ref: accSharedGoogle.key,
+      quota_pool: 'gemini_7d',
+      used_fraction: 0.54,
+      reset_at: gemini7dResetAlice,
+      window_minutes: 10080,
+      observed_at: now - 14 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'ultra',
+    },
+  );
+  carolObs.push({
+    account_ref: accSharedGoogle.key,
+    quota_pool: 'gemini_7d',
+    used_fraction: 0.54,
+    reset_at: gemini7dResetAlice,
+    window_minutes: 10080,
+    observed_at: now - 12 * min,
+    clock_offset: 0,
+    client: 'antigravity-cli',
+    plan_tier: 'ultra',
+  });
+
+  // 共登 Claude 账号 five_hour：
+  // - 2 个已结束周期 => K 样本不足（2/5）
+  // - 1 个当前进行中周期 => 在 now - 35m 达到 99.6%，后续事件计入耗尽后用量（post_exhaustion）
+  for (let i = 0; i < 2; i++) {
+    const resetAt = now - (40 - i * 20) * hour;
+    aliceObs.push({
+      account_ref: accSharedClaude.key,
+      quota_pool: 'five_hour',
+      used_fraction: 0.65,
+      reset_at: resetAt,
+      window_minutes: 300,
+      observed_at: resetAt - 10 * min,
+      clock_offset: 0,
+      client: 'claude-code',
+      plan_tier: 'max',
+    });
+    aliceWsEvents.push(
+      makeEvent({
+        id: `evt-alice-claude-ended-${i}`,
+        ts: resetAt - 2 * hour,
         client: 'claude-code',
         accountRef: accSharedClaude.key,
         confidence: 'exact',
         model: 'claude-sonnet-4-5',
-        input: 45_000 + d * 4_000,
-        cacheRead: 680_000 + d * 30_000,
-        cacheWrite5m: 42_000,
-        output: 19_000,
+        input: 95_000,
+        cacheRead: 520_000,
+        cacheWrite5m: 38_000,
+        output: 42_000,
       }),
+    );
+    bobWinEvents.push(
       makeEvent({
-        id: `evt-alice-ws-priv-${d}-3`,
-        ts: baseTs + 70 * min,
-        client: 'codex',
-        accountRef: accAlicePrivateApi.key,
+        id: `evt-bob-claude-ended-${i}`,
+        ts: resetAt - 90 * min,
+        client: 'claude-code',
+        accountRef: accSharedClaude.key,
         confidence: 'exact',
-        model: 'gpt-5.2-codex',
-        input: 36_000,
-        cacheRead: 90_000,
-        output: 12_500,
-        reasoning: 4_100,
+        model: 'claude-sonnet-4-5',
+        input: 72_000,
+        cacheRead: 360_000,
+        cacheWrite5m: 24_000,
+        output: 31_000,
       }),
     );
   }
 
-  const aliceObs = [
-    // 上一个已结束 5h 周期
-    {
-      account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_5h',
-      used_fraction: 0.78,
-      reset_at: now - 1 * hour,
-      window_minutes: 300,
-      observed_at: now - 2 * hour,
-      clock_offset: 0,
-      client: 'antigravity-cli',
-      plan_tier: 'ultra',
-    },
-    // 当前进行中 5h 周期
-    {
-      account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_5h',
-      used_fraction: 0.62,
-      reset_at: now + 2 * hour,
-      window_minutes: 300,
-      observed_at: now - 2 * min,
-      clock_offset: 0,
-      client: 'antigravity-cli',
-      plan_tier: 'ultra',
-    },
-    // 当前 7d 周期
-    {
-      account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_7d',
-      used_fraction: 0.54,
-      reset_at: now + 2 * day,
-      window_minutes: 10080,
-      observed_at: now - 2 * min,
-      clock_offset: 0,
-      client: 'antigravity-cli',
-      plan_tier: 'ultra',
-    },
+  const activeClaudeReset = now + 1 * hour;
+  aliceObs.push(
     {
       account_ref: accSharedClaude.key,
-      quota_pool: 'seven_day',
-      used_fraction: 0.41,
-      reset_at: now + 3 * day,
-      window_minutes: 10080,
-      observed_at: now - 2 * min,
+      quota_pool: 'five_hour',
+      used_fraction: 0.82,
+      reset_at: activeClaudeReset,
+      window_minutes: 300,
+      observed_at: now - 100 * min,
       clock_offset: 0,
       client: 'claude-code',
       plan_tier: 'max',
     },
-  ];
+    {
+      account_ref: accSharedClaude.key,
+      quota_pool: 'five_hour',
+      used_fraction: 0.996,
+      reset_at: activeClaudeReset,
+      window_minutes: 300,
+      observed_at: now - 35 * min,
+      clock_offset: 0,
+      client: 'claude-code',
+      plan_tier: 'max',
+    },
+    {
+      account_ref: accSharedClaude.key,
+      quota_pool: 'five_hour',
+      used_fraction: 1.0,
+      reset_at: activeClaudeReset,
+      window_minutes: 300,
+      observed_at: now - 5 * min,
+      clock_offset: 0,
+      client: 'claude-code',
+      plan_tier: 'max',
+    },
+    // seven_day 观测，确保共享起点前移到 now - 6d
+    {
+      account_ref: accSharedClaude.key,
+      quota_pool: 'seven_day',
+      used_fraction: 0.43,
+      reset_at: now + 1 * day,
+      window_minutes: 10080,
+      observed_at: now - 5 * min,
+      clock_offset: 0,
+      client: 'claude-code',
+      plan_tier: 'max',
+    },
+  );
+  bobObs.push({
+    account_ref: accSharedClaude.key,
+    quota_pool: 'seven_day',
+    used_fraction: 0.43,
+    reset_at: now + 1 * day,
+    window_minutes: 10080,
+    observed_at: now - 5 * min,
+    clock_offset: 0,
+    client: 'claude-code',
+    plan_tier: 'max',
+  });
 
+  // Claude 活跃周期：耗尽前 + 耗尽后用量
+  aliceWsEvents.push(
+    makeEvent({
+      id: 'evt-alice-claude-cur-pre',
+      ts: now - 120 * min,
+      client: 'claude-code',
+      accountRef: accSharedClaude.key,
+      confidence: 'exact',
+      model: 'claude-sonnet-4-5',
+      input: 110_000,
+      cacheRead: 640_000,
+      cacheWrite5m: 44_000,
+      output: 48_000,
+    }),
+    makeEvent({
+      id: 'evt-alice-claude-cur-post',
+      ts: now - 18 * min,
+      client: 'claude-code',
+      accountRef: accSharedClaude.key,
+      confidence: 'exact',
+      model: 'claude-sonnet-4-5',
+      input: 42_000,
+      cacheRead: 220_000,
+      output: 19_500,
+    }),
+  );
+  bobWinEvents.push(
+    makeEvent({
+      id: 'evt-bob-claude-cur-pre',
+      ts: now - 90 * min,
+      client: 'claude-code',
+      accountRef: accSharedClaude.key,
+      confidence: 'exact',
+      model: 'claude-opus-4-6',
+      input: 68_000,
+      cacheRead: 410_000,
+      cacheWrite5m: 26_000,
+      output: 28_000,
+    }),
+    makeEvent({
+      id: 'evt-bob-claude-cur-post',
+      ts: now - 10 * min,
+      client: 'claude-code',
+      accountRef: accSharedClaude.key,
+      confidence: 'exact',
+      model: 'claude-sonnet-4-5',
+      input: 29_000,
+      cacheRead: 130_000,
+      output: 12_400,
+    }),
+  );
+
+  // Alice 个人私有 API 账号 + 同邮箱双工作空间账号用量（不共享）
+  for (let d = 3; d >= 0; d--) {
+    aliceWsEvents.push(
+      makeEvent({
+        id: `evt-alice-priv-api-${d}`,
+        ts: now - d * day - 4 * hour,
+        client: 'codex',
+        accountRef: accAlicePrivateApi.key,
+        confidence: 'exact',
+        model: 'gpt-5.2-codex',
+        input: 38_000 + d * 4_000,
+        cacheRead: 95_000,
+        output: 13_500,
+        reasoning: 4_200,
+      }),
+    );
+  }
+  aliceWsEvents.push(
+    makeEvent({
+      id: 'evt-alice-org-alpha-1',
+      ts: now - 7 * hour,
+      client: 'claude-code',
+      accountRef: accAliceOrgAlpha.key,
+      confidence: 'exact',
+      model: 'claude-sonnet-4-5',
+      input: 26_000,
+      cacheRead: 140_000,
+      output: 9_800,
+    }),
+    makeEvent({
+      id: 'evt-alice-org-beta-1',
+      ts: now - 6 * hour,
+      client: 'claude-code',
+      accountRef: accAliceOrgBeta.key,
+      confidence: 'exact',
+      model: 'claude-opus-4-6',
+      input: 19_000,
+      cacheRead: 120_000,
+      output: 7_400,
+    }),
+  );
+
+  // 3. 先上报主机、账号、历史事件与 7d 观测（让随后的 share 自动前移起点到 now - 6d）
   await req('POST', '/api/v1/ingest', {
     bearer: alice.key,
     body: {
@@ -250,18 +662,25 @@ async function main() {
         pending: 0,
         backfilling: false,
       },
-      accounts: [accAliceGoogle, accSharedClaude, accAlicePrivateApi],
+      accounts: [
+        accAliceGoogle,
+        accSharedClaude,
+        accSharedApi,
+        accAlicePrivateApi,
+        accAliceOrgAlpha,
+        accAliceOrgBeta,
+      ],
       events: aliceWsEvents,
       observations: aliceObs,
     },
   });
 
-  // 4. Alice 主机 2（darwin/arm64，含未知账号事件 + 时钟偏差提示）
+  // Alice 主机 2（darwin/arm64，含未知账号事件 + 时钟偏差提示 + 解析错误计数）
   await req('POST', '/api/v1/ingest', {
     bearer: alice.key,
     body: {
       protocol: 1,
-      sent_at: now + 180_000, // +3 分钟偏差，触发 clock_skew_warning
+      sent_at: now + 180_000,
       heartbeat: {
         host_id: 'host-alice-mbp',
         hostname: 'alice-macbook',
@@ -300,55 +719,11 @@ async function main() {
           output: 11_400,
           clockOffset: 180_000,
         }),
-        makeEvent({
-          id: 'evt-alice-mbp-g-1',
-          ts: now - 3 * hour,
-          client: 'antigravity-app',
-          accountRef: accAliceGoogle.key,
-          confidence: 'inferred',
-          model: 'gemini-2.5-pro-medium',
-          input: 41_000,
-          cacheRead: 210_000,
-          output: 14_300,
-          reasoning: 5_200,
-          clockOffset: 180_000,
-        }),
       ],
     },
   });
 
-  // 5. Bob 主机 1（在线 windows/amd64）+ 主机 2（模拟离线 linux/amd64）
-  const bobEvents = [];
-  for (let d = 4; d >= 0; d--) {
-    const baseTs = now - d * day - 90 * min;
-    bobEvents.push(
-      makeEvent({
-        id: `evt-bob-win-g-${d}-1`,
-        ts: baseTs,
-        client: 'antigravity-cli',
-        accountRef: accBobGoogle.key,
-        confidence: 'exact',
-        model: 'gemini-2.5-pro-high',
-        input: 58_000 + d * 5_000,
-        cacheRead: 290_000 + d * 18_000,
-        output: 19_200,
-        reasoning: 6_800,
-      }),
-      makeEvent({
-        id: `evt-bob-win-c-${d}-2`,
-        ts: baseTs + 25 * min,
-        client: 'claude-code',
-        accountRef: accSharedClaude.key,
-        confidence: 'exact',
-        model: 'claude-opus-4-6',
-        input: 32_000,
-        cacheRead: 490_000,
-        cacheWrite5m: 28_000,
-        output: 14_500,
-      }),
-    );
-  }
-
+  // Bob 主机（windows/amd64）
   await req('POST', '/api/v1/ingest', {
     bearer: bob.key,
     body: {
@@ -365,36 +740,13 @@ async function main() {
         pending: 0,
         backfilling: false,
       },
-      accounts: [accBobGoogle, accSharedClaude],
-      events: bobEvents,
-      observations: [
-        {
-          account_ref: accBobGoogle.key,
-          quota_pool: 'gemini_5h',
-          used_fraction: 0.61,
-          reset_at: now + 2 * hour,
-          window_minutes: 300,
-          observed_at: now - 3 * min,
-          clock_offset: 0,
-          client: 'antigravity-cli',
-          plan_tier: 'ultra',
-        },
-        {
-          account_ref: accBobGoogle.key,
-          quota_pool: 'gemini_7d',
-          used_fraction: 0.54,
-          reset_at: now + 2 * day,
-          window_minutes: 10080,
-          observed_at: now - 3 * min,
-          clock_offset: 0,
-          client: 'antigravity-cli',
-          plan_tier: 'ultra',
-        },
-      ],
+      accounts: [accBobGoogle, accSharedGoogle, accSharedClaude, accSharedApi],
+      events: bobWinEvents,
+      observations: bobObs,
     },
   });
 
-  // 6. Carol 主机（darwin/arm64）
+  // Carol 主机（darwin/arm64）
   await req('POST', '/api/v1/ingest', {
     bearer: carol.key,
     body: {
@@ -412,51 +764,30 @@ async function main() {
         backfilling: false,
       },
       accounts: [accSharedGoogle],
-      events: [
-        makeEvent({
-          id: 'evt-carol-g-1',
-          ts: now - 2 * day,
-          client: 'antigravity-cli',
-          accountRef: accSharedGoogle.key,
-          confidence: 'exact',
-          model: 'gemini-2.5-pro-high',
-          input: 44_000,
-          cacheRead: 195_000,
-          output: 12_800,
-          reasoning: 3_400,
-        }),
-        makeEvent({
-          id: 'evt-carol-g-2',
-          ts: now - 3 * hour,
-          client: 'antigravity-cli',
-          accountRef: accSharedGoogle.key,
-          confidence: 'exact',
-          model: 'gemini-experimental-custom',
-          input: 28_000,
-          cacheRead: 75_000,
-          output: 7_200,
-        }),
-      ],
-      observations: [
-        {
-          account_ref: accSharedGoogle.key,
-          quota_pool: 'gemini_7d',
-          used_fraction: 0.53,
-          reset_at: now + 2 * day,
-          window_minutes: 10080,
-          observed_at: now - 15 * min,
-          clock_offset: 0,
-          client: 'antigravity-cli',
-          plan_tier: 'ultra',
-        },
-      ],
+      events: carolMacEvents,
+      observations: carolObs,
     },
   });
 
-  // 7. 各自把需要拼车的账号共享到拼车池（Alice 刻意保留 private-api 不共享）
+  // 4. 成员加入拼车池
+  await req('POST', '/api/v1/me/pools', {
+    bearer: alice.key,
+    body: { pool_key: pool.key, nickname: 'Alice' },
+  });
+  await req('POST', '/api/v1/me/pools', {
+    bearer: bob.key,
+    body: { pool_key: pool.key, nickname: 'Bob' },
+  });
+  await req('POST', '/api/v1/me/pools', {
+    bearer: carol.key,
+    body: { pool_key: pool.key, nickname: 'Carol' },
+  });
+
+  // 5. 各自共享拼车账号（Alice 保留私有 API 与双工作空间账号不共享）
+  const aliceShareKeys = new Set([accAliceGoogle.key, accSharedClaude.key, accSharedApi.key]);
   const aliceAccs = (await req('GET', '/api/v1/me/accounts', { bearer: alice.key })).json.accounts;
   for (const acc of aliceAccs) {
-    if (acc.key === accAliceGoogle.key || acc.key === accSharedClaude.key) {
+    if (aliceShareKeys.has(acc.key)) {
       await req('POST', '/api/v1/me/shares', {
         bearer: alice.key,
         body: { pool_id: pool.id, account_id: acc.id },
@@ -480,7 +811,77 @@ async function main() {
     });
   }
 
-  // 8. 池管理员将 3 个 Google 登录账号合并为“Google 家庭组（混合）”
+  // 6. API 账号的共享起点为创建时刻，短暂等待后补报两条共享 API 事件，用于展示「自然窗口 / 非官方周期」
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const afterShareTs = Date.now();
+  await req('POST', '/api/v1/ingest', {
+    bearer: alice.key,
+    body: {
+      protocol: 1,
+      sent_at: afterShareTs,
+      heartbeat: {
+        host_id: 'host-alice-ws',
+        hostname: 'alice-workstation',
+        os: 'linux',
+        arch: 'amd64',
+        agent_version: '0.2.1',
+        channel: 'stable',
+        update_status: 'ok',
+        pending: 0,
+        backfilling: false,
+      },
+      accounts: [accSharedApi],
+      events: [
+        makeEvent({
+          id: 'evt-alice-shared-api-1',
+          ts: afterShareTs,
+          client: 'codex',
+          accountRef: accSharedApi.key,
+          confidence: 'exact',
+          model: 'gpt-5.2-codex',
+          input: 120_000,
+          cacheRead: 260_000,
+          output: 46_000,
+          reasoning: 11_000,
+        }),
+      ],
+    },
+  });
+  await req('POST', '/api/v1/ingest', {
+    bearer: bob.key,
+    body: {
+      protocol: 1,
+      sent_at: afterShareTs,
+      heartbeat: {
+        host_id: 'host-bob-win',
+        hostname: 'bob-desktop',
+        os: 'windows',
+        arch: 'amd64',
+        agent_version: '0.2.1',
+        channel: 'stable',
+        update_status: 'ok',
+        pending: 0,
+        backfilling: false,
+      },
+      accounts: [accSharedApi],
+      events: [
+        makeEvent({
+          id: 'evt-bob-shared-api-1',
+          ts: afterShareTs,
+          client: 'codex',
+          accountRef: accSharedApi.key,
+          confidence: 'exact',
+          model: 'gpt-5.2-codex',
+          input: 85_000,
+          cacheRead: 190_000,
+          output: 31_000,
+          reasoning: 7_500,
+        }),
+      ],
+    },
+  });
+
+  // 7. 池管理员将 3 个 Google 登录账号合并为“Google 家庭组（混合）”
   await req('POST', `/api/v1/pools/${encodeURIComponent(pool.id)}/admin/quota-groups/merge`, {
     headers: { 'X-Pool-Admin-Code': pool.admin_code },
     body: {
@@ -490,7 +891,7 @@ async function main() {
     },
   });
 
-  // 9. 若提供了站点管理员密码，则写入几条合成站点价格规则
+  // 8. 若提供了站点管理员密码，则写入合成站点价格覆盖规则（用于展示「站点覆盖」与「内置官方价」对照）
   let sitePricesSeeded = 0;
   if (adminPassword) {
     const loginRes = await req('POST', '/api/v1/site-admin/session', {
@@ -503,6 +904,7 @@ async function main() {
       const samplePrices = [
         {
           model_pattern: 'claude-sonnet-4-5',
+          provider: 'anthropic',
           effective_from: Date.UTC(2025, 0, 1),
           input_per_mtok: 3.0,
           cache_read_per_mtok: 0.3,
@@ -516,22 +918,7 @@ async function main() {
           long_cache_write_1h_per_mtok: 12.0,
           long_output_per_mtok: 22.5,
           source_url: 'https://docs.example.invalid/pricing/anthropic',
-        },
-        {
-          model_pattern: 'gemini-2.5-pro',
-          effective_from: Date.UTC(2025, 0, 1),
-          input_per_mtok: 1.25,
-          cache_read_per_mtok: 0.31,
-          cache_write_5m_per_mtok: 0,
-          cache_write_1h_per_mtok: 0,
-          output_per_mtok: 10.0,
-          long_context_threshold: 200000,
-          long_input_per_mtok: 2.5,
-          long_cache_read_per_mtok: 0.625,
-          long_cache_write_5m_per_mtok: 0,
-          long_cache_write_1h_per_mtok: 0,
-          long_output_per_mtok: 15.0,
-          source_url: 'https://docs.example.invalid/pricing/google',
+          note: '演示站点覆盖价',
         },
       ];
       for (const rule of samplePrices) {

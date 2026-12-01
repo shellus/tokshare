@@ -24,6 +24,7 @@ import type {
   PoolShare,
   PriceRule,
   PriceRulePayload,
+  PricingEntry,
   QuotaGroup,
   RotateAdminCodeResponse,
   RotateKeyResponse,
@@ -122,7 +123,7 @@ async function request<T>(
 export const api = {
   // Public & Session
   getHealth: () => request<HealthResponse>('/api/v1/health'),
-  getPublicPrices: () => request<{ prices: PriceRule[] }>('/api/v1/prices'),
+  getPublicPrices: () => request<{ prices: PricingEntry[]; overrides: PriceRule[] }>('/api/v1/prices'),
   createUser: (name: string) =>
     request<CreateUserResponse>('/api/v1/users', {
       method: 'POST',
@@ -279,13 +280,23 @@ export const api = {
     ),
   getPoolCycles: (
     poolId: string,
-    params: { from?: number; to?: number; quota_group_id?: string; quota_pool?: string },
+    params: {
+      from?: number;
+      to?: number;
+      quota_group_id?: string;
+      quota_pool?: string;
+      tz_offset?: number;
+    },
   ) =>
     request<CyclesResult>(
       `/api/v1/pools/${encodeURIComponent(poolId)}/cycles${buildQuery(params)}`,
     ),
 
   // Pool Admin (/api/v1/pools/{id}/admin/*)
+  checkPoolAdminSession: (poolId: string) =>
+    request<{ pool_id?: string; authenticated: boolean }>(
+      `/api/v1/pools/${encodeURIComponent(poolId)}/admin/session`,
+    ),
   loginPoolAdmin: (poolId: string, admin_code: string) =>
     request<{ pool_id: string; authenticated: boolean }>(
       `/api/v1/pools/${encodeURIComponent(poolId)}/admin/session`,
@@ -390,7 +401,7 @@ export const api = {
       { method: 'POST' },
     ),
   getSiteAdminPrices: () =>
-    request<{ prices: PriceRule[] }>('/api/v1/site-admin/prices'),
+    request<{ prices: PriceRule[]; builtin: PricingEntry[] }>('/api/v1/site-admin/prices'),
   createSiteAdminPrice: (payload: PriceRulePayload) =>
     request<PriceRule>('/api/v1/site-admin/prices', {
       method: 'POST',

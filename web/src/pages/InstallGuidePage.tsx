@@ -4,9 +4,12 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft, Moon, Sun, Terminal } from 'lucide-react';
 import { CopyButton } from '../components/States';
 import { useUrlFilterState } from '../hooks/useUrlFilterState';
-
-type OsKind = 'unix' | 'windows';
-type InstallMode = 'personal' | 'invite_new' | 'invite_existing';
+import {
+  buildDirectBinaryInstallCommand,
+  buildOneLineInstallCommand,
+  type InstallMode,
+  type OsKind,
+} from '../utils/installCmd';
 
 const FILTER_SCHEMA = {
   defaults: {
@@ -19,14 +22,6 @@ const FILTER_SCHEMA = {
       v === 'personal' || v === 'invite_new' || v === 'invite_existing' ? v : null,
   },
 };
-
-function quoteShellArg(s: string, os: OsKind): string {
-  if (!s) return '';
-  if (os === 'windows') {
-    return `'${s.replace(/'/g, "''")}'`;
-  }
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}
 
 export default function InstallGuidePage() {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
@@ -41,45 +36,20 @@ export default function InstallGuidePage() {
   const [poolKey, setPoolKey] = useState('');
   const [nickname, setNickname] = useState('');
 
-  const command = useMemo(() => {
-    const cleanServer = (serverUrl.trim() || window.location.origin).replace(/\/$/, '');
-    const args: string[] = ['install', '--server', cleanServer];
+  const cmdOpts = useMemo(
+    () => ({
+      os,
+      mode,
+      serverUrl: serverUrl.trim() || window.location.origin,
+      personalKey,
+      poolKey,
+      nickname,
+    }),
+    [os, mode, serverUrl, personalKey, poolKey, nickname],
+  );
 
-    const keyVal = personalKey.trim() || '<你的个人KEY>';
-    const poolVal = poolKey.trim() || '<拼车KEY>';
-    const nickVal = nickname.trim() || '<池内昵称>';
-
-    if (mode === 'personal') {
-      args.push('--key', keyVal);
-    } else if (mode === 'invite_new') {
-      args.push('--pool', poolVal, '--name', nickVal);
-    } else {
-      args.push('--key', keyVal, '--pool', poolVal, '--name', nickVal);
-    }
-
-    const argStr = args
-      .map((a) => (/^[a-zA-Z0-9._:/<>-]+$/.test(a) ? a : quoteShellArg(a, os)))
-      .join(' ');
-
-    if (os === 'windows') {
-      return `irm ${cleanServer}/download/install.ps1 | iex; tokshare ${argStr}`;
-    }
-    return `curl -fsSL ${cleanServer}/download/install.sh | sh -s -- ${argStr}`;
-  }, [serverUrl, personalKey, poolKey, nickname, mode, os]);
-
-  const directBinaryCmd = useMemo(() => {
-    const cleanServer = (serverUrl.trim() || window.location.origin).replace(/\/$/, '');
-    const keyVal = personalKey.trim() || '<你的个人KEY>';
-    const poolVal = poolKey.trim() || '<拼车KEY>';
-    const nickVal = nickname.trim() || '<池内昵称>';
-    if (mode === 'personal') {
-      return `tokshare install --server ${cleanServer} --key ${keyVal}`;
-    }
-    if (mode === 'invite_new') {
-      return `tokshare install --server ${cleanServer} --pool ${poolVal} --name ${nickVal}`;
-    }
-    return `tokshare install --server ${cleanServer} --key ${keyVal} --pool ${poolVal} --name ${nickVal}`;
-  }, [serverUrl, personalKey, poolKey, nickname, mode]);
+  const command = useMemo(() => buildOneLineInstallCommand(cmdOpts), [cmdOpts]);
+  const directBinaryCmd = useMemo(() => buildDirectBinaryInstallCommand(cmdOpts), [cmdOpts]);
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-canvas)' }}>
@@ -126,7 +96,7 @@ export default function InstallGuidePage() {
           <div>
             <h1 className="page-title">一行命令安装客户端</h1>
             <p className="page-subtitle">
-              自动写入配置、接入 statusLine / 插件配额观测并注册用户级后台自启；卸载时可完整还原第三方配置。
+              自动下载验签二进制、写入配置、接入 statusLine / 插件配额观测并注册用户级后台自启；卸载时可完整还原第三方配置。
             </p>
           </div>
         </div>
@@ -249,11 +219,26 @@ export default function InstallGuidePage() {
               </tbody>
             </table>
           </div>
-          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
-            注意：非交互终端下安装不会自动共享任何账号，请安装完成后在个人空间的「共享」页勾选。客户端默认开启签名校验自动升级（OTA），可用{' '}
-            <code className="mono">tokshare update --policy notify|off</code> 调整；执行{' '}
-            <code className="mono">tokshare doctor</code> 检查采集器与上报状态；执行{' '}
-            <code className="mono">tokshare uninstall</code> 卸载自启并还原第三方配置。
+          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.7 }}>
+            <div>
+              <strong>非交互模式：</strong>无终端或传入 <code className="mono">--non-interactive</code>（PowerShell 为{' '}
+              <code className="mono">-NonInteractive</code>）时不自动共享任何账号，请安装后在个人空间的「共享」页勾选。
+            </div>
+            <div>
+              <strong>日常诊断与多目标：</strong>
+              <code className="mono">tokshare status</code> 查看上报与目标状态；
+              <code className="mono">tokshare doctor</code> 诊断采集器、配额来源与解析失败计数；
+              <code className="mono">tokshare target add --server &lt;URL&gt; --key &lt;个人KEY&gt;</code> /{' '}
+              <code className="mono">list</code> / <code className="mono">remove</code> 管理多目标。
+            </div>
+            <div>
+              <strong>升级与卸载：</strong>客户端默认开启签名校验自动升级（OTA），可用{' '}
+              <code className="mono">tokshare update --policy auto|notify|off</code> 调整策略、
+              <code className="mono">tokshare update --channel stable|beta</code> 切换通道、
+              <code className="mono">tokshare update --status</code> 查看状态；执行{' '}
+              <code className="mono">tokshare uninstall</code> 卸载自启并还原第三方配置（加{' '}
+              <code className="mono">--purge</code> 同时删除配置与本地状态库）。
+            </div>
           </div>
         </section>
       </main>

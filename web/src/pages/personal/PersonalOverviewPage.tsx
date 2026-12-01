@@ -30,6 +30,11 @@ import {
   providerLabel,
   resolveTimeRange,
 } from '../../utils/format';
+import {
+  buildAccountDisplayMap,
+  formatAccountDisplay,
+  formatModelName,
+} from '../../utils/accountLabel';
 import { usePersonalOutlet } from './PersonalLayout';
 
 const PAGE_SIZE = 50;
@@ -141,16 +146,18 @@ export default function PersonalOverviewPage() {
     [hosts],
   );
 
+  const accountDisplayMap = useMemo(() => buildAccountDisplayMap(accounts), [accounts]);
+
   const accountOptions = useMemo(
     () => [
       { value: '', label: '全部账号' },
       { value: 'unknown', label: '未知账号 (unknown)' },
       ...accounts.map((a) => ({
         value: String(a.id),
-        label: a.label,
+        label: formatAccountDisplay(a.key, accountDisplayMap, a.label),
       })),
     ],
-    [accounts],
+    [accounts, accountDisplayMap],
   );
 
   const onlineHosts = hosts.filter((h) => h.online_status === 'online').length;
@@ -334,233 +341,354 @@ export default function PersonalOverviewPage() {
           {/* Breakdown & Events Panel */}
           <section className="panel">
             <div className="panel-header">
-              <SegmentedControl
-                size="xs"
-                value={filters.tab}
-                onChange={(v) => setFilters({ tab: v }, { skipReset: v !== 'events' })}
-                data={[
-                  { label: `按主机 (${overview.by_host.length})`, value: 'host' },
-                  { label: `按客户端 (${overview.by_client.length})`, value: 'client' },
-                  { label: `按账号 (${overview.by_account.length})`, value: 'account' },
-                  { label: `按模型 (${overview.by_model.length})`, value: 'model' },
-                  { label: '事件明细', value: 'events' },
-                ]}
-              />
+              <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+                <SegmentedControl
+                  size="xs"
+                  value={filters.tab}
+                  onChange={(v) => setFilters({ tab: v }, { skipReset: v !== 'events' })}
+                  data={[
+                    { label: `主机 (${overview.by_host.length})`, value: 'host' },
+                    { label: `客户端 (${overview.by_client.length})`, value: 'client' },
+                    { label: `账号 (${overview.by_account.length})`, value: 'account' },
+                    { label: `模型 (${overview.by_model.length})`, value: 'model' },
+                    { label: '明细', value: 'events' },
+                  ]}
+                />
+              </div>
               {filters.tab !== 'events' && (
                 <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>点击行可快速加入筛选</span>
               )}
             </div>
 
             {filters.tab === 'host' && (
-              <div className="data-table-wrap">
+              <>
                 {overview.by_host.length === 0 ? (
                   <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
                     当前区间暂无主机用量
                   </div>
                 ) : (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>主机</th>
-                        <th className="right">事件</th>
-                        <th className="right">输入</th>
-                        <th className="right">缓存读</th>
-                        <th className="right">输出</th>
-                        <th className="right">总 Token</th>
-                        <th className="right">折算费用</th>
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
+                  <>
+                    <div className="data-table-wrap desktop-only-table">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>主机</th>
+                            <th className="right">事件</th>
+                            <th className="right">输入</th>
+                            <th className="right">缓存读</th>
+                            <th className="right">输出</th>
+                            <th className="right">总 Token</th>
+                            <th className="right">折算费用</th>
+                          </tr>
+                        </thead>
+                        <tbody className="tabular-nums">
+                          {overview.by_host.map((item) => {
+                            const c = formatUsageCost(item.usage);
+                            return (
+                              <tr
+                                key={item.host_id}
+                                className="clickable"
+                                onClick={() => setFilters({ host_id: item.host_id })}
+                              >
+                                <td>
+                                  <div style={{ fontWeight: 500 }}>{item.hostname || item.host_id}</div>
+                                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                    {item.host_id}
+                                  </div>
+                                </td>
+                                <td className="right">{formatInt(item.usage.events)}</td>
+                                <td className="right">{formatTokens(item.usage.input)}</td>
+                                <td className="right">{formatTokens(item.usage.cache_read)}</td>
+                                <td className="right">{formatTokens(item.usage.output)}</td>
+                                <td className="right" style={{ fontWeight: 600 }}>
+                                  {formatTokens(item.usage.total_tokens)}
+                                </td>
+                                <td className="right">
+                                  <div>{c.text}</div>
+                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
                       {overview.by_host.map((item) => {
                         const c = formatUsageCost(item.usage);
                         return (
-                          <tr
+                          <div
                             key={item.host_id}
-                            className="clickable"
+                            className="mobile-stack-item"
+                            style={{ cursor: 'pointer' }}
                             onClick={() => setFilters({ host_id: item.host_id })}
                           >
-                            <td>
-                              <div style={{ fontWeight: 500 }}>{item.hostname || item.host_id}</div>
-                              <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                {item.host_id}
-                              </div>
-                            </td>
-                            <td className="right">{formatInt(item.usage.events)}</td>
-                            <td className="right">{formatTokens(item.usage.input)}</td>
-                            <td className="right">{formatTokens(item.usage.cache_read)}</td>
-                            <td className="right">{formatTokens(item.usage.output)}</td>
-                            <td className="right" style={{ fontWeight: 600 }}>
-                              {formatTokens(item.usage.total_tokens)}
-                            </td>
-                            <td className="right">
-                              <div>{c.text}</div>
-                              {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                            </td>
-                          </tr>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                              <strong style={{ fontSize: 13 }}>{item.hostname || item.host_id}</strong>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{c.text}</span>
+                            </div>
+                            <div className="mobile-kv-grid">
+                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
+                              <div>事件：{formatInt(item.usage.events)}</div>
+                              <div>输入/输出：{formatTokens(item.usage.input)} / {formatTokens(item.usage.output)}</div>
+                              <div>缓存读：{formatTokens(item.usage.cache_read)}</div>
+                            </div>
+                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </div>
+                  </>
                 )}
-              </div>
+              </>
             )}
 
             {filters.tab === 'client' && (
-              <div className="data-table-wrap">
+              <>
                 {overview.by_client.length === 0 ? (
                   <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
                     当前区间暂无客户端用量
                   </div>
                 ) : (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>客户端</th>
-                        <th className="right">事件</th>
-                        <th className="right">输入</th>
-                        <th className="right">缓存读</th>
-                        <th className="right">输出</th>
-                        <th className="right">总 Token</th>
-                        <th className="right">折算费用</th>
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
+                  <>
+                    <div className="data-table-wrap desktop-only-table">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>客户端</th>
+                            <th className="right">事件</th>
+                            <th className="right">输入</th>
+                            <th className="right">缓存读</th>
+                            <th className="right">输出</th>
+                            <th className="right">总 Token</th>
+                            <th className="right">折算费用</th>
+                          </tr>
+                        </thead>
+                        <tbody className="tabular-nums">
+                          {overview.by_client.map((item) => {
+                            const c = formatUsageCost(item.usage);
+                            return (
+                              <tr
+                                key={item.client}
+                                className="clickable"
+                                onClick={() => setFilters({ client: item.client })}
+                              >
+                                <td style={{ fontWeight: 500 }}>{clientLabel(item.client)}</td>
+                                <td className="right">{formatInt(item.usage.events)}</td>
+                                <td className="right">{formatTokens(item.usage.input)}</td>
+                                <td className="right">{formatTokens(item.usage.cache_read)}</td>
+                                <td className="right">{formatTokens(item.usage.output)}</td>
+                                <td className="right" style={{ fontWeight: 600 }}>
+                                  {formatTokens(item.usage.total_tokens)}
+                                </td>
+                                <td className="right">
+                                  <div>{c.text}</div>
+                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
                       {overview.by_client.map((item) => {
                         const c = formatUsageCost(item.usage);
                         return (
-                          <tr
+                          <div
                             key={item.client}
-                            className="clickable"
+                            className="mobile-stack-item"
+                            style={{ cursor: 'pointer' }}
                             onClick={() => setFilters({ client: item.client })}
                           >
-                            <td style={{ fontWeight: 500 }}>{clientLabel(item.client)}</td>
-                            <td className="right">{formatInt(item.usage.events)}</td>
-                            <td className="right">{formatTokens(item.usage.input)}</td>
-                            <td className="right">{formatTokens(item.usage.cache_read)}</td>
-                            <td className="right">{formatTokens(item.usage.output)}</td>
-                            <td className="right" style={{ fontWeight: 600 }}>
-                              {formatTokens(item.usage.total_tokens)}
-                            </td>
-                            <td className="right">
-                              <div>{c.text}</div>
-                              {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                            </td>
-                          </tr>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                              <strong style={{ fontSize: 13 }}>{clientLabel(item.client)}</strong>
+                              <span style={{ fontWeight: 600, fontSize: 13 }}>{c.text}</span>
+                            </div>
+                            <div className="mobile-kv-grid">
+                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
+                              <div>事件：{formatInt(item.usage.events)}</div>
+                            </div>
+                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </div>
+                  </>
                 )}
-              </div>
+              </>
             )}
 
             {filters.tab === 'account' && (
-              <div className="data-table-wrap">
+              <>
                 {overview.by_account.length === 0 ? (
                   <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
                     当前区间暂无账号用量
                   </div>
                 ) : (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>账号</th>
-                        <th>提供方 / 类型</th>
-                        <th className="right">事件</th>
-                        <th className="right">总 Token</th>
-                        <th className="right">折算费用</th>
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
+                  <>
+                    <div className="data-table-wrap desktop-only-table">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>账号</th>
+                            <th>提供方 / 类型</th>
+                            <th className="right">事件</th>
+                            <th className="right">总 Token</th>
+                            <th className="right">折算费用</th>
+                          </tr>
+                        </thead>
+                        <tbody className="tabular-nums">
+                          {overview.by_account.map((item) => {
+                            const c = formatUsageCost(item.usage);
+                            const idVal = item.account_id === null ? 'unknown' : String(item.account_id);
+                            return (
+                              <tr
+                                key={idVal}
+                                className="clickable"
+                                onClick={() => setFilters({ account_id: idVal })}
+                              >
+                                <td>
+                                  <div style={{ fontWeight: 500 }}>
+                                    {item.account_id === null
+                                      ? '未知账号'
+                                      : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
+                                  </div>
+                                </td>
+                                <td>
+                                  {item.account_id === null ? (
+                                    <span className="status-pill delayed">未归属</span>
+                                  ) : (
+                                    <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>
+                                      {providerLabel(item.provider)} · {item.kind === 'api' ? 'API' : '登录'}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="right">{formatInt(item.usage.events)}</td>
+                                <td className="right" style={{ fontWeight: 600 }}>
+                                  {formatTokens(item.usage.total_tokens)}
+                                </td>
+                                <td className="right">
+                                  <div>{c.text}</div>
+                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
                       {overview.by_account.map((item) => {
                         const c = formatUsageCost(item.usage);
                         const idVal = item.account_id === null ? 'unknown' : String(item.account_id);
                         return (
-                          <tr
+                          <div
                             key={idVal}
-                            className="clickable"
+                            className="mobile-stack-item"
+                            style={{ cursor: 'pointer' }}
                             onClick={() => setFilters({ account_id: idVal })}
                           >
-                            <td>
-                              <div style={{ fontWeight: 500 }}>
-                                {item.account_id === null ? '未知账号 (unknown)' : item.label}
-                              </div>
-                            </td>
-                            <td>
-                              {item.account_id === null ? (
-                                <span className="status-pill delayed">未归属</span>
-                              ) : (
-                                <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>
-                                  {providerLabel(item.provider)} · {item.kind === 'api' ? 'API' : '登录'}
-                                </span>
-                              )}
-                            </td>
-                            <td className="right">{formatInt(item.usage.events)}</td>
-                            <td className="right" style={{ fontWeight: 600 }}>
-                              {formatTokens(item.usage.total_tokens)}
-                            </td>
-                            <td className="right">
-                              <div>{c.text}</div>
-                              {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                            </td>
-                          </tr>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
+                              <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>
+                                {item.account_id === null
+                                  ? '未知账号'
+                                  : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
+                              </strong>
+                              <span style={{ fontWeight: 600, fontSize: 13, flexShrink: 0 }}>{c.text}</span>
+                            </div>
+                            <div className="mobile-kv-grid">
+                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
+                              <div>事件：{formatInt(item.usage.events)}</div>
+                            </div>
+                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </div>
+                  </>
                 )}
-              </div>
+              </>
             )}
 
             {filters.tab === 'model' && (
-              <div className="data-table-wrap">
+              <>
                 {overview.by_model.length === 0 ? (
                   <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
                     当前区间暂无模型用量
                   </div>
                 ) : (
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>模型</th>
-                        <th className="right">事件</th>
-                        <th className="right">输入</th>
-                        <th className="right">缓存读</th>
-                        <th className="right">输出</th>
-                        <th className="right">总 Token</th>
-                        <th className="right">折算费用</th>
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
+                  <>
+                    <div className="data-table-wrap desktop-only-table">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>模型</th>
+                            <th className="right">事件</th>
+                            <th className="right">输入</th>
+                            <th className="right">缓存读</th>
+                            <th className="right">输出</th>
+                            <th className="right">总 Token</th>
+                            <th className="right">折算费用</th>
+                          </tr>
+                        </thead>
+                        <tbody className="tabular-nums">
+                          {overview.by_model.map((item) => {
+                            const c = formatUsageCost(item.usage);
+                            return (
+                              <tr
+                                key={item.model || '__empty_model__'}
+                                className={item.model ? 'clickable' : undefined}
+                                onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
+                              >
+                                <td className={item.model ? 'mono' : undefined} style={{ fontSize: 12.5 }}>
+                                  {formatModelName(item.model)}
+                                </td>
+                                <td className="right">{formatInt(item.usage.events)}</td>
+                                <td className="right">{formatTokens(item.usage.input)}</td>
+                                <td className="right">{formatTokens(item.usage.cache_read)}</td>
+                                <td className="right">{formatTokens(item.usage.output)}</td>
+                                <td className="right" style={{ fontWeight: 600 }}>
+                                  {formatTokens(item.usage.total_tokens)}
+                                </td>
+                                <td className="right">
+                                  <div>{c.text}</div>
+                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
                       {overview.by_model.map((item) => {
                         const c = formatUsageCost(item.usage);
                         return (
-                          <tr
-                            key={item.model}
-                            className="clickable"
-                            onClick={() => setFilters({ model: item.model })}
+                          <div
+                            key={item.model || '__empty_model__'}
+                            className="mobile-stack-item"
+                            style={{ cursor: item.model ? 'pointer' : undefined }}
+                            onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
                           >
-                            <td className="mono" style={{ fontSize: 12.5 }}>
-                              {item.model}
-                            </td>
-                            <td className="right">{formatInt(item.usage.events)}</td>
-                            <td className="right">{formatTokens(item.usage.input)}</td>
-                            <td className="right">{formatTokens(item.usage.cache_read)}</td>
-                            <td className="right">{formatTokens(item.usage.output)}</td>
-                            <td className="right" style={{ fontWeight: 600 }}>
-                              {formatTokens(item.usage.total_tokens)}
-                            </td>
-                            <td className="right">
-                              <div>{c.text}</div>
-                              {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                            </td>
-                          </tr>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                              <strong className={item.model ? 'mono' : undefined} style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
+                                {formatModelName(item.model)}
+                              </strong>
+                              <span style={{ fontWeight: 600, fontSize: 13, flexShrink: 0 }}>{c.text}</span>
+                            </div>
+                            <div className="mobile-kv-grid">
+                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
+                              <div>事件：{formatInt(item.usage.events)}</div>
+                            </div>
+                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                          </div>
                         );
                       })}
-                    </tbody>
-                  </table>
+                    </div>
+                  </>
                 )}
-              </div>
+              </>
             )}
 
             {filters.tab === 'events' && (
@@ -571,7 +699,7 @@ export default function PersonalOverviewPage() {
                   </div>
                 ) : (
                   <>
-                    <div className="data-table-wrap">
+                    <div className="data-table-wrap desktop-only-table">
                       <table className="data-table">
                         <thead>
                           <tr>
@@ -593,13 +721,17 @@ export default function PersonalOverviewPage() {
                               <td>{ev.hostname || ev.host_id}</td>
                               <td style={{ whiteSpace: 'nowrap' }}>{clientLabel(ev.client)}</td>
                               <td>
-                                <span>{ev.account_label || 'unknown'}</span>{' '}
+                                <span>
+                                  {ev.account_id === null
+                                    ? '未知账号'
+                                    : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                                </span>{' '}
                                 <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                                   ({confidenceLabel(ev.account_confidence)})
                                 </span>
                               </td>
-                              <td className="mono" style={{ fontSize: 12 }}>
-                                {ev.model}
+                              <td className={ev.model ? 'mono' : undefined} style={{ fontSize: 12 }}>
+                                {formatModelName(ev.model)}
                                 {ev.model_inferred ? ' (推断)' : ''}
                               </td>
                               <td className="right" style={{ fontWeight: 500 }}>
@@ -610,6 +742,32 @@ export default function PersonalOverviewPage() {
                           ))}
                         </tbody>
                       </table>
+                    </div>
+                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
+                      {eventsPage.events.map((ev) => (
+                        <div key={ev.event_id} className="mobile-stack-item">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                            <strong className={ev.model ? 'mono' : undefined} style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
+                              {formatModelName(ev.model)}
+                            </strong>
+                            <span style={{ fontWeight: 600, fontSize: 12.5, flexShrink: 0 }}>
+                              {formatUSD(ev.cost_usd, ev.priced)}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            {formatDateTime(ev.effective_ts, true)} · {ev.hostname || ev.host_id} · {clientLabel(ev.client)}
+                          </div>
+                          <div className="mobile-kv-grid">
+                            <div>
+                              账号：
+                              {ev.account_id === null
+                                ? '未知账号'
+                                : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                            </div>
+                            <div>Token：{formatTokens(ev.total_tokens)}</div>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                     {eventsPage.total > PAGE_SIZE && (
                       <div

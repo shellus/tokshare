@@ -38,7 +38,6 @@ export function computeCycleShareBar(
     | 'gap_noise_suppressed'
     | 'unknown_window'
   >,
-  memberColors?: Record<string, string>,
 ): ShareBarComputation {
   if (cycle.unknown_window) {
     return {
@@ -77,7 +76,7 @@ export function computeCycleShareBar(
       share,
       widthPct: 0,
       usd: m.usd || 0,
-      color: getMemberColor(m.user_id, memberColors),
+      color: getMemberColor(m.user_id),
     });
   }
 

@@ -18,24 +18,16 @@ import type {
   RotateKeyResponse,
 } from '../../api/types';
 import { CopyButton, PanelSkeleton } from '../../components/States';
+import { formatAccountDisplay } from '../../utils/accountLabel';
 import { formatDateTime, providerLabel } from '../../utils/format';
 import { usePoolOutlet } from './PoolLayout';
 
-function adminStorageKey(poolId: string): string {
-  return `tokshare:pool_admin_unlocked:${poolId}`;
-}
-
 export default function PoolAdminPage() {
-  const { poolId, poolInfo, triggerRefresh } = usePoolOutlet();
+  const { poolId, poolInfo, accountDisplayMap, triggerRefresh } = usePoolOutlet();
   const navigate = useNavigate();
 
-  const [unlocked, setUnlocked] = useState<boolean>(() => {
-    try {
-      return window.sessionStorage.getItem(adminStorageKey(poolId)) === '1';
-    } catch {
-      return false;
-    }
-  });
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [unlocked, setUnlocked] = useState(false);
   const [adminCodeInput, setAdminCodeInput] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
 
@@ -79,15 +71,25 @@ export default function PoolAdminPage() {
     setPoolName(poolInfo.name);
   }, [poolInfo.name]);
 
-  const setUnlockedState = (val: boolean) => {
-    setUnlocked(val);
-    try {
-      if (val) window.sessionStorage.setItem(adminStorageKey(poolId), '1');
-      else window.sessionStorage.removeItem(adminStorageKey(poolId));
-    } catch {
-      // ignore
-    }
-  };
+  // 严格通过 GET /api/v1/pools/{id}/admin/session 探测池管理会话状态，不使用 sessionStorage
+  useEffect(() => {
+    let active = true;
+    setCheckingSession(true);
+    api
+      .checkPoolAdminSession(poolId)
+      .then((res) => {
+        if (active) setUnlocked(Boolean(res?.authenticated));
+      })
+      .catch(() => {
+        if (active) setUnlocked(false);
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [poolId]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -116,7 +118,7 @@ export default function PoolAdminPage() {
   const handleAdminError = (err: unknown, fallback: string) => {
     if (err instanceof ApiError) {
       if (err.isForbidden || err.isUnauthorized) {
-        setUnlockedState(false);
+        setUnlocked(false);
       }
       setNotice({ kind: 'error', text: err.message });
     } else {
@@ -135,7 +137,7 @@ export default function PoolAdminPage() {
     try {
       await api.loginPoolAdmin(poolId, adminCodeInput.trim());
       setAdminCodeInput('');
-      setUnlockedState(true);
+      setUnlocked(true);
     } catch (err) {
       handleAdminError(err, '验证池管理码失败');
     } finally {
@@ -149,7 +151,7 @@ export default function PoolAdminPage() {
     } catch {
       // ignore
     }
-    setUnlockedState(false);
+    setUnlocked(false);
     setNotice({ kind: 'info', text: '已锁定池管理会话。' });
   };
 
@@ -280,7 +282,7 @@ export default function PoolAdminPage() {
     setNotice(null);
     try {
       await api.destroyPool(poolId);
-      setUnlockedState(false);
+      setUnlocked(false);
       navigate('/');
     } catch (err) {
       handleAdminError(err, '销毁拼车池失败');
@@ -318,7 +320,9 @@ export default function PoolAdminPage() {
         </div>
       )}
 
-      {!unlocked ? (
+      {checkingSession ? (
+        <PanelSkeleton rows={4} />
+      ) : !unlocked ? (
         <section className="panel" style={{ maxWidth: 480 }}>
           <div className="panel-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
@@ -433,7 +437,7 @@ export default function PoolAdminPage() {
                     placeholder="选择账号"
                     data={loginAccounts.map((a) => ({
                       value: a.account_key,
-                      label: `${a.label} (${providerLabel(a.provider)})`,
+                      label: `${formatAccountDisplay(a.account_key, accountDisplayMap, a.label)} (${providerLabel(a.provider)})`,
                     }))}
                     value={selectedKeys}
                     onChange={setSelectedKeys}
@@ -465,7 +469,7 @@ export default function PoolAdminPage() {
                   <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
                     已合并的额度组（{customGroups.length}）
                   </div>
-                  <div className="data-table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}>
+                  <div className="desktop-only-table data-table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}>
                     <table className="data-table">
                       <thead>
                         <tr>
@@ -485,11 +489,8 @@ export default function PoolAdminPage() {
                               <tr key={`${g.id}:${a.account_key}:${idx}`}>
                                 <td style={{ fontWeight: 600 }}>{g.name}</td>
                                 <td>{providerLabel(g.provider)}</td>
-                                <td>
-                                  <div>{a.label}</div>
-                                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                    {a.account_key}
-                                  </div>
+                                <td style={{ fontWeight: 500 }}>
+                                  {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
                                 </td>
                                 <td style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
                                   {a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
@@ -516,6 +517,49 @@ export default function PoolAdminPage() {
                         )}
                       </tbody>
                     </table>
+                  </div>
+
+                  <div className="mobile-only-cards">
+                    <div className="mobile-stack-list tabular-nums">
+                      {customGroups.flatMap((g) =>
+                        g.accounts.map((a, idx) => {
+                          const activeAcc = a.valid_to === null;
+                          const busyKey = `${g.id}:${a.account_key}`;
+                          return (
+                            <div key={`${g.id}:${a.account_key}:${idx}`} className="mobile-stack-item">
+                              <div className="mobile-stack-head">
+                                <span style={{ fontWeight: 600 }}>{g.name}</span>
+                                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                                  {providerLabel(g.provider)}
+                                </span>
+                              </div>
+                              <div style={{ fontWeight: 500, wordBreak: 'break-all' }}>
+                                {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
+                              </div>
+                              <div className="mobile-stack-head">
+                                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                  {a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
+                                  {a.valid_to ? formatDateTime(a.valid_to) : '至今'}
+                                </span>
+                                {activeAcc ? (
+                                  <Button
+                                    size="xs"
+                                    variant="subtle"
+                                    color="red"
+                                    loading={splitBusyKey === busyKey}
+                                    onClick={() => void handleSplit(g.id, a.account_key)}
+                                  >
+                                    拆出
+                                  </Button>
+                                ) : (
+                                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>已拆出</span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }),
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

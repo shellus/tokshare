@@ -5,7 +5,6 @@ import { computeCycleShareBar } from '../utils/shareBar';
 interface CycleShareBarProps {
   cycle: Cycle;
   mode: 'pool' | 'personal';
-  memberColors?: Record<string, string>;
 }
 
 /**
@@ -13,7 +12,7 @@ interface CycleShareBarProps {
  * 1. 上层：官方已用百分比（刻度尺 + 中性/警示色填充）
  * 2. 下层（仅拼车池）：成员份额（固定分类纯色）+ 未上报缺口（45° 斜纹 + 边框），三者一眼可分
  */
-export function CycleShareBar({ cycle, mode, memberColors }: CycleShareBarProps) {
+export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
   const usedPct = Math.min(100, Math.max(0, cycle.used_percent ?? cycle.used_fraction * 100));
   const officialBarColor =
     usedPct >= 99.5
@@ -22,7 +21,7 @@ export function CycleShareBar({ cycle, mode, memberColors }: CycleShareBarProps)
         ? 'var(--official-bar-warn)'
         : 'var(--official-bar-bg)';
 
-  const shareBar = mode === 'pool' ? computeCycleShareBar(cycle, memberColors) : null;
+  const shareBar = mode === 'pool' ? computeCycleShareBar(cycle) : null;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

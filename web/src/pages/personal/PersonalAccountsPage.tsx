@@ -12,6 +12,10 @@ import {
   formatInt,
   providerLabel,
 } from '../../utils/format';
+import {
+  buildAccountDisplayMap,
+  formatAccountDisplay,
+} from '../../utils/accountLabel';
 import { usePersonalOutlet } from './PersonalLayout';
 
 function toDatetimeLocalValue(ts: number): string {
@@ -129,6 +133,8 @@ export default function PersonalAccountsPage() {
     }
   };
 
+  const accountDisplayMap = buildAccountDisplayMap(accounts);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div className="page-header" style={{ marginBottom: 0 }}>
@@ -169,59 +175,97 @@ export default function PersonalAccountsPage() {
                 尚未发现任何账号，等待客户端上报。
               </div>
             ) : (
-              <div className="data-table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>账号</th>
-                      <th>提供方 / 类型</th>
-                      <th>档位</th>
-                      <th>首次 / 最近活跃</th>
-                      <th>当前共享状态</th>
-                    </tr>
-                  </thead>
-                  <tbody className="tabular-nums">
-                    {accounts.map((a) => (
-                      <tr key={a.id}>
-                        <td>
-                          <div style={{ fontWeight: 600 }}>{a.label}</div>
-                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {a.key}
-                          </div>
-                        </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
-                        </td>
-                        <td>{a.plan_tier || '—'}</td>
-                        <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                          <div>首：{formatDateTime(a.first_seen)}</div>
-                          <div style={{ color: 'var(--text-muted)' }}>近：{formatDateTime(a.last_seen)}</div>
-                        </td>
-                        <td>
-                          {a.active_shares.length > 0 ? (
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                              {a.active_shares.map((s) => (
-                                <Link
-                                  key={s.share_id}
-                                  to={`/pool/${encodeURIComponent(s.pool_id)}`}
-                                  className="status-pill accent"
-                                  style={{ textDecoration: 'none' }}
-                                >
-                                  {s.pool_name}
-                                </Link>
-                              ))}
-                            </div>
-                          ) : !a.ever_shared ? (
-                            <span className="status-pill delayed">新发现 · 未共享</span>
-                          ) : (
-                            <span className="status-pill neutral">未共享</span>
-                          )}
-                        </td>
+              <>
+                <div className="data-table-wrap desktop-only-table">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>账号</th>
+                        <th>提供方 / 类型</th>
+                        <th>档位</th>
+                        <th>首次 / 最近活跃</th>
+                        <th>当前共享状态</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="tabular-nums">
+                      {accounts.map((a) => (
+                        <tr key={a.id}>
+                          <td>
+                            <div style={{ fontWeight: 600 }}>
+                              {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
+                            </div>
+                          </td>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
+                          </td>
+                          <td>{a.plan_tier || '—'}</td>
+                          <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                            <div>首：{formatDateTime(a.first_seen)}</div>
+                            <div style={{ color: 'var(--text-muted)' }}>近：{formatDateTime(a.last_seen)}</div>
+                          </td>
+                          <td>
+                            {a.active_shares.length > 0 ? (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                {a.active_shares.map((s) => (
+                                  <Link
+                                    key={s.share_id}
+                                    to={`/pool/${encodeURIComponent(s.pool_id)}`}
+                                    className="status-pill accent"
+                                    style={{ textDecoration: 'none' }}
+                                  >
+                                    {s.pool_name}
+                                  </Link>
+                                ))}
+                              </div>
+                            ) : !a.ever_shared ? (
+                              <span className="status-pill delayed">新发现 · 未共享</span>
+                            ) : (
+                              <span className="status-pill neutral">未共享</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="mobile-only-cards mobile-stack-list tabular-nums">
+                  {accounts.map((a) => (
+                    <div key={a.id} className="mobile-stack-item">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>
+                          {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
+                        </strong>
+                        {a.active_shares.length > 0 ? (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                            {a.active_shares.map((s) => (
+                              <Link
+                                key={s.share_id}
+                                to={`/pool/${encodeURIComponent(s.pool_id)}`}
+                                className="status-pill accent"
+                                style={{ textDecoration: 'none' }}
+                              >
+                                {s.pool_name}
+                              </Link>
+                            ))}
+                          </div>
+                        ) : !a.ever_shared ? (
+                          <span className="status-pill delayed">新发现 · 未共享</span>
+                        ) : (
+                          <span className="status-pill neutral">未共享</span>
+                        )}
+                      </div>
+                      <div className="mobile-kv-grid">
+                        <div>
+                          {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
+                        </div>
+                        <div>档位：{a.plan_tier || '—'}</div>
+                        <div>首：{formatDateTime(a.first_seen)}</div>
+                        <div>近：{formatDateTime(a.last_seen)}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </section>
 
@@ -280,7 +324,10 @@ export default function PersonalAccountsPage() {
                   />
                   <Select
                     label="指定给账号"
-                    data={accounts.map((a) => ({ value: String(a.id), label: a.label }))}
+                    data={accounts.map((a) => ({
+                      value: String(a.id),
+                      label: formatAccountDisplay(a.key, accountDisplayMap, a.label),
+                    }))}
                     value={accountId}
                     onChange={(v) => setAccountId(v ?? '')}
                     allowDeselect={false}
@@ -318,49 +365,97 @@ export default function PersonalAccountsPage() {
                 {assignments.length === 0 ? (
                   <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>暂无手动归属规则。</div>
                 ) : (
-                  <div className="data-table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}>
-                    <table className="data-table">
-                      <thead>
-                        <tr>
-                          <th>主机</th>
-                          <th>客户端</th>
-                          <th>时间区间（本地）</th>
-                          <th>指定账号</th>
-                          <th>创建时间</th>
-                          <th className="right">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody className="tabular-nums">
-                        {assignments.map((r) => (
-                          <tr key={r.id}>
-                            <td className="mono" style={{ fontSize: 12 }}>
-                              {hosts.find((h) => h.host_id === r.host_id)?.hostname || r.host_id}
-                            </td>
-                            <td>{clientLabel(r.client)}</td>
-                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                              {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
-                            </td>
-                            <td style={{ fontWeight: 500 }}>{r.account_label}</td>
-                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5, color: 'var(--text-muted)' }}>
-                              {formatDateTime(r.created_at)}
-                            </td>
-                            <td className="right">
+                  <>
+                    <div
+                      className="data-table-wrap desktop-only-table"
+                      style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
+                    >
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>主机</th>
+                            <th>客户端</th>
+                            <th>时间区间（本地）</th>
+                            <th>指定账号</th>
+                            <th>创建时间</th>
+                            <th className="right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="tabular-nums">
+                          {assignments.map((r) => {
+                            const matchedAcc = accounts.find((a) => a.id === r.account_id);
+                            const accLabel = formatAccountDisplay(
+                              matchedAcc?.key,
+                              accountDisplayMap,
+                              r.account_label,
+                            );
+                            return (
+                              <tr key={r.id}>
+                                <td className="mono" style={{ fontSize: 12 }}>
+                                  {hosts.find((h) => h.host_id === r.host_id)?.hostname || r.host_id}
+                                </td>
+                                <td>{clientLabel(r.client)}</td>
+                                <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                                  {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
+                                </td>
+                                <td style={{ fontWeight: 500 }}>{accLabel}</td>
+                                <td style={{ whiteSpace: 'nowrap', fontSize: 12.5, color: 'var(--text-muted)' }}>
+                                  {formatDateTime(r.created_at)}
+                                </td>
+                                <td className="right">
+                                  <Button
+                                    size="xs"
+                                    variant="subtle"
+                                    color="red"
+                                    loading={deletingId === r.id}
+                                    leftSection={<Trash2 size={13} />}
+                                    onClick={() => void handleDeleteAssignment(r.id)}
+                                  >
+                                    删除并还原
+                                  </Button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div
+                      className="mobile-only-cards mobile-stack-list tabular-nums"
+                      style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
+                    >
+                      {assignments.map((r) => {
+                        const matchedAcc = accounts.find((a) => a.id === r.account_id);
+                        const accLabel = formatAccountDisplay(
+                          matchedAcc?.key,
+                          accountDisplayMap,
+                          r.account_label,
+                        );
+                        return (
+                          <div key={r.id} className="mobile-stack-item">
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                              <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>{accLabel}</strong>
                               <Button
                                 size="xs"
                                 variant="subtle"
                                 color="red"
                                 loading={deletingId === r.id}
-                                leftSection={<Trash2 size={13} />}
                                 onClick={() => void handleDeleteAssignment(r.id)}
                               >
-                                删除并还原
+                                删除
                               </Button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                            </div>
+                            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                              {hosts.find((h) => h.host_id === r.host_id)?.hostname || r.host_id} · {clientLabel(r.client)}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                              {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
                 )}
               </div>
             </div>

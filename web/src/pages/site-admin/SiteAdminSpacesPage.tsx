@@ -193,7 +193,7 @@ export default function SiteAdminSpacesPage() {
           <EmptyState title="没有匹配的个人空间" />
         ) : (
           <section className="panel">
-            <div className="data-table-wrap">
+            <div className="data-table-wrap desktop-only-table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -238,13 +238,44 @@ export default function SiteAdminSpacesPage() {
                 </tbody>
               </table>
             </div>
+            <div className="mobile-only-cards mobile-stack-list tabular-nums">
+              {filteredUsers.map((u) => (
+                <div key={u.id} className="mobile-stack-item">
+                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                    <strong style={{ fontSize: 13 }}>{u.name || '(未命名)'}</strong>
+                    <span className={`status-pill ${u.disabled_at ? 'offline' : 'online'}`}>
+                      {u.disabled_at ? '已停用' : '正常'}
+                    </span>
+                  </div>
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                    {u.id}
+                  </div>
+                  <div className="mobile-kv-grid">
+                    <div>主机：{formatInt(u.host_count)}</div>
+                    <div>事件：{formatInt(u.event_count)}</div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <span>创建：{formatDateTime(u.created_at)}</span>
+                    <Button
+                      size="xs"
+                      variant="subtle"
+                      color={u.disabled_at ? 'teal' : 'red'}
+                      loading={busyId === u.id}
+                      onClick={() => void toggleUser(u)}
+                    >
+                      {u.disabled_at ? '启用' : '停用'}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </section>
         )
       ) : filteredPools.length === 0 ? (
         <EmptyState title="没有匹配的拼车池" />
       ) : (
         <section className="panel">
-          <div className="data-table-wrap">
+          <div className="data-table-wrap desktop-only-table">
             <table className="data-table">
               <thead>
                 <tr>
@@ -286,6 +317,36 @@ export default function SiteAdminSpacesPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="mobile-only-cards mobile-stack-list tabular-nums">
+            {filteredPools.map((p) => (
+              <div key={p.id} className="mobile-stack-item">
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                  <strong style={{ fontSize: 13 }}>{p.name}</strong>
+                  <span className={`status-pill ${p.disabled_at ? 'offline' : 'online'}`}>
+                    {p.disabled_at ? '已停用' : '正常'}
+                  </span>
+                </div>
+                <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                  {p.id}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                  <span>活跃成员：{formatInt(p.member_count)}</span>
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    color={p.disabled_at ? 'teal' : 'red'}
+                    loading={busyId === p.id}
+                    onClick={() => void togglePool(p)}
+                  >
+                    {p.disabled_at ? '启用' : '停用'}
+                  </Button>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  创建：{formatDateTime(p.created_at)}
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       )}

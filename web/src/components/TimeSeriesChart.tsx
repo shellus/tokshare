@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { SegmentedControl } from '@mantine/core';
 import type { TimeSeriesPoint } from '../api/types';
 import { formatBucketLabel, formatInt, formatTokens, formatUSD } from '../utils/format';
@@ -16,6 +16,27 @@ export function TimeSeriesChart({
 }: TimeSeriesChartProps) {
   const [metric, setMetric] = useState<'tokens' | 'usd'>('tokens');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState(960);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.floor(el.getBoundingClientRect().width);
+      if (next > 160) {
+        setContainerWidth(next);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
 
   const hasAnyPrice = useMemo(
     () => series.some((pt) => pt.cost_usd !== null && pt.cost_usd !== undefined),
@@ -38,22 +59,23 @@ export function TimeSeriesChart({
     return m > 0 ? m : 1;
   }, [values]);
 
-  const width = 760;
-  const height = 190;
-  const padL = 54;
-  const padR = 12;
+  const width = Math.max(280, containerWidth);
+  const height = 196;
+  const padL = 56;
+  const padR = 14;
   const padT = 14;
   const padB = 28;
-  const plotW = width - padL - padR;
+  const plotW = Math.max(120, width - padL - padR);
   const plotH = height - padT - padB;
 
   const yTicks = [0, 0.5, 1];
   const activePoint = hoverIdx !== null ? series[hoverIdx] : null;
+  const maxXLabels = Math.max(3, Math.floor(plotW / 86));
 
   return (
     <div className="panel">
       <div className="panel-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontWeight: 600, fontSize: 14 }}>{title}</span>
           <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
             按{bucket === 'hour' ? '小时' : '天'}分桶（本地时区）
@@ -88,10 +110,12 @@ export function TimeSeriesChart({
             当前筛选条件下暂无用量数据
           </div>
         ) : (
-          <div style={{ position: 'relative' }}>
+          <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
             <svg
+              width="100%"
+              height={height}
               viewBox={`0 0 ${width} ${height}`}
-              style={{ width: '100%', height: 190, display: 'block' }}
+              style={{ display: 'block', width: '100%', height }}
               role="img"
               aria-label={title}
               onMouseLeave={() => setHoverIdx(null)}
@@ -113,7 +137,7 @@ export function TimeSeriesChart({
                       strokeDasharray={ratio === 0 ? undefined : '2 3'}
                     />
                     <text
-                      x={padL - 6}
+                      x={padL - 8}
                       y={y + 4}
                       textAnchor="end"
                       fill="var(--text-muted)"
@@ -130,7 +154,8 @@ export function TimeSeriesChart({
               {series.map((pt, idx) => {
                 const count = series.length;
                 const slotW = plotW / Math.max(count, 1);
-                const barW = Math.max(4, Math.min(34, slotW * 0.68));
+                // 少量数据点时限制单柱最大宽度为 44px，避免过胖
+                const barW = Math.max(5, Math.min(44, slotW * 0.6));
                 const x = padL + idx * slotW + (slotW - barW) / 2;
                 const v = values[idx];
                 const barH = Math.max(v > 0 ? 2 : 0, (v / maxVal) * plotH);
@@ -138,8 +163,7 @@ export function TimeSeriesChart({
                 const isHovered = hoverIdx === idx;
                 const unpricedOnly = metric === 'usd' && pt.cost_usd === null && pt.events > 0;
 
-                // X-axis label sparsity
-                const step = Math.max(1, Math.ceil(count / 7));
+                const step = Math.max(1, Math.ceil(count / maxXLabels));
                 const showLabel = idx === 0 || idx === count - 1 || idx % step === 0;
 
                 return (
@@ -192,7 +216,7 @@ export function TimeSeriesChart({
               })}
             </svg>
 
-            {/* Compact readout strip below chart (avoids overlapping hover popups on narrow screens) */}
+            {/* Compact readout strip below chart */}
             <div
               style={{
                 marginTop: 6,

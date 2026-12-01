@@ -146,7 +146,7 @@ export default function PersonalHostsPage() {
         />
       ) : (
         <section className="panel">
-          <div className="data-table-wrap">
+          <div className="desktop-only-table data-table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
@@ -236,6 +236,55 @@ export default function PersonalHostsPage() {
                 })}
               </tbody>
             </table>
+          </div>
+
+          <div className="mobile-only-cards" style={{ padding: 10 }}>
+            <div className="mobile-stack-list tabular-nums">
+              {filtered.map((h) => {
+                const parseErrEntries = Object.entries(h.parse_errors || {}).filter(([, n]) => n > 0);
+                return (
+                  <div key={h.host_id} className="mobile-stack-item">
+                    <div className="mobile-stack-head">
+                      <div>
+                        <div style={{ fontWeight: 600 }}>{h.hostname || '(未命名主机)'}</div>
+                        <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          {h.os}/{h.arch} · {h.agent_version || '—'} ({h.channel || 'stable'})
+                        </div>
+                      </div>
+                      <span className={`status-pill ${h.online_status}`}>
+                        <span className="status-dot" />
+                        {onlineStatusLabel(h.online_status)}
+                      </span>
+                    </div>
+                    <div className="mobile-kv-grid">
+                      <div>
+                        <span className="mobile-kv-label">最后心跳:</span>
+                        {formatRelativeTime(h.last_heartbeat)}
+                      </div>
+                      <div>
+                        <span className="mobile-kv-label">最后用量:</span>
+                        {h.last_event_at ? formatRelativeTime(h.last_event_at) : '暂无'}
+                      </div>
+                      <div>
+                        <span className="mobile-kv-label">时钟偏差:</span>
+                        <span className={h.clock_skew_warning ? 'status-pill delayed' : 'mono'}>
+                          {formatClockOffset(h.clock_offset)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="mobile-kv-label">待确认/被拒:</span>
+                        {formatInt(h.pending)} / {formatInt(h.rejected_count)}
+                      </div>
+                    </div>
+                    {parseErrEntries.length > 0 && (
+                      <div style={{ fontSize: 11.5, color: 'var(--status-delayed)' }}>
+                        解析失败：{parseErrEntries.map(([c, n]) => `${clientLabel(c)} ${n}`).join(' / ')}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </section>
       )}

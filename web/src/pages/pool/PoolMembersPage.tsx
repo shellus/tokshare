@@ -35,7 +35,7 @@ const POOL_MEMBERS_SCHEMA = {
 };
 
 export default function PoolMembersPage() {
-  const { poolId, poolInfo, memberColors, refreshTick } = usePoolOutlet();
+  const { poolId, poolInfo, refreshTick } = usePoolOutlet();
   const { filters, setFilters, clearFilters, hasActiveFilters } = useUrlFilterState(
     `tokshare:pool:${poolId}:members:v1`,
     POOL_MEMBERS_SCHEMA,
@@ -118,7 +118,7 @@ export default function PoolMembersPage() {
         <PanelSkeleton rows={6} />
       ) : (
         <>
-          {/* Members Table */}
+          {/* Members Section */}
           <section className="panel">
             <div className="panel-header">
               <span style={{ fontWeight: 600, fontSize: 14 }}>池成员（{members.length}）</span>
@@ -131,31 +131,93 @@ export default function PoolMembersPage() {
                 暂无成员加入此拼车池
               </div>
             ) : (
-              <div className="data-table-wrap">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>成员昵称</th>
-                      <th>状态</th>
-                      <th className="right">共享中账号</th>
-                      <th>最后共享用量</th>
-                      <th>加入 / 退出时间</th>
-                      <th className="right">共享总 Token</th>
-                      <th className="right">折算费用</th>
-                    </tr>
-                  </thead>
-                  <tbody className="tabular-nums">
+              <>
+                <div className="desktop-only-table data-table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>成员昵称</th>
+                        <th>状态</th>
+                        <th className="right">共享中账号</th>
+                        <th>最后共享用量</th>
+                        <th>加入 / 退出时间</th>
+                        <th className="right">共享总 Token</th>
+                        <th className="right">折算费用</th>
+                      </tr>
+                    </thead>
+                    <tbody className="tabular-nums">
+                      {members.map((m) => {
+                        const c = formatUsageCost(m.usage);
+                        return (
+                          <tr key={m.user_id}>
+                            <td>
+                              <Link
+                                to={`${base}?member_id=${encodeURIComponent(m.user_id)}`}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 7,
+                                  fontWeight: 600,
+                                  color: 'var(--text-primary)',
+                                  textDecoration: 'none',
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    width: 9,
+                                    height: 9,
+                                    borderRadius: 2,
+                                    background: getMemberColor(m.user_id),
+                                  }}
+                                />
+                                {m.nickname}
+                              </Link>
+                            </td>
+                            <td>
+                              <span className={`status-pill ${m.active ? 'online' : 'neutral'}`}>
+                                {m.active ? '活跃' : '已退出'}
+                              </span>
+                            </td>
+                            <td className="right">{formatInt(m.active_share_count)}</td>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              <div>{m.last_shared_event_at ? formatRelativeTime(m.last_shared_event_at) : '暂无'}</div>
+                              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                {m.last_shared_event_at ? formatDateTime(m.last_shared_event_at) : '—'}
+                              </div>
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                              <div>入：{formatDateTime(m.joined_at)}</div>
+                              {m.left_at && (
+                                <div style={{ color: 'var(--text-muted)' }}>退：{formatDateTime(m.left_at)}</div>
+                              )}
+                            </td>
+                            <td className="right" style={{ fontWeight: 600 }}>
+                              {formatTokens(m.usage.total_tokens)}
+                            </td>
+                            <td className="right">
+                              <div>{c.text}</div>
+                              {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="mobile-only-cards" style={{ padding: 10 }}>
+                  <div className="mobile-stack-list tabular-nums">
                     {members.map((m) => {
                       const c = formatUsageCost(m.usage);
                       return (
-                        <tr key={m.user_id}>
-                          <td>
+                        <div key={m.user_id} className="mobile-stack-item">
+                          <div className="mobile-stack-head">
                             <Link
                               to={`${base}?member_id=${encodeURIComponent(m.user_id)}`}
                               style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: 7,
+                                gap: 6,
                                 fontWeight: 600,
                                 color: 'var(--text-primary)',
                                 textDecoration: 'none',
@@ -166,43 +228,39 @@ export default function PoolMembersPage() {
                                   width: 9,
                                   height: 9,
                                   borderRadius: 2,
-                                  background: getMemberColor(m.user_id, memberColors),
+                                  background: getMemberColor(m.user_id),
                                 }}
                               />
                               {m.nickname}
                             </Link>
-                          </td>
-                          <td>
                             <span className={`status-pill ${m.active ? 'online' : 'neutral'}`}>
                               {m.active ? '活跃' : '已退出'}
                             </span>
-                          </td>
-                          <td className="right">{formatInt(m.active_share_count)}</td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
-                            <div>{m.last_shared_event_at ? formatRelativeTime(m.last_shared_event_at) : '暂无'}</div>
-                            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                              {m.last_shared_event_at ? formatDateTime(m.last_shared_event_at) : '—'}
+                          </div>
+                          <div className="mobile-kv-grid">
+                            <div>
+                              <span className="mobile-kv-label">折算费用:</span>
+                              <strong>{c.text}</strong>
                             </div>
-                          </td>
-                          <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                            <div>入：{formatDateTime(m.joined_at)}</div>
-                            {m.left_at && (
-                              <div style={{ color: 'var(--text-muted)' }}>退：{formatDateTime(m.left_at)}</div>
-                            )}
-                          </td>
-                          <td className="right" style={{ fontWeight: 600 }}>
-                            {formatTokens(m.usage.total_tokens)}
-                          </td>
-                          <td className="right">
-                            <div>{c.text}</div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                          </td>
-                        </tr>
+                            <div>
+                              <span className="mobile-kv-label">总 Token:</span>
+                              {formatTokens(m.usage.total_tokens)}
+                            </div>
+                            <div>
+                              <span className="mobile-kv-label">最后共享用量:</span>
+                              {m.last_shared_event_at ? formatRelativeTime(m.last_shared_event_at) : '暂无'}
+                            </div>
+                            <div>
+                              <span className="mobile-kv-label">共享账号:</span>
+                              {formatInt(m.active_share_count)} 个
+                            </div>
+                          </div>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+                </div>
+              </>
             )}
           </section>
 
@@ -262,7 +320,8 @@ export default function PoolMembersPage() {
               <div className="panel-header">
                 <span style={{ fontWeight: 600, fontSize: 14 }}>共享主机状态（{filteredHosts.length}）</span>
               </div>
-              <div className="data-table-wrap">
+
+              <div className="desktop-only-table data-table-wrap">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -285,7 +344,7 @@ export default function PoolMembersPage() {
                                 width: 8,
                                 height: 8,
                                 borderRadius: 2,
-                                background: getMemberColor(h.user_id, memberColors),
+                                background: getMemberColor(h.user_id),
                               }}
                             />
                             {h.nickname}
@@ -335,6 +394,57 @@ export default function PoolMembersPage() {
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              <div className="mobile-only-cards" style={{ padding: 10 }}>
+                <div className="mobile-stack-list tabular-nums">
+                  {filteredHosts.map((h) => (
+                    <div key={`${h.user_id}:${h.host_id}`} className="mobile-stack-item">
+                      <div className="mobile-stack-head">
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: 2,
+                              background: getMemberColor(h.user_id),
+                            }}
+                          />
+                          <span>{h.nickname} / {h.hostname || h.host_id}</span>
+                        </div>
+                        <span className={`status-pill ${h.online_status}`}>
+                          <span className="status-dot" />
+                          {onlineStatusLabel(h.online_status)}
+                        </span>
+                      </div>
+                      <div className="mobile-kv-grid">
+                        <div>
+                          <span className="mobile-kv-label">最后心跳:</span>
+                          {formatRelativeTime(h.last_heartbeat)}
+                        </div>
+                        <div>
+                          <span className="mobile-kv-label">最后共享用量:</span>
+                          {formatRelativeTime(h.last_shared_event_at)}
+                        </div>
+                        <div>
+                          <span className="mobile-kv-label">平台版本:</span>
+                          <span className="mono">{h.os}/{h.arch} {h.agent_version}</span>
+                        </div>
+                        <div>
+                          <span className="mobile-kv-label">时钟偏差:</span>
+                          <span className={h.clock_skew_warning ? 'status-pill delayed' : 'mono'}>
+                            {formatClockOffset(h.clock_offset)}
+                          </span>
+                        </div>
+                      </div>
+                      {h.duplicate_host && (
+                        <div>
+                          <span className="status-pill delayed">检测到重复 host_id</span>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             </section>
           )}

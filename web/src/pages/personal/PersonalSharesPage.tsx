@@ -8,6 +8,10 @@ import { ErrorState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
 import { formatDateTime } from '../../utils/format';
+import {
+  buildAccountDisplayMap,
+  formatAccountDisplay,
+} from '../../utils/accountLabel';
 import { usePersonalOutlet } from './PersonalLayout';
 
 const SHARES_SCHEMA = {
@@ -166,6 +170,10 @@ export default function PersonalSharesPage() {
   };
 
   const activePools = pools.filter((p) => p.active);
+  const accountDisplayMap = buildAccountDisplayMap([
+    ...accounts,
+    ...shares.map((s) => ({ account_key: s.account_key, label: s.account_label })),
+  ]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -248,65 +256,114 @@ export default function PersonalSharesPage() {
                   尚未加入任何拼车池。如需自用，保持当前状态即可。
                 </div>
               ) : (
-                <div className="data-table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>拼车池</th>
-                        <th>我的昵称</th>
-                        <th>状态</th>
-                        <th className="right">共享中账号</th>
-                        <th>加入 / 退出时间</th>
-                        <th className="right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
-                      {pools.map((p) => (
-                        <tr key={p.pool_id}>
-                          <td style={{ fontWeight: 600 }}>{p.pool_name}</td>
-                          <td>{p.nickname}</td>
-                          <td>
-                            <span className={`status-pill ${p.active ? 'online' : 'neutral'}`}>
-                              {p.active ? '活跃成员' : '已退出'}
-                            </span>
-                          </td>
-                          <td className="right">{p.active_share_count}</td>
-                          <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                            <div>入：{formatDateTime(p.joined_at)}</div>
-                            {p.left_at && (
-                              <div style={{ color: 'var(--text-muted)' }}>退：{formatDateTime(p.left_at)}</div>
-                            )}
-                          </td>
-                          <td className="right" style={{ whiteSpace: 'nowrap' }}>
-                            <div style={{ display: 'inline-flex', gap: 6 }}>
-                              {p.active && (
-                                <>
-                                  <Button
-                                    component={Link}
-                                    to={`/pool/${encodeURIComponent(p.pool_id)}`}
-                                    size="xs"
-                                    variant="default"
-                                    rightSection={<ArrowRight size={12} />}
-                                  >
-                                    进入池
-                                  </Button>
-                                  <Button
-                                    size="xs"
-                                    variant="subtle"
-                                    color="red"
-                                    onClick={() => setLeaveTarget(p)}
-                                  >
-                                    退出
-                                  </Button>
-                                </>
-                              )}
-                            </div>
-                          </td>
+                <>
+                  <div
+                    className="data-table-wrap desktop-only-table"
+                    style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
+                  >
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>拼车池</th>
+                          <th>我的昵称</th>
+                          <th>状态</th>
+                          <th className="right">共享中账号</th>
+                          <th>加入 / 退出时间</th>
+                          <th className="right">操作</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="tabular-nums">
+                        {pools.map((p) => (
+                          <tr key={p.pool_id}>
+                            <td style={{ fontWeight: 600 }}>{p.pool_name}</td>
+                            <td>{p.nickname}</td>
+                            <td>
+                              <span className={`status-pill ${p.active ? 'online' : 'neutral'}`}>
+                                {p.active ? '活跃成员' : '已退出'}
+                              </span>
+                            </td>
+                            <td className="right">{p.active_share_count}</td>
+                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                              <div>入：{formatDateTime(p.joined_at)}</div>
+                              {p.left_at && (
+                                <div style={{ color: 'var(--text-muted)' }}>退：{formatDateTime(p.left_at)}</div>
+                              )}
+                            </td>
+                            <td className="right" style={{ whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'inline-flex', gap: 6 }}>
+                                {p.active && (
+                                  <>
+                                    <Button
+                                      component={Link}
+                                      to={`/pool/${encodeURIComponent(p.pool_id)}`}
+                                      size="xs"
+                                      variant="default"
+                                      rightSection={<ArrowRight size={12} />}
+                                    >
+                                      进入池
+                                    </Button>
+                                    <Button
+                                      size="xs"
+                                      variant="subtle"
+                                      color="red"
+                                      onClick={() => setLeaveTarget(p)}
+                                    >
+                                      退出
+                                    </Button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div
+                    className="mobile-only-cards mobile-stack-list tabular-nums"
+                    style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
+                  >
+                    {pools.map((p) => (
+                      <div key={p.pool_id} className="mobile-stack-item">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                          <strong style={{ fontSize: 13.5 }}>{p.pool_name}</strong>
+                          <span className={`status-pill ${p.active ? 'online' : 'neutral'}`}>
+                            {p.active ? '活跃成员' : '已退出'}
+                          </span>
+                        </div>
+                        <div className="mobile-kv-grid">
+                          <div>昵称：{p.nickname}</div>
+                          <div>共享中：{p.active_share_count} 个账号</div>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          加入：{formatDateTime(p.joined_at)}
+                          {p.left_at ? ` · 退出：${formatDateTime(p.left_at)}` : ''}
+                        </div>
+                        {p.active && (
+                          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                            <Button
+                              component={Link}
+                              to={`/pool/${encodeURIComponent(p.pool_id)}`}
+                              size="xs"
+                              variant="default"
+                              rightSection={<ArrowRight size={12} />}
+                            >
+                              进入池
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="subtle"
+                              color="red"
+                              onClick={() => setLeaveTarget(p)}
+                            >
+                              退出
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           </section>
@@ -336,7 +393,10 @@ export default function PersonalSharesPage() {
                   />
                   <Select
                     label="要共享的账号"
-                    data={accounts.map((a) => ({ value: String(a.id), label: a.label }))}
+                    data={accounts.map((a) => ({
+                      value: String(a.id),
+                      label: formatAccountDisplay(a.key, accountDisplayMap, a.label),
+                    }))}
                     value={shareAccountId}
                     onChange={(v) => setShareAccountId(v ?? '')}
                     style={{ width: 260 }}
@@ -384,62 +444,105 @@ export default function PersonalSharesPage() {
               {shares.length === 0 ? (
                 <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>暂无共享记录。</div>
               ) : (
-                <div className="data-table-wrap" style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}>
-                  <table className="data-table">
-                    <thead>
-                      <tr>
-                        <th>拼车池</th>
-                        <th>账号</th>
-                        <th>状态</th>
-                        <th>共享起点</th>
-                        <th>共享终点</th>
-                        <th className="right">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody className="tabular-nums">
-                      {shares.map((s) => (
-                        <tr key={s.id}>
-                          <td style={{ fontWeight: 500 }}>{s.pool_name}</td>
-                          <td>
-                            <div>{s.account_label}</div>
-                            <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                              {s.account_key}
-                            </div>
-                          </td>
-                          <td>
-                            <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
-                              {s.active ? '共享中' : '已停止'}
-                            </span>
-                          </td>
-                          <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                            <div>{formatDateTime(s.valid_from)}</div>
-                            {!s.start_resolved && (
-                              <div style={{ fontSize: 11, color: 'var(--status-delayed)' }}>
-                                待收到 7d 观测后前移起点
-                              </div>
-                            )}
-                          </td>
-                          <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                            {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
-                          </td>
-                          <td className="right">
-                            {s.active && (
-                              <Button
-                                size="xs"
-                                variant="subtle"
-                                color="red"
-                                loading={stoppingShareId === s.id}
-                                onClick={() => void handleStopShare(s.id)}
-                              >
-                                停止共享
-                              </Button>
-                            )}
-                          </td>
+                <>
+                  <div
+                    className="data-table-wrap desktop-only-table"
+                    style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
+                  >
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>拼车池</th>
+                          <th>账号</th>
+                          <th>状态</th>
+                          <th>共享起点</th>
+                          <th>共享终点</th>
+                          <th className="right">操作</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="tabular-nums">
+                        {shares.map((s) => (
+                          <tr key={s.id}>
+                            <td style={{ fontWeight: 500 }}>{s.pool_name}</td>
+                            <td>
+                              <div style={{ fontWeight: 500 }}>
+                                {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
+                              </div>
+                            </td>
+                            <td>
+                              <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
+                                {s.active ? '共享中' : '已停止'}
+                              </span>
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                              <div>{formatDateTime(s.valid_from)}</div>
+                              {!s.start_resolved && (
+                                <div style={{ fontSize: 11, color: 'var(--status-delayed)' }}>
+                                  待收到 7d 观测后前移起点
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                              {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
+                            </td>
+                            <td className="right">
+                              {s.active && (
+                                <Button
+                                  size="xs"
+                                  variant="subtle"
+                                  color="red"
+                                  loading={stoppingShareId === s.id}
+                                  onClick={() => void handleStopShare(s.id)}
+                                >
+                                  停止共享
+                                </Button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div
+                    className="mobile-only-cards mobile-stack-list tabular-nums"
+                    style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
+                  >
+                    {shares.map((s) => (
+                      <div key={s.id} className="mobile-stack-item">
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+                          <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>
+                            {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
+                          </strong>
+                          <span className={`status-pill ${s.active ? 'online' : 'neutral'}`} style={{ flexShrink: 0 }}>
+                            {s.active ? '共享中' : '已停止'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>池：{s.pool_name}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          {formatDateTime(s.valid_from)} ~ {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
+                        </div>
+                        {!s.start_resolved && (
+                          <div style={{ fontSize: 11, color: 'var(--status-delayed)' }}>
+                            待收到 7d 观测后前移起点
+                          </div>
+                        )}
+                        {s.active && (
+                          <div>
+                            <Button
+                              size="xs"
+                              variant="subtle"
+                              color="red"
+                              loading={stoppingShareId === s.id}
+                              onClick={() => void handleStopShare(s.id)}
+                            >
+                              停止共享
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
               )}
             </div>
           </section>
