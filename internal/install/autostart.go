@@ -33,7 +33,9 @@ type CmdRunner interface {
 type execCmdRunner struct{}
 
 func (execCmdRunner) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, name, args...)
+	configureSilentCmd(cmd)
+	return cmd.CombinedOutput()
 }
 
 // AutostartConfig 配置三平台用户级自启。

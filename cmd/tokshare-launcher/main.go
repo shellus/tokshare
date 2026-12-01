@@ -42,12 +42,10 @@ func main() {
 	}
 	layout := config.Layout{Root: root}
 
-	var logOut io.Writer = os.Stderr
-	if err := os.MkdirAll(layout.Root, 0o700); err == nil {
-		if f, err := os.OpenFile(layout.Log(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			defer f.Close()
-			logOut = f
-		}
+	var logOut io.Writer = io.Discard
+	if rw, err := ota.NewRotatingLogWriter(layout.Log(), ota.DefaultMaxLogBytes); err == nil {
+		defer rw.Close()
+		logOut = rw
 	}
 	logger := log.New(logOut, "", log.LstdFlags)
 

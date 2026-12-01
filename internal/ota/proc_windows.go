@@ -7,8 +7,11 @@ import (
 	"syscall"
 )
 
+const createNoWindow = 0x08000000
+
 func configureAgentCmd(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow: true,
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
 	}
 }

@@ -500,6 +500,7 @@ func selfCheckBinary(ctx context.Context, binPath string, args []string) error {
 	checkCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(checkCtx, binPath, args...)
+	configureAgentCmd(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %v (%s)", ErrSelfCheckFailed, err, strings.TrimSpace(string(out)))

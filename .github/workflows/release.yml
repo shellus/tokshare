@@ -61,7 +61,11 @@ jobs:
             mkdir -p "$stage"
 
             CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$stage/tokshare${ext}" ./cmd/tokshare
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$stage/tokshare-launcher${ext}" ./cmd/tokshare-launcher
+            LAUNCHER_LDFLAGS="$LDFLAGS"
+            if [ "$os" = "windows" ]; then
+              LAUNCHER_LDFLAGS="${LAUNCHER_LDFLAGS} -H=windowsgui"
+            fi
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LAUNCHER_LDFLAGS" -o "$stage/tokshare-launcher${ext}" ./cmd/tokshare-launcher
 
             if [ "$os" = "windows" ]; then
               (cd "$stage" && zip -q "../tokshare_${VERSION}_${os}_${arch}.zip" "tokshare${ext}" "tokshare-launcher${ext}")
