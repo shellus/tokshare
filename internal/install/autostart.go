@@ -418,8 +418,7 @@ func installLinuxSystemd(ctx context.Context, cfg AutostartConfig) error {
 	}
 	// 未启用 linger 时，用户退出全部会话后服务会停止。失败不影响安装，只提示。
 	if out, err := cfg.Runner.Run(ctx, "loginctl", "enable-linger"); err != nil {
-		fmt.Fprintf(os.Stderr, "提示: 启用 linger 失败（%s），退出登录后采集会暂停；可手动执行 loginctl enable-linger
-", strings.TrimSpace(string(out)))
+		fmt.Fprintf(os.Stderr, "提示: 启用 linger 失败（%s），退出登录后采集会暂停；可手动执行 loginctl enable-linger\n", strings.TrimSpace(string(out)))
 	}
 	return nil
 }
