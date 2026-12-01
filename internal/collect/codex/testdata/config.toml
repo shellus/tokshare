@@ -1,0 +1,5 @@
+model_provider = "openai"
+
+[model_providers.custom_proxy]
+base_url = "https://u:p@Proxy.Example.COM/v1/?k=1" # trailing comment
+env_key = "CUSTOM_API_KEY"

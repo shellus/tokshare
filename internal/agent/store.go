@@ -900,7 +900,7 @@ WHERE event_id = ?`,
 		return dataChanged, dataChanged, err
 	}
 
-	// parser_version 相同：按分量取较大值，归属只允许严格提升。
+	// parser_version 相同：按 model.Tokens.Max 整条取舍，归属只允许严格提升。
 	mergedTok := oldTok.Max(ev.Tokens)
 	accRef, conf := oldAccRef, oldConf
 	if attribution.CanUpgrade(oldAccRef, oldConf, ev.AccountRef, ev.Confidence) {

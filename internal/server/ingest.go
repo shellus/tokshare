@@ -459,7 +459,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// 同解析版本：分量取较大值，deleted 只增不减，归属只按 unknown < manual < inferred < exact 提升。
+		// 同解析版本：按 model.Tokens.Max 整条取舍，deleted 只增不减，归属只按 unknown < manual < inferred < exact 提升。
 		mergedTok := exTok.Max(ev.Tokens)
 		finalDel := exDel
 		delChanged := false
