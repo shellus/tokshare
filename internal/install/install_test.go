@@ -1,0 +1,583 @@
+package install
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"tokshare/internal/collect"
+	"tokshare/internal/config"
+	"tokshare/internal/hook"
+	"tokshare/internal/model"
+)
+
+type fakeAccountSource struct {
+	client model.Client
+	acct   *model.Account
+}
+
+func (f fakeAccountSource) Client() model.Client { return f.client }
+func (f fakeAccountSource) Current(context.Context) (*model.Account, error) {
+	return f.acct, nil
+}
+
+type recordRunner struct {
+	calls [][]string
+}
+
+func (r *recordRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	return nil, nil
+}
+
+func TestThirdParty_ByteForByteRestoreAndUserModificationProtection(t *testing.T) {
+	home := t.TempDir()
+	layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+	tokBin := filepath.Join(layout.Bin(), "tokshare")
+
+	// 准备三个合成第三方目录
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	claudeDir := filepath.Join(home, ".claude")
+	agyAppDir := filepath.Join(home, ".gemini", "antigravity")
+	for _, d := range []string{agyCLIDir, claudeDir, agyAppDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 故意使用非标准缩进、保留键顺序和尾部空行，以严格测试逐字节还原！
+	origAgyBytes := []byte("{\n    \"theme\": \"dark\",\n    \"statusLine\": { \"type\": \"command\", \"command\": \"echo orig-agy\", \"padding\": 1 }\n}\n\n")
+	origClaudeBytes := []byte("{\n\t\"model\": \"sonnet\",\n\t\"statusLine\": {\"type\": \"command\", \"command\": \"echo orig-claude\", \"padding\": 2}\n}\n")
+
+	agySettings := filepath.Join(agyCLIDir, "settings.json")
+	claudeSettings := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(agySettings, origAgyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeSettings, origClaudeBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := IntegrateOptions{
+		Layout:      layout,
+		HomeDir:     home,
+		TokshareBin: tokBin,
+		OS:          "linux",
+	}
+
+	// 连续接入两次，验证幂等性不破坏原始备份。
+	if _, err := IntegrateThirdParty(opts); err != nil {
+		t.Fatalf("first IntegrateThirdParty failed: %v", err)
+	}
+	if _, err := IntegrateThirdParty(opts); err != nil {
+		t.Fatalf("second IntegrateThirdParty failed: %v", err)
+	}
+
+	// 检查原命令已保存到 hook 状态目录。
+	savedAgy, err := hook.LoadSavedStatusLine(layout, model.ClientAntigravityCLI)
+	if err != nil || savedAgy.ActiveOriginalCommand() != "echo orig-agy" {
+		t.Fatalf("saved agy statusline = %+v, err=%v", savedAgy, err)
+	}
+	savedClaude, err := hook.LoadSavedStatusLine(layout, model.ClientClaudeCode)
+	if err != nil || savedClaude.ActiveOriginalCommand() != "echo orig-claude" {
+		t.Fatalf("saved claude statusline = %+v, err=%v", savedClaude, err)
+	}
+
+	// 检查 App 插件已写入正确结构。
+	pluginDir := filepath.Join(home, ".gemini", "config", "plugins", "tokshare")
+	sidecarBytes, err := os.ReadFile(filepath.Join(pluginDir, "sidecars", "quota", "sidecar.json"))
+	if err != nil {
+		t.Fatalf("missing sidecar.json: %v", err)
+	}
+	if !strings.Contains(string(sidecarBytes), `"hook"`) || !strings.Contains(string(sidecarBytes), `"plugin"`) {
+		t.Fatalf("unexpected sidecar.json: %s", string(sidecarBytes))
+	}
+
+	// 卸载还原 -> 必须与安装前逐字节完全一致！
+	restores, err := RestoreThirdParty(layout)
+	if err != nil {
+		t.Fatalf("RestoreThirdParty failed: %v", err)
+	}
+	for _, r := range restores {
+		if r.Warning != "" {
+			t.Fatalf("unexpected restore warning: %+v", r)
+		}
+	}
+
+	gotAgy, err := os.ReadFile(agySettings)
+	if err != nil || !bytes.Equal(gotAgy, origAgyBytes) {
+		t.Fatalf("antigravity settings not byte-for-byte restored!\ngot:  %q\nwant: %q", gotAgy, origAgyBytes)
+	}
+	gotClaude, err := os.ReadFile(claudeSettings)
+	if err != nil || !bytes.Equal(gotClaude, origClaudeBytes) {
+		t.Fatalf("claude settings not byte-for-byte restored!\ngot:  %q\nwant: %q", gotClaude, origClaudeBytes)
+	}
+	if _, err := os.Stat(pluginDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("plugin dir should be removed, stat err=%v", err)
+	}
+
+	// ---- 子测试：无原 statusLine 时设置 stack_with_default=true，且新建文件卸载后删除 ----
+	t.Run("no_original_sets_stack_with_default_and_removes_created_file", func(t *testing.T) {
+		home2 := t.TempDir()
+		layout2 := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+		cliDir2 := filepath.Join(home2, ".gemini", "antigravity-cli")
+		if err := os.MkdirAll(cliDir2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		settings2 := filepath.Join(cliDir2, "settings.json")
+
+		if _, err := IntegrateThirdParty(IntegrateOptions{
+			Layout:      layout2,
+			HomeDir:     home2,
+			TokshareBin: filepath.Join(layout2.Bin(), "tokshare"),
+			OS:          "linux",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(settings2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]map[string]any
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if doc["statusLine"]["stack_with_default"] != true {
+			t.Fatalf("expected stack_with_default=true when no original command, got %+v", doc["statusLine"])
+		}
+		if _, err := RestoreThirdParty(layout2); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(settings2); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("newly created settings.json should be deleted on uninstall, err=%v", err)
+		}
+	})
+
+	// ---- 子测试：用户手动修改 statusLine 与插件后，uninstall 不得覆盖 ----
+	t.Run("user_modified_files_not_overwritten", func(t *testing.T) {
+		if _, err := IntegrateThirdParty(opts); err != nil {
+			t.Fatal(err)
+		}
+
+		// 用户把 Antigravity CLI 的 statusLine 改成了自己的新脚本
+		userModifiedAgy := []byte(`{"theme":"dark","statusLine":{"type":"command","command":"my-custom-bar"}}` + "\n")
+		if err := os.WriteFile(agySettings, userModifiedAgy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// 用户修改了 Claude Code 的其他字段（未改 statusLine）
+		curClaude, err := os.ReadFile(claudeSettings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cdoc map[string]any
+		if err := json.Unmarshal(curClaude, &cdoc); err != nil {
+			t.Fatal(err)
+		}
+		cdoc["userAddedKey"] = "keep-me"
+		modClaude, _ := json.MarshalIndent(cdoc, "", "  ")
+		if err := os.WriteFile(claudeSettings, modClaude, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// 用户修改了 App 插件的 sidecar.json
+		userSidecar := []byte(`{"command":"custom","args":["x"]}` + "\n")
+		sidecarPath := filepath.Join(pluginDir, "sidecars", "quota", "sidecar.json")
+		if err := os.WriteFile(sidecarPath, userSidecar, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		results, err := RestoreThirdParty(layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byTarget := map[string]RestoreResult{}
+		for _, r := range results {
+			byTarget[r.Target] = r
+		}
+
+		if byTarget[TargetAntigravityCLIStatusLine].Action != "skipped_modified" {
+			t.Fatalf("agy expected skipped_modified, got %+v", byTarget[TargetAntigravityCLIStatusLine])
+		}
+		gotAgy2, _ := os.ReadFile(agySettings)
+		if !bytes.Equal(gotAgy2, userModifiedAgy) {
+			t.Fatalf("user modified agy settings was overwritten!")
+		}
+
+		if byTarget[TargetClaudeCodeStatusLine].Action != "restored_partial" {
+			t.Fatalf("claude expected restored_partial, got %+v", byTarget[TargetClaudeCodeStatusLine])
+		}
+		gotClaude2, _ := os.ReadFile(claudeSettings)
+		if !strings.Contains(string(gotClaude2), `"keep-me"`) || !strings.Contains(string(gotClaude2), `"echo orig-claude"`) {
+			t.Fatalf("claude partial restore lost user key or original statusLine: %s", string(gotClaude2))
+		}
+
+		if byTarget[TargetAntigravityAppPlugin].Action != "skipped_modified" {
+			t.Fatalf("plugin expected skipped_modified, got %+v", byTarget[TargetAntigravityAppPlugin])
+		}
+		gotSidecar, _ := os.ReadFile(sidecarPath)
+		if !bytes.Equal(gotSidecar, userSidecar) {
+			t.Fatalf("user modified sidecar.json was overwritten!")
+		}
+	})
+}
+
+func TestInstallScenariosAndInteractiveSharing(t *testing.T) {
+	// 搭建模拟服务端，验证 HTTP 契约（users / session / me/pools / me/shares / me/assignments）
+	var (
+		createdUsers int
+		joinedPools  []string
+		sharedKeys   []string
+		assignments  []AssignmentRequest
+	)
+	const (
+		generatedPersonalKey = "ABCD1234EFGH"
+		existingPersonalKey  = "23456789ABCD"
+		validPoolKey         = "ZZZZ9999XXXX"
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/users", func(w http.ResponseWriter, r *http.Request) {
+		createdUsers++
+		_ = json.NewEncoder(w).Encode(map[string]string{"key": generatedPersonalKey})
+	})
+	mux.HandleFunc("/api/v1/session", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "tokshare_session", Value: "ok", Path: "/"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"kind": "user"})
+	})
+	mux.HandleFunc("/api/v1/me/pools", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie("tokshare_session"); err != nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var req map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		joinedPools = append(joinedPools, req["pool_key"]+":"+req["nickname"])
+		_ = json.NewEncoder(w).Encode(PoolInfo{ID: "pool-1", Name: "TeamPool"})
+	})
+	mux.HandleFunc("/api/v1/me/shares", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			PoolID     string `json:"pool_id"`
+			AccountKey string `json:"account_key"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		sharedKeys = append(sharedKeys, req.PoolID+":"+req.AccountKey)
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/api/v1/me/assignments", func(w http.ResponseWriter, r *http.Request) {
+		var req AssignmentRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		assignments = append(assignments, req)
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	acctGoogle := model.LoginAccount(model.ProviderGoogle, "alice@example.com", "ws1")
+	acctOpenAI := model.LoginAccount(model.ProviderOpenAI, "alice-codex@example.com", "org1")
+	acctClaude := model.LoginAccount(model.ProviderAnthropic, "alice-claude@example.com", "org2")
+	sources := []collect.AccountSource{
+		fakeAccountSource{client: model.ClientAntigravityCLI, acct: &acctGoogle},
+		fakeAccountSource{client: model.ClientCodex, acct: &acctOpenAI},
+		fakeAccountSource{client: model.ClientClaudeCode, acct: &acctClaude},
+	}
+
+	// 场景 1：自用、已有个人 KEY
+	t.Run("scenario1_self_use_key_only", func(t *testing.T) {
+		layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+		home := t.TempDir()
+		var out bytes.Buffer
+		res, err := Install(context.Background(), InstallOptions{
+			Layout:         layout,
+			HomeDir:        home,
+			ServerURL:      srv.URL,
+			PersonalKey:    "2345-6789-abcd", // 验证大小写与连字符容错
+			SkipBinaryCopy: true,
+			SkipAutostart:  true,
+			Out:            &out,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.PersonalKey != existingPersonalKey || res.CreatedPersonal || res.JoinedPool != nil {
+			t.Fatalf("unexpected scenario1 result: %+v", res)
+		}
+		cfg, err := config.Load(layout.Config())
+		if err != nil || len(cfg.Targets) != 1 || cfg.Targets[0].Key != existingPersonalKey {
+			t.Fatalf("unexpected config: %+v, err=%v", cfg, err)
+		}
+
+		// 默认 uninstall 保留 config.yaml（host_id）和 state.db
+		if err := os.WriteFile(layout.StateDB(), []byte("fake-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			Layout:        layout,
+			HomeDir:       home,
+			Purge:         false,
+			SkipAutostart: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cfg2, err := config.Load(layout.Config())
+		if err != nil || cfg2.HostID != cfg.HostID {
+			t.Fatalf("uninstall without --purge must preserve host_id")
+		}
+		if _, err := os.Stat(layout.StateDB()); err != nil {
+			t.Fatalf("uninstall without --purge must preserve state.db")
+		}
+
+		// --purge 彻底删除目录
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			Layout:        layout,
+			HomeDir:       home,
+			Purge:         true,
+			SkipAutostart: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(layout.Root); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("--purge should delete TOKSHARE_HOME, err=%v", err)
+		}
+	})
+
+	// 场景 2：被邀请、无个人 KEY，交互勾选账号 [1,3] + Codex 最近 7 天确认 y、Claude n
+	t.Run("scenario2_pool_only_interactive", func(t *testing.T) {
+		createdUsers = 0
+		joinedPools = nil
+		sharedKeys = nil
+		assignments = nil
+
+		layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+		var out bytes.Buffer
+		fixedNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+		res, err := Install(context.Background(), InstallOptions{
+			Layout:         layout,
+			HomeDir:        t.TempDir(),
+			ServerURL:      srv.URL,
+			PoolKey:        "zzzz-9999-xxxx",
+			Nickname:       "Alice",
+			Interactive:    true,
+			In:             strings.NewReader("1,3\ny\nn\n"),
+			Out:            &out,
+			AccountSources: sources,
+			SkipBinaryCopy: true,
+			SkipAutostart:  true,
+			Now:            func() time.Time { return fixedNow },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if createdUsers != 1 || !res.CreatedPersonal || res.PersonalKey != generatedPersonalKey {
+			t.Fatalf("expected auto-created personal user, got count=%d res=%+v", createdUsers, res)
+		}
+		if !strings.Contains(out.String(), FormatKey(generatedPersonalKey)) {
+			t.Fatalf("output should display formatted personal key:\n%s", out.String())
+		}
+		if len(joinedPools) != 1 || joinedPools[0] != validPoolKey+":Alice" {
+			t.Fatalf("joinedPools = %v", joinedPools)
+		}
+		if len(sharedKeys) != 2 || sharedKeys[0] != "pool-1:"+acctGoogle.Key || sharedKeys[1] != "pool-1:"+acctClaude.Key {
+			t.Fatalf("sharedKeys = %v", sharedKeys)
+		}
+		if len(assignments) != 1 || assignments[0].Client != model.ClientCodex || assignments[0].Account.Key != acctOpenAI.Key {
+			t.Fatalf("assignments = %+v", assignments)
+		}
+		if assignments[0].To-assignments[0].From != int64(7*24*time.Hour/time.Millisecond) {
+			t.Fatalf("assignment window != 7 days: %+v", assignments[0])
+		}
+	})
+
+	// 场景 3：被邀请、已有个人 KEY，非交互模式 -> 绝不共享任何账号！
+	t.Run("scenario3_key_and_pool_noninteractive_shares_nothing", func(t *testing.T) {
+		createdUsers = 0
+		joinedPools = nil
+		sharedKeys = nil
+		assignments = nil
+
+		layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+		var out bytes.Buffer
+		res, err := Install(context.Background(), InstallOptions{
+			Layout:         layout,
+			HomeDir:        t.TempDir(),
+			ServerURL:      srv.URL,
+			PersonalKey:    existingPersonalKey,
+			PoolKey:        validPoolKey,
+			Nickname:       "Bob",
+			Interactive:    false,
+			In:             strings.NewReader("all\ny\ny\n"), // 即使 stdin 有输入，非交互也不得共享
+			Out:            &out,
+			AccountSources: sources,
+			SkipBinaryCopy: true,
+			SkipAutostart:  true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if createdUsers != 0 || res.CreatedPersonal {
+			t.Fatalf("scenario3 must reuse existing personal key")
+		}
+		if len(joinedPools) != 1 || joinedPools[0] != validPoolKey+":Bob" {
+			t.Fatalf("joinedPools = %v", joinedPools)
+		}
+		if len(sharedKeys) != 0 || len(res.SharedAccounts) != 0 {
+			t.Fatalf("non-interactive install must NOT share any account, got %v", sharedKeys)
+		}
+		if len(assignments) != 0 {
+			t.Fatalf("non-interactive install must NOT create 7d assignments, got %v", assignments)
+		}
+		if !strings.Contains(out.String(), "非交互") {
+			t.Fatalf("expected non-interactive notice in output:\n%s", out.String())
+		}
+	})
+}
+
+func TestAutostart_ThreePlatformsUnit(t *testing.T) {
+	home := t.TempDir()
+	layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+
+	t.Run("windows_mock", func(t *testing.T) {
+		rr := &recordRunner{}
+		cfg := AutostartConfig{
+			OS:         "windows",
+			HomeDir:    home,
+			Layout:     layout,
+			TaskName:   "tokshare-unit-test",
+			CustomHome: true,
+			Runner:     rr,
+			StartNow:   true,
+		}
+		xmlStr, err := RenderWindowsTaskXML(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"LeastPrivilege", "InteractiveToken", "PT0S", "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", "tokshare-launcher.exe"} {
+			if !strings.Contains(xmlStr, want) {
+				t.Fatalf("windows XML missing %q:\n%s", want, xmlStr)
+			}
+		}
+		if err := InstallAutostart(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(rr.calls) != 2 || rr.calls[0][0] != "schtasks" || rr.calls[0][1] != "/Create" || rr.calls[1][1] != "/Run" {
+			t.Fatalf("unexpected windows calls: %v", rr.calls)
+		}
+		rr.calls = nil
+		if err := UninstallAutostart(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(rr.calls) < 2 || rr.calls[0][1] != "/End" || rr.calls[1][1] != "/Delete" {
+			t.Fatalf("unexpected windows uninstall calls: %v", rr.calls)
+		}
+	})
+
+	t.Run("darwin_mock", func(t *testing.T) {
+		rr := &recordRunner{}
+		cfg := AutostartConfig{
+			OS:         "darwin",
+			HomeDir:    home,
+			Layout:     layout,
+			UID:        "501",
+			CustomHome: true,
+			Runner:     rr,
+		}
+		if err := InstallAutostart(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		plistPath := LaunchAgentPath(cfg)
+		b, err := os.ReadFile(plistPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "io.tokshare.agent") || !strings.Contains(string(b), "TOKSHARE_HOME") {
+			t.Fatalf("unexpected plist:\n%s", string(b))
+		}
+		if err := UninstallAutostart(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(plistPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("plist should be removed")
+		}
+	})
+
+	t.Run("linux_mock", func(t *testing.T) {
+		rr := &recordRunner{}
+		cfg := AutostartConfig{
+			OS:            "linux",
+			HomeDir:       home,
+			XDGConfigHome: filepath.Join(home, ".config"),
+			Layout:        layout,
+			CustomHome:    true,
+			Runner:        rr,
+		}
+		if err := InstallAutostart(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		unitPath := SystemdUnitPath(cfg)
+		b, err := os.ReadFile(unitPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), "ExecStart=") || !strings.Contains(string(b), "Restart=always") {
+			t.Fatalf("unexpected systemd unit:\n%s", string(b))
+		}
+		if err := UninstallAutostart(context.Background(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(unitPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unit file should be removed")
+		}
+	})
+}
+
+func TestAutostart_WindowsRealScheduledTaskCreateAndDelete(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only scheduled task integration test")
+	}
+	var rnd [6]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		t.Fatal(err)
+	}
+	taskName := "tokshare-test-" + hex.EncodeToString(rnd[:])
+	layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+	cfg := AutostartConfig{
+		OS:          "windows",
+		HomeDir:     t.TempDir(),
+		Layout:      layout,
+		LauncherBin: filepath.Join(layout.Bin(), "tokshare-launcher.exe"),
+		TaskName:    taskName,
+		CustomHome:  true,
+		StartNow:    false, // 仅验证注册与删除，不执行不存在的占位路径
+	}
+
+	defer func() {
+		_ = UninstallAutostart(context.Background(), cfg)
+	}()
+
+	if err := InstallAutostart(context.Background(), cfg); err != nil {
+		t.Fatalf("real Windows task create failed: %v", err)
+	}
+	exists, err := QueryWindowsTask(context.Background(), cfg)
+	if err != nil || !exists {
+		t.Fatalf("expected task %s to exist, exists=%v err=%v", taskName, exists, err)
+	}
+	if err := UninstallAutostart(context.Background(), cfg); err != nil {
+		t.Fatalf("real Windows task delete failed: %v", err)
+	}
+	existsAfter, _ := QueryWindowsTask(context.Background(), cfg)
+	if existsAfter {
+		t.Fatalf("task %s still exists after uninstall", taskName)
+	}
+}
