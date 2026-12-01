@@ -87,10 +87,11 @@ func TestCollectorFixturesResetForkAndRateLimits(t *testing.T) {
 		t.Fatalf("history_base second event diff wrong, got %+v", sHB[1].Event.Tokens)
 	}
 
-	// 3. legacy forked_from_id: 跳过复制的旧历史行，只计 fork 后的新轮次 (400)，并识别自定义 provider AccountHint
+	// 3. legacy forked_from_id (0.145.0)：父文件不存在，跳过 fork 瞬间 2s 内全部回放行（+5ms/+18ms/+42ms）及零分量刷新行，
+	//    也不得产出回放行里的旧 rate_limits，只计 +25s 后的新轮次 (400)，并识别自定义 provider AccountHint
 	sLeg := bySess["codex-fork-legacy"]
 	if len(sLeg) != 1 {
-		t.Fatalf("codex-fork-legacy want 1 event, got %d", len(sLeg))
+		t.Fatalf("codex-fork-legacy want 1 event (all legacy replay & zero-last rows skipped), got %d", len(sLeg))
 	}
 	if sLeg[0].Event.Tokens != (model.Tokens{Input: 100, CacheRead: 200, Output: 100, Reasoning: 20}) {
 		t.Fatalf("legacy fork tokens=%+v", sLeg[0].Event.Tokens)
@@ -99,9 +100,9 @@ func TestCollectorFixturesResetForkAndRateLimits(t *testing.T) {
 		t.Fatalf("custom provider account hint=%+v", sLeg[0].AccountHint)
 	}
 
-	// 4. rate_limits 观测（含 info:null 行的单窗口 primary=10080 -> codex-weekly，及双窗口 300/10080）
+	// 4. rate_limits 观测（仅 codex-sess-01 的 3 条，不含 legacy fork 回放的旧 rate_limits！）
 	if len(obs) != 3 {
-		t.Fatalf("want 3 observations, got %d", len(obs))
+		t.Fatalf("want 3 observations (excluding legacy fork replay), got %d", len(obs))
 	}
 	if obs[0].Obs.QuotaPool != "codex-weekly" || obs[0].Obs.WindowMin != 10080 || math.Abs(obs[0].Obs.UsedFraction-0.125) > 1e-9 || obs[0].Account != nil {
 		t.Fatalf("obs[0]=%+v", obs[0])

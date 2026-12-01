@@ -24,11 +24,14 @@ const (
 	ParserVersion = 1
 
 	// FollowsAccountSwitch 与 SessionProvesAccount 暴露给归属模块。
-	// 换账号跟随行为未实测（不改动真实账号登录态），采用不跟随的保守默认。
+	// gvm 实测 Codex 0.172.0 在 API Key 与 ChatGPT OAuth 模式下旧会话均不跟随外部 auth.json 切换。
 	FollowsAccountSwitch = false
 	SessionProvesAccount = false
 
 	maxBatchItems = 500
+	// legacyForkReplayWindowMS 是旧版 Codex (0.145.0) legacy fork 批量回放父历史的时间戳窗口（2 秒）。
+	// gvm 实测 267 条复制历史全部落在 session_meta 后 3ms-60ms，而首个真实新轮次在 25s 后。
+	legacyForkReplayWindowMS int64 = 2000
 )
 
 // DefaultDir 返回 Codex 默认数据目录：优先 CODEX_HOME，否则 ~/.codex。
@@ -115,16 +118,17 @@ type rawTokenUsage struct {
 }
 
 type cursorState struct {
-	PrefixHash     string        `json:"p,omitempty"`
-	SessionID      string        `json:"sid,omitempty"`
-	SessionStart   int64         `json:"ss,omitempty"`
-	ClientVersion  string        `json:"cv,omitempty"`
-	ModelProvider  string        `json:"mp,omitempty"`
-	ForkedFromID   string        `json:"ff,omitempty"`
-	HasHistoryBase bool          `json:"hb,omitempty"`
-	CurrentModel   string        `json:"m,omitempty"`
-	HasPrevTotal   bool          `json:"hp,omitempty"`
-	PrevTotal      rawTokenUsage `json:"pt,omitempty"`
+	PrefixHash       string        `json:"p,omitempty"`
+	SessionID        string        `json:"sid,omitempty"`
+	SessionStart     int64         `json:"ss,omitempty"`
+	ClientVersion    string        `json:"cv,omitempty"`
+	ModelProvider    string        `json:"mp,omitempty"`
+	ForkedFromID     string        `json:"ff,omitempty"`
+	HasHistoryBase   bool          `json:"hb,omitempty"`
+	LegacyReplayDone bool          `json:"lrd,omitempty"`
+	CurrentModel     string        `json:"m,omitempty"`
+	HasPrevTotal     bool          `json:"hp,omitempty"`
+	PrevTotal        rawTokenUsage `json:"pt,omitempty"`
 }
 
 type codexLine struct {
@@ -326,6 +330,20 @@ func (c *Collector) Read(ctx context.Context, src collect.Source, cur collect.Cu
 				st.SessionStart = ts
 			}
 
+			// 旧版 Codex (0.145.0) legacy fork（forked_from_id 非空且无 history_base）：
+			// 会复制父会话全部历史 token_count 并将时间戳改写为 fork 创建瞬间（实测 3ms-60ms 内）。
+			// 不依赖父会话文件是否存在，跳过 session_meta 起 2 秒内的初始回放前缀（仅推进累计基线，不产事件与旧观测）。
+			if st.ForkedFromID != "" && !st.HasHistoryBase && !st.LegacyReplayDone && st.SessionStart > 0 && ts > 0 {
+				if ts <= st.SessionStart+legacyForkReplayWindowMS {
+					if em.Info != nil && em.Info.TotalTokenUsage != nil {
+						st.HasPrevTotal = true
+						st.PrevTotal = *em.Info.TotalTokenUsage
+					}
+					return nil
+				}
+				st.LegacyReplayDone = true
+			}
+
 			// 配额观测（info 为空的行也可能携带 rate_limits）
 			if em.RateLimits != nil {
 				observations = appendRateLimits(observations, em.RateLimits, sid, st.SessionStart, ts)
@@ -337,13 +355,6 @@ func (c *Collector) Read(ctx context.Context, src collect.Source, cur collect.Cu
 			}
 			tot := *em.Info.TotalTokenUsage
 			last := em.Info.LastTokenUsage
-
-			// 兼容旧版 fork 复制历史行：时间不晚于 fork 创建时间时只推进基线，不产出事件
-			if st.ForkedFromID != "" && st.SessionStart > 0 && ts > 0 && ts <= st.SessionStart {
-				st.HasPrevTotal = true
-				st.PrevTotal = tot
-				return nil
-			}
 
 			var delta rawTokenUsage
 			if !st.HasPrevTotal {
