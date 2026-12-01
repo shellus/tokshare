@@ -66,6 +66,7 @@ func FindGitBash(env []string) string {
 // shellCommand 按各客户端在 Windows 上实测的 statusLine 执行 shell 构造子进程：
 //   - Claude Code：优先 Git Bash（bash.exe -c），无 Git Bash 时回退 pwsh / powershell -NoProfile -NonInteractive -Command
 //   - Antigravity CLI（及默认）：cmd.exe /d /s /c "..."
+//
 // 所有子进程均附带 CREATE_NO_WINDOW + HideWindow，避免闪窗。
 func shellCommand(ctx context.Context, client model.Client, command string, env []string) *exec.Cmd {
 	if client == model.ClientClaudeCode {

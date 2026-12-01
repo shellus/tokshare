@@ -17,13 +17,13 @@ import (
 
 // LauncherOptions 配置 tokshare-launcher 的进程监控与回退参数。
 type LauncherOptions struct {
-	Layout        config.Layout
-	AgentArgs     []string      // 默认 ["agent"]
-	HealthTimeout time.Duration // 默认 2 分钟
-	MaxCrashes    int           // 默认 3
-	PollInterval  time.Duration // 默认 500ms
-	CrashBackoff  time.Duration // 默认 1s
-	NormalBackoff time.Duration // 默认 2s
+	Layout           config.Layout
+	AgentArgs        []string      // 默认 ["agent"]
+	HealthTimeout    time.Duration // 默认 2 分钟
+	MaxCrashes       int           // 默认 3
+	PollInterval     time.Duration // 默认 500ms
+	CrashBackoff     time.Duration // 默认 1s
+	NormalBackoff    time.Duration // 默认 2s
 	Stdout           io.Writer
 	Stderr           io.Writer
 	Logf             func(format string, args ...any)
