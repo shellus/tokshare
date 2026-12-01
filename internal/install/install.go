@@ -118,13 +118,13 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 
 	var personalKey, poolKey string
 	if hasKey {
-		personalKey, err = NormalizeKey(opts.PersonalKey)
+		personalKey, err = model.NormalizeKey(opts.PersonalKey)
 		if err != nil {
 			return nil, fmt.Errorf("--key 无效: %w", err)
 		}
 	}
 	if hasPool {
-		poolKey, err = NormalizeKey(opts.PoolKey)
+		poolKey, err = model.NormalizeKey(opts.PoolKey)
 		if err != nil {
 			return nil, fmt.Errorf("--pool 无效: %w", err)
 		}
@@ -149,7 +149,7 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 			}
 			personalKey = newKey
 			res.CreatedPersonal = true
-			fmt.Fprintf(opts.Out, "\n已自动创建个人空间，个人 KEY（请妥善保存，仅显示一次）: %s\n\n", FormatKey(personalKey))
+			fmt.Fprintf(opts.Out, "\n已自动创建个人空间，个人 KEY（请妥善保存，仅显示一次）: %s\n\n", model.FormatKey(personalKey))
 		}
 		if kind, err := srv.Login(ctx, personalKey); err != nil {
 			return nil, fmt.Errorf("使用个人 KEY 登录服务端失败: %w", err)

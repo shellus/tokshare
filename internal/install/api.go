@@ -16,34 +16,6 @@ import (
 	"tokshare/internal/protocol"
 )
 
-// Crockford Base32 字符集（去除了 I、L、O、U；输入时做容错规范化）。
-const crockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-
-// NormalizeKey 校验并规范化 12 位 Crockford Base32 KEY（忽略大小写与连字符）。
-func NormalizeKey(raw string) (string, error) {
-	s := strings.ToUpper(strings.TrimSpace(raw))
-	s = strings.ReplaceAll(s, "-", "")
-	s = strings.ReplaceAll(s, " ", "")
-	if len(s) != 12 {
-		return "", fmt.Errorf("KEY 长度必须为 12 位（去掉连字符后当前为 %d 位）", len(s))
-	}
-	for i := 0; i < len(s); i++ {
-		if !strings.ContainsRune(crockfordAlphabet, rune(s[i])) {
-			return "", fmt.Errorf("KEY 包含非法字符 %q", s[i])
-		}
-	}
-	return s, nil
-}
-
-// FormatKey 把 12 位 KEY 格式化为 XXXX-XXXX-XXXX 供展示。
-func FormatKey(key string) string {
-	k, err := NormalizeKey(key)
-	if err != nil {
-		return key
-	}
-	return k[0:4] + "-" + k[4:8] + "-" + k[8:12]
-}
-
 // PoolInfo 是加入拼车池后服务端返回的摘要。
 type PoolInfo struct {
 	ID   string `json:"id"`
@@ -104,7 +76,7 @@ func (c *HTTPServerClient) CreateUser(ctx context.Context) (string, error) {
 	if resp.Key == "" {
 		return "", errors.New("服务端未返回个人 KEY")
 	}
-	return NormalizeKey(resp.Key)
+	return model.NormalizeKey(resp.Key)
 }
 
 func (c *HTTPServerClient) Login(ctx context.Context, key string) (string, error) {
