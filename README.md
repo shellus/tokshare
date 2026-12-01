@@ -2,7 +2,7 @@
 
 自托管的 AI 编码工具用量统计系统。各机器上的客户端采集本机用量并上报，网页按成员、主机、客户端和 AI 账号展示，支持按官方 5h/7d 额度周期计算拼车成员的份额。
 
-状态：设计已定，尚未开始编码。
+状态：按 [v1 实施计划](docs/plans/v1.md) 编码中。
 
 ## 使用场景
 
@@ -26,6 +26,7 @@ Go 单程序（agent 与 server 为子命令）、SQLite、内嵌 React + Vite +
 
 - [需求与已定决策](docs/requirements.md)
 - [架构、数据模型、接口与安全](docs/dev-spec/architecture.md)
+- [代码结构](docs/dev-spec/code-layout.md)
 - [采集器规范](docs/dev-spec/collectors.md)
 - [周期与份额算法](docs/dev-spec/cycles.md)
 - [v1 实施计划](docs/plans/v1.md)
