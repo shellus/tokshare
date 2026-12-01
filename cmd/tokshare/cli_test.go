@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"tokshare/internal/agent"
 	"tokshare/internal/collect"
 	"tokshare/internal/config"
+	"tokshare/internal/hook"
 	"tokshare/internal/model"
 	"tokshare/internal/protocol"
 )
@@ -185,5 +187,102 @@ func TestCLI_Target_Agent_Status_Doctor(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "暂无配置目标") {
 		t.Fatalf("remove 后应为空: %s", out.String())
+	}
+}
+
+func TestCLI_WireDataDirOverridesSpoolAndRestartIdempotent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TOKSHARE_HOME", home)
+	layout := config.Layout{Root: home}
+
+	// 使用四端合成夹具目录配置 DataDir 覆盖项，绝不触碰真实用户目录
+	cfg, err := config.Load(layout.Config())
+	if err == nil {
+		t.Fatal("expected initial config not exist")
+	}
+	cfg.DataDir = map[string]string{
+		string(model.ClientAntigravityCLI): filepath.Join("..", "..", "internal", "collect", "antigravity", "testdata"),
+		string(model.ClientAntigravityApp): filepath.Join("..", "..", "internal", "collect", "antigravity", "testdata"),
+		string(model.ClientCodex):          filepath.Join("..", "..", "internal", "collect", "codex", "testdata"),
+		string(model.ClientClaudeCode):     filepath.Join("..", "..", "internal", "collect", "claudecode", "testdata"),
+	}
+	if err := config.Save(layout.Config(), cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 写入两条合成 spool 记录：Antigravity CLI 会话 exact 证据 + Claude Code statusLine 观测
+	sp := hook.NewSpool(layout.Spool())
+	agyAcc := model.LoginAccount(model.ProviderGoogle, "spool-user@example.com", "")
+	if err := sp.Append(&hook.Record{
+		Client:    model.ClientAntigravityCLI,
+		At:        time.Date(2026, 12, 1, 1, 0, 5, 0, time.UTC).UnixMilli(),
+		SessionID: "sess-synth-01",
+		Account:   &agyAcc,
+		Observations: []model.Observation{{
+			QuotaPool:    "gemini-5h",
+			UsedFraction: 0.25,
+			ResetAt:      time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC).UnixMilli(),
+			ObservedAt:   time.Date(2026, 12, 1, 1, 0, 5, 0, time.UTC).UnixMilli(),
+			Client:       model.ClientAntigravityCLI,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 首次运行 agent --once（走真实 assembleAgentDeps）
+	var out, errOut bytes.Buffer
+	if err := runAgent([]string{"--once"}, &out, &errOut); err != nil {
+		t.Fatalf("first agent --once failed: %v (%s)", err, errOut.String())
+	}
+
+	out.Reset()
+	if err := runDoctor([]string{"--json"}, &out, &errOut); err != nil {
+		t.Fatalf("doctor --json failed: %v", err)
+	}
+	var doc1 statusOutput
+	if err := json.Unmarshal(out.Bytes(), &doc1); err != nil {
+		t.Fatal(err)
+	}
+	if !doc1.StateDBOK || doc1.Report == nil {
+		t.Fatalf("doctor report missing: %+v", doc1)
+	}
+	// 四端合成夹具事件数：agy-cli=4, agy-app=4, codex=6, claude-code=3 -> 合计 17；观测：codex=3 + spool agy-cli=1 -> 4
+	byClient := make(map[model.Client]agent.ClientStats)
+	for _, c := range doc1.Report.Clients {
+		byClient[c.Client] = c
+	}
+	if byClient[model.ClientAntigravityCLI].Events != 4 ||
+		byClient[model.ClientAntigravityApp].Events != 4 ||
+		byClient[model.ClientCodex].Events != 6 ||
+		byClient[model.ClientClaudeCode].Events != 3 {
+		t.Fatalf("unexpected wired client counts: %+v", byClient)
+	}
+	// spool 的 session_account 应将 sess-synth-01 的 3 条事件提升为 exact
+	if byClient[model.ClientAntigravityCLI].Distribution[model.ConfidenceExact] != 3 {
+		t.Fatalf("spool session account should attribute sess-synth-01 as exact(3), got %+v", byClient[model.ClientAntigravityCLI].Distribution)
+	}
+	if doc1.Report.TotalObs != 4 {
+		t.Fatalf("want 4 total observations (3 codex + 1 spool), got %d", doc1.Report.TotalObs)
+	}
+
+	// 2. 重启再运行一次 agent --once，合计必须完全不变（游标生效且无重复）
+	out.Reset()
+	if err := runAgent([]string{"--once"}, &out, &errOut); err != nil {
+		t.Fatalf("second agent --once failed: %v", err)
+	}
+	out.Reset()
+	if err := runDoctor([]string{"--json"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	var doc2 statusOutput
+	if err := json.Unmarshal(out.Bytes(), &doc2); err != nil {
+		t.Fatal(err)
+	}
+	if doc2.Report.TotalEvents != doc1.Report.TotalEvents ||
+		doc2.Report.TotalTokens != doc1.Report.TotalTokens ||
+		doc2.Report.TotalObs != doc1.Report.TotalObs {
+		t.Fatalf("restart rescan changed totals: before=(%d,%d,%d) after=(%d,%d,%d)",
+			doc1.Report.TotalEvents, doc1.Report.TotalTokens, doc1.Report.TotalObs,
+			doc2.Report.TotalEvents, doc2.Report.TotalTokens, doc2.Report.TotalObs)
 	}
 }

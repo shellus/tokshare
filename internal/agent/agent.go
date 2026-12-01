@@ -39,12 +39,18 @@ type UpdateNotifier interface {
 	MarkHealthy() error
 }
 
-// Deps 聚合所有外部依赖（采集器、账号源、切换日志、切换策略与 OTA 回调），作为唯一装配点。
+// SpoolDrainer 消费本地 hook（statusLine/插件）落盘的脱敏观测与会话账号证据。
+type SpoolDrainer interface {
+	Drain(consume func(collect.Batch) error) error
+}
+
+// Deps 聚合所有外部依赖（采集器、账号源、切换日志、切换策略、spool 与 OTA 回调），作为唯一装配点。
 type Deps struct {
 	Collectors     []collect.Collector
 	AccountSources []collect.AccountSource
 	SwitchLogs     []collect.SwitchLog
 	FollowsSwitch  map[model.Client]bool
+	Spool          SpoolDrainer
 	Updater        UpdateNotifier
 	AgentVersion   string
 }
@@ -274,8 +280,24 @@ func (a *Agent) ScanOnce(ctx context.Context) (ScanSummary, error) {
 	}
 	resolver := attribution.NewResolver(st)
 
-	// 2 & 3. 逐个采集器扫描。
+	// 1.5 消费本地 hook spool（statusLine / App 插件落盘的观测与会话账号），使本轮事件立即可用最新 exact 证据。
 	var firstErr error
+	if a.deps.Spool != nil {
+		spoolSessions, spoolErr := a.drainSpool(ctx, resolver, changedClients, &sum)
+		if spoolErr != nil {
+			if ctx.Err() == nil {
+				a.opts.Logger.Warn("读取 hook spool 失败", "err", spoolErr)
+			}
+			firstErr = spoolErr
+		}
+		if spoolSessions > 0 {
+			if st2, lerr := a.store.LoadAttributionState(ctx, a.deps.FollowsSwitch); lerr == nil {
+				resolver = attribution.NewResolver(st2)
+			}
+		}
+	}
+
+	// 2 & 3. 逐个采集器扫描。
 	for _, col := range a.deps.Collectors {
 		if ctx.Err() != nil {
 			return sum, ctx.Err()
@@ -330,6 +352,69 @@ func (a *Agent) ScanOnce(ctx context.Context) (ScanSummary, error) {
 	}
 
 	return sum, firstErr
+}
+
+func (a *Agent) drainSpool(
+	ctx context.Context,
+	resolver *attribution.Resolver,
+	changedClients map[model.Client]bool,
+	sum *ScanSummary,
+) (int, error) {
+	totalSessions := 0
+	clockOff := a.clockOffset.Load()
+
+	err := a.deps.Spool.Drain(func(batch collect.Batch) error {
+		byClient := make(map[model.Client]collect.Batch)
+		for _, sa := range batch.Sessions {
+			c := sa.Client
+			if c == "" {
+				continue
+			}
+			b := byClient[c]
+			b.Sessions = append(b.Sessions, sa)
+			byClient[c] = b
+		}
+		for _, ro := range batch.Observations {
+			c := ro.Obs.Client
+			if c == "" {
+				continue
+			}
+			b := byClient[c]
+			b.Observations = append(b.Observations, ro)
+			byClient[c] = b
+		}
+
+		// 若存在无法定位到具体客户端的解析失败数，单独记到 "hook" 键。
+		parseErrs := batch.ParseErrors
+		if len(byClient) == 0 && parseErrs > 0 {
+			_, err := a.store.ApplyBatch(ctx, model.Client("hook"), collect.Batch{ParseErrors: parseErrs}, resolver, clockOff, a.deps.FollowsSwitch)
+			return err
+		}
+
+		clients := make([]model.Client, 0, len(byClient))
+		for c := range byClient {
+			clients = append(clients, c)
+		}
+		sort.Slice(clients, func(i, j int) bool { return clients[i] < clients[j] })
+
+		for i, c := range clients {
+			b := byClient[c]
+			if i == 0 && parseErrs > 0 {
+				b.ParseErrors = parseErrs
+			}
+			br, err := a.store.ApplyBatch(ctx, c, b, resolver, clockOff, a.deps.FollowsSwitch)
+			if err != nil {
+				return err
+			}
+			sum.ObsInserted += br.ObsInserted
+			if br.SessionsAdded > 0 {
+				totalSessions += br.SessionsAdded
+				changedClients[c] = true
+			}
+		}
+		return nil
+	})
+	return totalSessions, err
 }
 
 // ReattributeAll 使用当前时间线、会话观测与 manual 规则重算全部客户端未 exact 的事件（如新增 manual 规则后调用）。
