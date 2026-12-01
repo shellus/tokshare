@@ -116,7 +116,10 @@ if [ "$GOT_SHA" != "$ASSET_SHA256" ]; then
 fi
 
 mkdir -p "$TMP_DIR/extract" "$BIN_DIR"
-tar -xzf "$ARCHIVE_PATH" -C "$TMP_DIR/extract"
+# 状态库含账号邮箱与会话标识，目录仅当前用户可读。
+chmod 700 "$HOME_DIR"
+# root 解压时不得保留打包环境的属主。
+tar -xzf "$ARCHIVE_PATH" --no-same-owner -C "$TMP_DIR/extract"
 
 for bin in tokshare tokshare-launcher; do
   if [ -f "$TMP_DIR/extract/$bin" ]; then
@@ -131,7 +134,8 @@ if [ ! -x "$BIN_DIR/tokshare" ]; then
 fi
 
 # 经 curl | sh 执行时 stdin 是脚本管道；若存在 /dev/tty 则绑定到终端以支持交互勾选。
-if [ ! -t 0 ] && [ -r /dev/tty ]; then
+# 无控制终端（ssh 非交互、CI）时 /dev/tty 可读但打不开，须实际尝试打开。
+if [ ! -t 0 ] && (: </dev/tty) 2>/dev/null; then
   exec "$BIN_DIR/tokshare" install "$@" </dev/tty
 else
   exec "$BIN_DIR/tokshare" install "$@"
