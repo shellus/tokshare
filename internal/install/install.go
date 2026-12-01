@@ -208,7 +208,9 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	}
 	res.Integrations = integrations
 	for _, it := range integrations {
-		if it.Action != "skipped_not_found" {
+		if it.Warning != "" {
+			fmt.Fprintf(opts.Out, "警告：%s\n", it.Warning)
+		} else if it.Action != "skipped_not_found" {
 			fmt.Fprintf(opts.Out, "已接入 %s (%s)\n", it.Target, it.Path)
 		}
 	}
