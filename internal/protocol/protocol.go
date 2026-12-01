@@ -35,10 +35,12 @@ type IngestRequest struct {
 }
 
 // Reject 是逐条拒绝；Kind 为 event 或 observation，Index 是请求内下标。
+// Retryable 为 true 表示暂时拒绝（如触发每日事件配额），客户端不得永久隔离，应保留并稍后重试。
 type Reject struct {
-	Kind   string `json:"kind"`
-	Index  int    `json:"index"`
-	Reason string `json:"reason"`
+	Kind      string `json:"kind"`
+	Index     int    `json:"index"`
+	Reason    string `json:"reason"`
+	Retryable bool   `json:"retryable,omitempty"`
 }
 
 type IngestResponse struct {
