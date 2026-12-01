@@ -13,18 +13,21 @@ type AccountPolicy struct {
 	Verified bool
 }
 
-// PolicyOf 返回指定客户端的账号切换与会话自证规则。
-// 当前四个客户端的切换行为均未实测（不触碰真实登录态），统一采用不跟随的保守默认。
+// PolicyOf 返回指定客户端的账号切换与会话自证规则（依据 gvm 实测结论）：
+// - claude-code (2.1.333)：实测 OAuth 与 settings.json env 切换均立即跟随，按事件时刻归属。
+// - codex (0.172.0)：实测 API Key 与 ChatGPT OAuth 均不跟随，按会话开始时刻归属。
+// - antigravity-cli (1.5.18/1.5.20)：实测单账号磁盘凭据移除后旧会话继续工作，按不跟随处理（双账号切换待用户复核）。
+// - antigravity-app：未实测，采用不跟随的保守默认。
 func PolicyOf(c model.Client) AccountPolicy {
 	switch c {
 	case model.ClientAntigravityCLI:
-		return AccountPolicy{FollowsAccountSwitch: false, SessionProvesAccount: true, Verified: false}
+		return AccountPolicy{FollowsAccountSwitch: false, SessionProvesAccount: true, Verified: true}
 	case model.ClientAntigravityApp:
 		return AccountPolicy{FollowsAccountSwitch: false, SessionProvesAccount: false, Verified: false}
 	case model.ClientCodex:
-		return AccountPolicy{FollowsAccountSwitch: false, SessionProvesAccount: false, Verified: false}
+		return AccountPolicy{FollowsAccountSwitch: false, SessionProvesAccount: false, Verified: true}
 	case model.ClientClaudeCode:
-		return AccountPolicy{FollowsAccountSwitch: false, SessionProvesAccount: true, Verified: false}
+		return AccountPolicy{FollowsAccountSwitch: true, SessionProvesAccount: true, Verified: true}
 	default:
 		return AccountPolicy{}
 	}

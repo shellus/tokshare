@@ -338,6 +338,61 @@ func TestObservationAttributionAndSwitchDiscard(t *testing.T) {
 	if d != ObsUnknown {
 		t.Fatalf("no switch and unknown account: got %v, want ObsUnknown", d)
 	}
+
+	// 7. 跟随切换的客户端（Claude Code）：切换后即使无自带账号、来自旧会话或 SessionStart 未知，
+	// 观测仍应按观测时刻归属新账号，而不是丢弃。
+	accClaudeA := model.LoginAccount(model.ProviderAnthropic, "ca@example.com", "org-a")
+	accClaudeB := model.LoginAccount(model.ProviderAnthropic, "cb@example.com", "org-b")
+	rFollow := NewResolver(State{
+		InstalledAt:   1000,
+		FollowsSwitch: map[model.Client]bool{model.ClientClaudeCode: true},
+		Timeline: []TimelineEntry{
+			{Client: model.ClientClaudeCode, At: 1000, AccountKey: accClaudeA.Key, Source: SourcePoll},
+			{Client: model.ClientClaudeCode, At: 5000, AccountKey: accClaudeB.Key, Source: SourcePoll},
+		},
+	})
+	// 切换后旧会话（SessionStart=2000）发出的无账号观测 -> 归新账号 B
+	k, d = rFollow.ResolveObservation(collect.RawObservation{
+		Obs:          model.Observation{Client: model.ClientClaudeCode, ObservedAt: 6000},
+		SessionID:    "claude-old",
+		SessionStart: 2000,
+	})
+	if d != ObsResolved || k != accClaudeB.Key {
+		t.Fatalf("following client post-switch old session obs: got (%q, %v), want (%q, ObsResolved)", k, d, accClaudeB.Key)
+	}
+	// 切换后 SessionStart=0（如 hook spool 写入的无起点观测）-> 归新账号 B
+	k, d = rFollow.ResolveObservation(collect.RawObservation{
+		Obs:          model.Observation{Client: model.ClientClaudeCode, ObservedAt: 6200},
+		SessionID:    "claude-old",
+		SessionStart: 0,
+	})
+	if d != ObsResolved || k != accClaudeB.Key {
+		t.Fatalf("following client post-switch unknown start obs: got (%q, %v), want (%q, ObsResolved)", k, d, accClaudeB.Key)
+	}
+	// 跟随切换的客户端：规则 1 旧 statusLine 在切换后失效，但切换后同会话新 statusLine 生效为 exact
+	accAPIA := model.APIAccount(model.ProviderAnthropic, "https://api.example.com", "sk-ant-synth-aaaa0001")
+	accAPIB := model.APIAccount(model.ProviderAnthropic, "https://api.example.com", "sk-ant-synth-bbbb0002")
+	rFollowSL := NewResolver(State{
+		InstalledAt:   1000,
+		FollowsSwitch: map[model.Client]bool{model.ClientClaudeCode: true},
+		Timeline: []TimelineEntry{
+			{Client: model.ClientClaudeCode, At: 1000, AccountKey: accAPIA.Key, Source: SourcePoll},
+			{Client: model.ClientClaudeCode, At: 5000, AccountKey: accAPIB.Key, Source: SourcePoll},
+		},
+		SessionAccounts: []collect.SessionAccount{
+			{Client: model.ClientClaudeCode, SessionID: "s-api", At: 2000, Account: accAPIA},
+			{Client: model.ClientClaudeCode, SessionID: "s-api", At: 6400, Account: accAPIB},
+		},
+	})
+	// 事件在 t=6000（切换 5000 之后，新 statusLine 6400 之前）：旧 statusLine 2000 失效，后向 6400 其间无切换 -> exact(accAPIB)
+	ek, ec := rFollowSL.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientClaudeCode, TS: 6000},
+		SessionID:    "s-api",
+		SessionStart: 1500,
+	})
+	if ek != accAPIB.Key || ec != model.ConfidenceExact {
+		t.Fatalf("following client post-switch subsequent statusLine: got (%q, %q), want (%q, exact)", ek, ec, accAPIB.Key)
+	}
 }
 
 func TestDowntimeSwitchDetection(t *testing.T) {

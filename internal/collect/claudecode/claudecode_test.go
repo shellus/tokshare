@@ -116,7 +116,7 @@ func TestAccountSourceOAuthAndSettingsEnv(t *testing.T) {
 		t.Fatalf("api env acc=%+v want=%+v err=%v", acc2, want2, err)
 	}
 
-	// 3. 自定义 CLAUDE_CONFIG_DIR：<custom>/.claude.json
+	// 3. 自定义 CLAUDE_CONFIG_DIR（显式传 root 与通过环境变量解析）：均读 <custom>/.claude.json
 	custom := t.TempDir()
 	_ = os.WriteFile(filepath.Join(custom, ".claude.json"), []byte(`{
 		"oauthAccount": {"emailAddress": "custom@example.com", "organizationUuid": "org-02"}
@@ -124,5 +124,11 @@ func TestAccountSourceOAuthAndSettingsEnv(t *testing.T) {
 	acc3, err := NewAccountSource(custom).Current(ctx)
 	if err != nil || acc3 == nil || acc3.Key != "login|anthropic|custom@example.com|org-02" {
 		t.Fatalf("custom dir oauth acc=%+v err=%v", acc3, err)
+	}
+
+	t.Setenv("CLAUDE_CONFIG_DIR", custom)
+	accEnv, err := NewAccountSource("").Current(ctx)
+	if err != nil || accEnv == nil || accEnv.Key != "login|anthropic|custom@example.com|org-02" {
+		t.Fatalf("CLAUDE_CONFIG_DIR env oauth acc=%+v err=%v", accEnv, err)
 	}
 }

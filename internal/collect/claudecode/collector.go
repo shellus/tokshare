@@ -23,9 +23,9 @@ const (
 	ParserVersion = 1
 
 	// FollowsAccountSwitch 与 SessionProvesAccount 暴露给归属模块。
-	// 换账号跟随行为未实测（不改动真实账号登录态），采用不跟随的保守默认。
+	// gvm 实测 Claude Code 2.1.333 在 OAuth 与 settings.json env 切换时旧会话立即跟随新账号；
 	// API 模式下 statusLine hook 继承环境变量可证明会话账号。
-	FollowsAccountSwitch = false
+	FollowsAccountSwitch = true
 	SessionProvesAccount = true
 
 	maxBatchEvents = 500
