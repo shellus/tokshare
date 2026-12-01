@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -282,14 +283,15 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		accepted       int
-		rejected       []protocol.Reject
-		newEventsCount int64
-		rejectedDelta  int64
-		correctedCount int64
-		maxEventTS     int64
-		affectedPools  = map[string]bool{}
-		poolChecks     []struct {
+		accepted              int
+		rejected              []protocol.Reject
+		newEventsCount        int64
+		permanentRejected     int
+		rejectedEventsTouched bool
+		correctedCount        int64
+		maxEventTS            int64
+		affectedPools         = map[string]bool{}
+		poolChecks            []struct {
 			accountID int64
 			ts        int64
 		}
@@ -305,16 +307,18 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			rejectedDelta -= n
+			rejectedEventsTouched = true
 		}
 		return nil
 	}
 
-	// 4. 逐条处理事件：合法且在配额内的新事件与所有既有事件更新照常落库；被拒事件记入带时间戳的 rejected_events。
+	// 4. 逐条处理事件：合法且在配额内的新事件与所有既有事件更新照常落库；
+	//    永久被拒事件记入带时间戳的 rejected_events；配额超出事件以 Retryable=true 返回且绝不记入 rejected_events。
 	for i, ev := range req.Events {
 		reason := validateEvent(ev, accountIDs)
 		if reason != "" {
 			rejected = append(rejected, protocol.Reject{Kind: "event", Index: i, Reason: reason})
+			permanentRejected++
 			rejEvID := strings.TrimSpace(ev.EventID)
 			if rejEvID == "" || len(rejEvID) > 256 {
 				rejEvID = fmt.Sprintf("__invalid_%d_%d", now, i)
@@ -329,7 +333,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 				rejAccID = sql.NullInt64{Int64: id, Valid: true}
 				rejAccKey = ev.AccountRef
 			}
-			res, err := tx.ExecContext(ctx, `
+			_, err := tx.ExecContext(ctx, `
 				INSERT INTO rejected_events (user_id, host_id, event_id, account_id, account_key, event_ts, reason, rejected_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT(user_id, host_id, event_id) DO UPDATE SET
@@ -343,9 +347,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "internal_error", "记录被拒事件失败")
 				return
 			}
-			if _, _ = res.RowsAffected(); true {
-				rejectedDelta++
-			}
+			rejectedEventsTouched = true
 			continue
 		}
 
@@ -398,10 +400,16 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if errors.Is(err, sql.ErrNoRows) {
-			// 新事件按配额接收：配额内的落库，超出的标记 quotaExceeded 并跳过（不回滚已收下的部分）。
+			// 新事件按配额接收：配额内的落库；超出的逐条以 Retryable=true 返回（绝不记入 rejected_events）。
 			if dailyUsed+newEventsCount >= s.dailyQuota {
 				if backfillRem <= 0 {
 					quotaExceeded = true
+					rejected = append(rejected, protocol.Reject{
+						Kind:      "event",
+						Index:     i,
+						Reason:    "daily_quota_exceeded",
+						Retryable: true,
+					})
 					continue
 				}
 				backfillRem--
@@ -574,12 +582,12 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		accepted++
 	}
 
-	// 5. 配额观测始终处理并落库；仅对 used_fraction > 0 的有效 7d 观测触发 24 小时内起点前移（排除滑动 reset）。
+	// 5. 配额观测始终处理并落库；非法观测仅在 rejected 返回，不计入 hosts.rejected_count。
+	//    仅对 used_fraction > 0 的有效 7d 观测触发 24 小时内起点前移（排除滑动 reset）。
 	for i, ob := range req.Observations {
 		reason := validateObservation(ob, accountIDs)
 		if reason != "" {
 			rejected = append(rejected, protocol.Reject{Kind: "observation", Index: i, Reason: reason})
-			rejectedDelta++
 			continue
 		}
 		accID := accountIDs[ob.AccountRef]
@@ -651,14 +659,25 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	_, err = tx.ExecContext(ctx, `
 		UPDATE hosts SET
 			last_event_at = CASE WHEN ? > last_event_at THEN ? ELSE last_event_at END,
-			rejected_count = CASE WHEN rejected_count + ? < 0 THEN 0 ELSE rejected_count + ? END,
 			corrected_count = corrected_count + ?,
 			backfill_quota_remaining = ?
 		WHERE user_id = ? AND host_id = ?
-	`, maxEventTS, maxEventTS, rejectedDelta, rejectedDelta, correctedCount, backfillRem, userID, hostID)
+	`, maxEventTS, maxEventTS, correctedCount, backfillRem, userID, hostID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新主机统计失败")
 		return
+	}
+	if rejectedEventsTouched {
+		// hosts.rejected_count 严格同步为该主机当前未解决的永久被拒事件数（不含 retryable 与被拒观测）。
+		_, err = tx.ExecContext(ctx, `
+			UPDATE hosts SET
+				rejected_count = (SELECT COUNT(*) FROM rejected_events re WHERE re.user_id = hosts.user_id AND re.host_id = hosts.host_id)
+			WHERE user_id = ?
+		`, userID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "同步主机被拒计数失败")
+			return
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -667,10 +686,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 7. 失效周期缓存并推送 SSE：
-	//    - 本人空间缓存始终失效；有接受/被拒变更时推送本人 SSE。
+	//    - 本人空间缓存始终失效；有接受/永久被拒变更时推送本人 SSE。
 	//    - 拼车池 SSE 严格只推给命中 shares 的池；缓存额外失效该主机贡献过共享用量的池（更新心跳/离线/被拒状态）。
 	s.cycleCache.Invalidate("user", userID)
-	if accepted > 0 || len(rejected) > 0 {
+	if accepted > 0 || permanentRejected > 0 {
 		s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "ingest", TS: now})
 	}
 	for _, pc := range poolChecks {
@@ -692,10 +711,8 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if quotaExceeded {
-		// 提示客户端短间隔重试以保持心跳在线，次日配额刷新后自动继续补报剩余事件。
-		w.Header().Set("Retry-After", "60")
-		writeError(w, http.StatusTooManyRequests, "daily_quota_exceeded", "已达单空间每日事件上限（心跳、观测与配额内事件已保存），请次日继续上报")
-		return
+		// 返回 HTTP 200 + 逐条 Retryable=true + Retry-After：客户端确认配额内条目、暂缓超额事件并保持心跳与观测。
+		w.Header().Set("Retry-After", strconv.Itoa(secondsUntilNextUTCDay(now)))
 	}
 
 	writeJSON(w, http.StatusOK, protocol.IngestResponse{
@@ -704,6 +721,16 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		Accepted:      accepted,
 		Rejected:      rejected,
 	})
+}
+
+func secondsUntilNextUTCDay(nowMs int64) int {
+	t := time.UnixMilli(nowMs).UTC()
+	nextDay := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, time.UTC)
+	secs := int(nextDay.Sub(t).Seconds())
+	if secs < 60 {
+		return 60
+	}
+	return secs
 }
 
 func validateEvent(ev model.Event, accounts map[string]int64) string {
@@ -732,9 +759,7 @@ func validateEvent(ev model.Event, accounts map[string]int64) string {
 		}
 	}
 	if !ev.Deleted {
-		if strings.TrimSpace(ev.Model) == "" {
-			return "missing model"
-		}
+		// 空模型名（整会话无模型记录）合法接受，按未定价、未匹配模型处理，网页展示为“未知模型”。
 		if ev.Input < 0 || ev.CacheRead < 0 || ev.CacheWrite5m < 0 || ev.CacheWrite1h < 0 || ev.Output < 0 || ev.Reasoning < 0 {
 			return "negative token count"
 		}

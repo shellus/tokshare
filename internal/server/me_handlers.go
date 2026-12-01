@@ -1204,7 +1204,8 @@ func (s *Server) handleMeCycles(w http.ResponseWriter, r *http.Request) {
 	tzOffset := parseIntQuery(r, "tz_offset")
 
 	if bc, isBuiltin := s.cycles.(builtinCycleCalculator); isBuiltin {
-		if cached, gen, hit := s.cycleCache.Get("user", userID, tzOffset); hit {
+		now := s.now().UnixMilli()
+		if cached, gen, hit := s.cycleCache.Get("user", userID, tzOffset, now); hit {
 			writeJSON(w, http.StatusOK, filterCyclesResult(cached, from, to, accKey, qPool))
 			return
 		} else {
@@ -1218,8 +1219,13 @@ func (s *Server) handleMeCycles(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "internal_error", "装载个人周期数据失败")
 				return
 			}
-			full := bc.computePersonalCyclesWithCatalog(*in, cat, s.now().UnixMilli(), tzOffset)
-			s.cycleCache.Set("user", userID, tzOffset, gen, full)
+			full := bc.computePersonalCyclesWithCatalog(*in, cat, now, tzOffset)
+			hbs := make([]int64, len(in.Hosts))
+			for i, h := range in.Hosts {
+				hbs[i] = h.LastHeartbeat
+			}
+			exp := s.cycleCache.ComputeExpiry(now, full, hbs)
+			s.cycleCache.Set("user", userID, tzOffset, gen, exp, full)
 			writeJSON(w, http.StatusOK, filterCyclesResult(full, from, to, accKey, qPool))
 			return
 		}
