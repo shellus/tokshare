@@ -42,7 +42,6 @@
 | 413 | `payload_too_large` | ingest 请求体压缩前或解压后超过 1 MiB |
 | 426 | `upgrade_required` | 上报协议版本过旧，客户端须先升级 |
 | 429 | `rate_limited` | 触发 IP 鉴权失败限流或创建配额限流（附 `Retry-After` 头） |
-| 429 | `daily_quota_exceeded` | 个人空间当日事件配额与新主机补录配额均已耗尽 |
 | 501 | `not_implemented` | 周期计算模块尚未装配 |
 
 ### 鉴权与 Cookie
@@ -273,12 +272,13 @@
 请求体与响应体严格对应 `internal/protocol` 的 `IngestRequest` 与 `IngestResponse`：
 
 - `protocol < 1` 返回 `426`（`upgrade_required`）。
-- 逐条校验事件与观测；合法条目入库，非法事件同时记录带时间戳的被拒记录（同一 `event_id` 后续被接受时自动清除）并记录至 `rejected`，不阻塞同批其余条目。
-- 每日事件配额（单空间 20 万条/UTC 日 + 新主机首次补录 200 万条）：心跳、账号与配额观测始终落库；事件在剩余配额内的部分正常入库；仅当本批存在超出配额的新事件时，在提交已接受部分后返回 `429`（`daily_quota_exceeded`），不影响主机在线状态。
+- 逐条校验事件与观测；合法条目入库。非法事件返回 `rejected`（`retryable: false`）并写入带时间戳的 `rejected_events`（同一 `event_id` 后续被接受时自动清除）；非法观测仅在 `rejected` 中返回，不记入 `rejected_events` 与主机 `rejected_count`。
+- 空模型事件（`model` 为 `""`，例如整会话未记录模型名）：合法接收并入库，不按错误拒绝；计价与周期中按未定价、未匹配模型处理（`cost_usd: null`、`priced: false`，进入 `unmatched_models`/`unpriced_models`）；接口原样返回 `model: ""`，网页展示为“未知模型”。
+- 每日事件配额（单空间 20 万条/UTC 日 + 新主机首次补录 200 万条）：心跳、账号与配额观测始终落库，配额内事件正常入库；超出配额的新事件不入库、不写入 `rejected_events` 也不计入 `rejected_count`，而在 HTTP `200` 响应的 `rejected` 中逐条返回 `retryable: true`、`reason: "daily_quota_exceeded"`，同时响应头携带 `Retry-After`（距次日 UTC 零点秒数），客户端据此确认已收下条目并仅暂停事件重试、持续保持心跳在线。
 - 同一 `(user_id, event_id)` 合并规则：
   - 重装后 `host_id` 变化且重报既有 `event_id` 时，将该事件的归属主机迁至当前 `host_id`（不重复计数），确保对账收敛且合计不变。
   - `parser_version` 更高：整条覆盖，累加主机 `corrected_count`。
-  - `parser_version` 相同：token 按分量取较大值；`deleted=true` 标记删除；账号归属仅按 `unknown < manual < inferred < exact` 提升，不降级。
+  - `parser_version` 相同：token 整条取舍（优先取 `Total` 较大者，与到达顺序无关）；`deleted=true` 标记删除；账号归属仅按 `unknown < manual < inferred < exact` 提升，不降级。
   - `parser_version` 更低：忽略解析值变更（计入 `accepted`）。
 - 时钟偏差：`clock_offset = sent_at - server_time`；事件或观测的 `|clock_offset| > 120000`（2 分钟）时，查询与共享过滤使用校正时间 `ts - clock_offset`。
 - 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时自动将 `valid_from` 前移至 `reset_at - window`。
@@ -467,6 +467,8 @@
 ### `GET /api/v1/me/hosts`
 
 返回个人空间全部主机及在线状态（`online`：3 分钟内；`delayed`：3～10 分钟；`offline`：超过 10 分钟）。
+
+- `rejected_count`：该主机当前仍处于永久拒绝状态的事件条数（与服务端 `rejected_events` 表实时一致；同一 `event_id` 后续被接受后自动减少，不含配额临时拒绝 `retryable: true` 与被拒配额观测）。
 
 响应 `200`：
 
@@ -913,7 +915,7 @@
 
 ### `GET /api/v1/pools/{id}/cycles`
 
-查询池内官方周期、成员份额、K 校准、未上报缺口、可疑区间、覆盖完整性与无观测时的自然窗口。所有输入数据严格经 `poolread.Reader` 按 `shares` 过滤，结果按空间缓存并在数据变更时自动失效；筛选在完整 K 校准计算后应用，确保历史校准样本完整。
+查询池内官方周期、成员份额、K 校准、未上报缺口、可疑区间、覆盖完整性与无观测时的自然窗口。所有输入数据严格经 `poolread.Reader` 按 `shares` 过滤，结果按空间缓存，数据变更时立即失效，并按短 TTL 及最近周期结束/主机离线边界自动过期刷新；筛选在完整 K 校准计算后应用，确保历史校准样本完整。
 
 查询参数（均可选）：
 
