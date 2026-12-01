@@ -380,14 +380,18 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 		t.Fatalf("cycles assembly hook failed: code=%d input=%+v", rec.Code, capturedCycleInput)
 	}
 
-	// /download 静态目录 + 防止路径穿越。
+	// /download 内嵌脚本 + 拒绝未验签文件 + 防止路径穿越。
 	dlDir := srv.cfgMgr.Current().DownloadDir
-	if err := os.WriteFile(filepath.Join(dlDir, "manifest.json"), []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dlDir, "manifest-stable.json"), []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rec = doReq(t, srv, http.MethodGet, "/download/manifest.json", nil, nil, nil)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "1.0.0") {
-		t.Fatalf("/download failed: %d %s", rec.Code, rec.Body.String())
+	rec = doReq(t, srv, http.MethodGet, "/download/manifest-stable.json", nil, nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unsigned manifest must return 404, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = doReq(t, srv, http.MethodGet, "/download/install.sh", nil, nil, nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "tokshare") {
+		t.Fatalf("embedded /download/install.sh failed: %d", rec.Code)
 	}
 	rec = doReq(t, srv, http.MethodGet, "/download/%2e%2e/tokshare.db", nil, nil, nil)
 	if rec.Code != http.StatusNotFound {

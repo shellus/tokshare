@@ -261,8 +261,8 @@ func (s *Server) handlePoolAdminCreateSession(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
 		return
 	}
-	norm := NormalizeKey(req.AdminCode)
-	if norm == "" || HashSecret(norm) != adminHash {
+	norm, normErr := normalizeAdminCode(req.AdminCode)
+	if normErr != nil || HashSecret(norm) != adminHash {
 		s.limiter.RecordAuthFailure(ip)
 		writeError(w, http.StatusForbidden, "forbidden", "池管理码错误")
 		return
@@ -274,6 +274,22 @@ func (s *Server) handlePoolAdminCreateSession(w http.ResponseWriter, r *http.Req
 	}
 	setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookiePoolAdmin, tok, int(adminCookieTTL.Seconds()))
 	writeJSON(w, http.StatusOK, map[string]any{"pool_id": poolID, "authenticated": true})
+}
+
+func (s *Server) handlePoolAdminGetSession(w http.ResponseWriter, r *http.Request) {
+	poolID := r.PathValue("id")
+	kind, subjectID, _, found := s.lookupSession(r.Context(), r, cookiePoolAdmin)
+	if !found || kind != "pool_admin" || subjectID != poolID {
+		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+		return
+	}
+	var disabled sql.NullInt64
+	err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM pools WHERE id = ?`, poolID).Scan(&disabled)
+	if err != nil || disabled.Valid {
+		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
 }
 
 func (s *Server) handlePoolAdminDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -349,7 +365,7 @@ func (s *Server) handlePoolAdminRotateKey(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"key":           rawKey,
-		"key_formatted": FormatKey(rawKey),
+		"key_formatted": model.FormatKey(rawKey),
 	})
 }
 
@@ -390,7 +406,7 @@ func (s *Server) handlePoolAdminRotateAdminCode(w http.ResponseWriter, r *http.R
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"admin_code":           code,
-		"admin_code_formatted": FormatKey(code),
+		"admin_code_formatted": formatAdminCode(code),
 	})
 }
 

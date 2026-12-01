@@ -124,7 +124,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		"id":            id,
 		"name":          name,
 		"key":           rawKey,
-		"key_formatted": FormatKey(rawKey),
+		"key_formatted": model.FormatKey(rawKey),
 		"created_at":    now,
 	})
 }
@@ -183,9 +183,9 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
 		"id":                   id,
 		"name":                 name,
 		"key":                  rawKey,
-		"key_formatted":        FormatKey(rawKey),
+		"key_formatted":        model.FormatKey(rawKey),
 		"admin_code":           adminCode,
-		"admin_code_formatted": FormatKey(adminCode),
+		"admin_code_formatted": formatAdminCode(adminCode),
 		"created_at":           now,
 	})
 }
@@ -207,8 +207,8 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
 		return
 	}
-	norm := NormalizeKey(req.Key)
-	if norm == "" {
+	norm, normErr := model.NormalizeKey(req.Key)
+	if normErr != nil {
 		s.limiter.RecordAuthFailure(ip)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "KEY 无效")
 		return
@@ -427,7 +427,7 @@ func (s *Server) handleRotateMeKey(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"key":           rawKey,
-		"key_formatted": FormatKey(rawKey),
+		"key_formatted": model.FormatKey(rawKey),
 	})
 }
 
@@ -1533,8 +1533,8 @@ func (s *Server) handleJoinPool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "昵称必填且不得超过 64 个字符")
 		return
 	}
-	norm := NormalizeKey(req.PoolKey)
-	if norm == "" {
+	norm, normErr := model.NormalizeKey(req.PoolKey)
+	if normErr != nil {
 		s.limiter.RecordAuthFailure(ip)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "拼车 KEY 无效")
 		return

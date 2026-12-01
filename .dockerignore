@@ -1,0 +1,15 @@
+.git
+.agy
+README.local.md
+config.yaml
+data/
+dist/
+backups/
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.exe
+web/node_modules
+web/dist/*
+!web/dist/.gitkeep

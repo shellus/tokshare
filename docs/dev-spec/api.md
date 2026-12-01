@@ -1089,6 +1089,18 @@
 
 请求：`{ "admin_code": "1234-5678-90AB-CDEF" }`。校验通过后下发绑定该 `pool_id` 的 `tokshare_pool_admin` Cookie，返回 `200` `{ "pool_id": "...", "authenticated": true }`。
 
+### `GET /api/v1/pools/{id}/admin/session`
+
+检查当前请求是否持有对应 `pool_id` 的有效池管理 Cookie（且该池存在且未停用）。恒返回 `200`：
+
+```json
+{
+  "authenticated": true
+}
+```
+
+未认证、管理会话对应其他池、池不存在或已停用时均返回 `200` `{ "authenticated": false }`，不返回 `404`/`403` 或任何池元信息，不泄露池状态以外的信息。
+
 ### `DELETE /api/v1/pools/{id}/admin/session`
 
 清除池管理 Cookie。响应 `204`。
@@ -1300,5 +1312,6 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 
 ## 静态下载与网页
 
-- `GET /download/*`：无需鉴权，从服务端 `download_dir`（默认 `<data_dir>/downloads`）提供安装包与签名清单的只读静态文件服务；禁止目录穿越与目录列表。
+- `GET /download/install.sh`、`GET /download/install.ps1`：无需鉴权，直接提供随服务端二进制内嵌的安装脚本（随服务端版本走，不从磁盘 `download_dir` 读取）。
+- `GET /download/*`：无需鉴权，仅提供 `download_dir`（默认 `<data_dir>/downloads`）中已通过内置 Ed25519 公钥验签的 `manifest-stable.json` / `manifest-beta.json`，以及被有效签名清单引用且磁盘大小与 SHA-256 校验通过的安装包；未验签的清单、未被有效清单引用的文件、内容被篡改的产物、目录穿越与目录列表均返回 `404`。
 - 其余非 `/api/*`、非 `/download/*` 路径：由内嵌 `web/dist` 提供静态资源；未命中静态文件时回退至 `index.html`（SPA 路由）。

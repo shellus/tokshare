@@ -1,0 +1,31 @@
+# tokshare 服务端 Docker Compose 示例（只含占位值，复制为 compose.yaml 后按需调整）
+# 使用前准备：
+#   mkdir -p ./config ./data ./backups
+#   cp ../config.example.yaml ./config/config.yaml
+#   # 将 config.yaml 中的 listen 改为 "0.0.0.0:8080"、data_dir 改为 "/data"，并修改 admin.password
+#   # 注意：需确保宿主目录对容器内非 root 用户（uid/gid 10001）可写：
+#   #   chown -R 10001:10001 ./config ./data ./backups
+
+services:
+  tokshare:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: tokshare-server:local
+    restart: unless-stopped
+    ports:
+      # 仅绑定宿主机回环地址，由外部反向代理（Nginx / Caddy 等）终结 HTTPS
+      - "127.0.0.1:8080:8080"
+    volumes:
+      # 挂载整个配置目录（而非单文件），以支持首次启动明文密码升级与运行时开关的原子 rename 回写
+      - ./config:/etc/tokshare
+      - ./data:/data
+      - ./backups:/backups
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

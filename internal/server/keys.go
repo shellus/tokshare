@@ -4,8 +4,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"tokshare/internal/model"
 )
 
 const crockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -39,41 +42,35 @@ func GenerateAdminCode() (string, error) {
 	return generateCrockford(adminCodeLen)
 }
 
-// FormatKey 将 KEY 或管理码格式化为每 4 位以连字符分隔的形式。
-func FormatKey(raw string) string {
-	var parts []string
-	for i := 0; i < len(raw); i += 4 {
-		end := i + 4
-		if end > len(raw) {
-			end = len(raw)
+// normalizeAdminCode 复用 model.NormalizeKey 的 Crockford 规则规范化 16 位池管理码。
+func normalizeAdminCode(input string) (string, error) {
+	s := strings.Map(func(r rune) rune {
+		if r == '-' || r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return -1
 		}
-		parts = append(parts, raw[i:end])
+		return r
+	}, strings.TrimSpace(input))
+	if len(s) != adminCodeLen {
+		return "", errors.New("池管理码长度必须为 16 位")
 	}
-	return strings.Join(parts, "-")
+	head, err := model.NormalizeKey(s[:12])
+	if err != nil {
+		return "", err
+	}
+	tail, err := model.NormalizeKey(s[4:16])
+	if err != nil {
+		return "", err
+	}
+	return head + tail[8:], nil
 }
 
-// NormalizeKey 清理空白与连字符，转大写，并做 Crockford 易混淆字符归一（I/L->1, O->0）。
-func NormalizeKey(input string) string {
-	var b strings.Builder
-	b.Grow(len(input))
-	for _, r := range strings.ToUpper(strings.TrimSpace(input)) {
-		if r == '-' || r == ' ' || r == '\t' || r == '\r' || r == '\n' {
-			continue
-		}
-		switch r {
-		case 'I', 'L':
-			b.WriteByte('1')
-		case 'O':
-			b.WriteByte('0')
-		default:
-			if r <= 127 {
-				b.WriteByte(byte(r))
-			} else {
-				return ""
-			}
-		}
+// formatAdminCode 将 16 位池管理码格式化为 XXXX-XXXX-XXXX-XXXX。
+func formatAdminCode(code string) string {
+	norm, err := normalizeAdminCode(code)
+	if err != nil {
+		return code
 	}
-	return b.String()
+	return norm[0:4] + "-" + norm[4:8] + "-" + norm[8:12] + "-" + norm[12:16]
 }
 
 // HashSecret 对高熵 KEY / 管理码 / 会话令牌做 SHA-256 十六进制摘要。

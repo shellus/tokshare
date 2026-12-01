@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -593,39 +591,7 @@ func (s *Server) handleSiteAdminDeletePrice(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// --- /download 静态目录与内嵌网页 SPA ---
-
-func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
-	dlDir := s.cfgMgr.Current().DownloadDir
-	if dlDir == "" {
-		http.NotFound(w, r)
-		return
-	}
-	rel := strings.TrimPrefix(r.URL.Path, "/download/")
-	if strings.Contains(rel, "..") || strings.Contains(rel, "\\") || strings.Contains(rel, "\x00") {
-		http.NotFound(w, r)
-		return
-	}
-	clean := path.Clean("/" + rel)
-	clean = strings.TrimPrefix(clean, "/")
-	if clean == "" {
-		http.NotFound(w, r)
-		return
-	}
-	full := filepath.Join(dlDir, filepath.FromSlash(clean))
-	absRoot, err1 := filepath.Abs(dlDir)
-	absFull, err2 := filepath.Abs(full)
-	if err1 != nil || err2 != nil || (absFull != absRoot && !strings.HasPrefix(absFull, absRoot+string(filepath.Separator))) {
-		http.NotFound(w, r)
-		return
-	}
-	info, err := os.Stat(absFull)
-	if err != nil || info.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
-	http.ServeFile(w, r, absFull)
-}
+// --- 内嵌网页 SPA ---
 
 func (s *Server) handleAPINotFound(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusNotFound, "not_found", "接口不存在")

@@ -3,6 +3,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"tokshare/internal/model"
+	"tokshare/internal/ota"
 	"tokshare/internal/pricing"
 	"tokshare/internal/protocol"
 	"tokshare/internal/server/poolread"
@@ -95,9 +97,10 @@ type Options struct {
 	Pricer                Pricer
 	Cycles                CycleCalculator
 	LatestVersionProvider LatestVersionProvider
-	WebFS                 fs.FS // 可选；默认使用 web.DistFS 下的 dist
-	DailyEventQuota       int64 // 默认 200_000
-	HostBackfillQuota     int64 // 默认 2_000_000
+	OTAPublicKeys         []ed25519.PublicKey // 可选；默认使用 internal/ota 内置发布公钥
+	WebFS                 fs.FS               // 可选；默认使用 web.DistFS 下的 dist
+	DailyEventQuota       int64               // 默认 200_000
+	HostBackfillQuota     int64               // 默认 2_000_000
 	SSEKeepalive          time.Duration
 	CycleCacheTTL         time.Duration // 周期缓存最大有效期，默认 30s
 }
@@ -115,6 +118,7 @@ type Server struct {
 	pricer        Pricer
 	cycles        CycleCalculator
 	latestVer     LatestVersionProvider
+	otaPubKeys    []ed25519.PublicKey
 	webFS         fs.FS
 	dailyQuota    int64
 	backfillQuota int64
@@ -193,6 +197,11 @@ func New(opts Options) (*Server, error) {
 		keepalive = 25 * time.Second
 	}
 
+	otaPubKeys := opts.OTAPublicKeys
+	if len(otaPubKeys) == 0 {
+		otaPubKeys = ota.DefaultPublicKeys()
+	}
+
 	s := &Server{
 		cfgMgr:        opts.Config,
 		db:            db,
@@ -204,6 +213,7 @@ func New(opts Options) (*Server, error) {
 		pricer:        opts.Pricer,
 		cycles:        opts.Cycles,
 		latestVer:     opts.LatestVersionProvider,
+		otaPubKeys:    otaPubKeys,
 		webFS:         webFS,
 		dailyQuota:    dailyQuota,
 		backfillQuota: backfillQuota,
@@ -213,6 +223,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if s.cycles == nil {
 		s.cycles = builtinCycleCalculator{srv: s}
+	}
+	if s.latestVer == nil {
+		s.latestVer = otaLatestVersionProvider{srv: s}
 	}
 	s.registerRoutes()
 	return s, nil
@@ -296,6 +309,7 @@ func (s *Server) registerRoutes() {
 
 	// 拼车池管理
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/session", s.handlePoolAdminCreateSession)
+	s.mux.HandleFunc("GET /api/v1/pools/{id}/admin/session", s.handlePoolAdminGetSession)
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/admin/session", s.handlePoolAdminDeleteSession)
 	s.mux.HandleFunc("PATCH /api/v1/pools/{id}/admin", s.handlePoolAdminRename)
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/rotate-key", s.handlePoolAdminRotateKey)
@@ -431,8 +445,8 @@ func (s *Server) authUserByBearer(w http.ResponseWriter, r *http.Request) (strin
 		writeError(w, http.StatusUnauthorized, "unauthorized", "缺少 Bearer 个人 KEY")
 		return "", false
 	}
-	norm := NormalizeKey(rawKey)
-	if norm == "" {
+	norm, err := model.NormalizeKey(rawKey)
+	if err != nil {
 		s.limiter.RecordAuthFailure(ip)
 		writeError(w, http.StatusUnauthorized, "unauthorized", "个人 KEY 无效")
 		return "", false
@@ -440,7 +454,7 @@ func (s *Server) authUserByBearer(w http.ResponseWriter, r *http.Request) (strin
 	kh := HashSecret(norm)
 	var userID string
 	var disabledAt sql.NullInt64
-	err := s.readDB.QueryRowContext(r.Context(), `
+	err = s.readDB.QueryRowContext(r.Context(), `
 		SELECT id, disabled_at FROM users WHERE key_hash = ?
 	`, kh).Scan(&userID, &disabledAt)
 	if err == nil {
@@ -600,8 +614,8 @@ func (s *Server) authPoolAdmin(w http.ResponseWriter, r *http.Request, poolID st
 			writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
 			return false, false
 		}
-		norm := NormalizeKey(code)
-		if norm == "" || HashSecret(norm) != adminHash {
+		norm, normErr := normalizeAdminCode(code)
+		if normErr != nil || HashSecret(norm) != adminHash {
 			s.limiter.RecordAuthFailure(ip)
 			writeError(w, http.StatusForbidden, "forbidden", "池管理码错误")
 			return false, false

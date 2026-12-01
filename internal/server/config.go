@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,6 +38,16 @@ var (
 	}
 )
 
+// OTAConfig 是服务端 OTA 发布镜像同步配置。
+type OTAConfig struct {
+	SyncEnabled   bool
+	GitHubRepo    string
+	GitHubAPIBase string
+	ProxyURL      string
+	SyncInterval  time.Duration
+	Channels      []string
+}
+
 // ServerConfig 是服务端运行时配置（只保存管理员密码 hash，不保存明文）。
 type ServerConfig struct {
 	Listen            string
@@ -45,6 +56,7 @@ type ServerConfig struct {
 	TrustedProxies    []netip.Prefix
 	SelfRegister      bool
 	AdminPasswordHash string
+	OTA               OTAConfig
 }
 
 type rawServerConfig struct {
@@ -55,10 +67,20 @@ type rawServerConfig struct {
 	TrustedProxies []string       `yaml:"trusted_proxies"`
 	SelfRegister   *bool          `yaml:"self_register"`
 	Admin          rawAdminConfig `yaml:"admin"`
+	OTA            rawOTAConfig   `yaml:"ota"`
 }
 
 type rawAdminConfig struct {
 	Password string `yaml:"password"`
+}
+
+type rawOTAConfig struct {
+	SyncEnabled   bool     `yaml:"sync_enabled"`
+	GitHubRepo    string   `yaml:"github_repo"`
+	GitHubAPIBase string   `yaml:"github_api_base"`
+	ProxyURL      string   `yaml:"proxy_url"`
+	SyncInterval  string   `yaml:"sync_interval"`
+	Channels      []string `yaml:"channels"`
 }
 
 // ConfigManager 管理 config.yaml 的加载、校验与原子写回，是服务端配置的唯一边界。
@@ -147,6 +169,9 @@ func (cm *ConfigManager) Current() ServerConfig {
 	cp := cm.cfg
 	if len(cm.cfg.TrustedProxies) > 0 {
 		cp.TrustedProxies = append([]netip.Prefix(nil), cm.cfg.TrustedProxies...)
+	}
+	if len(cm.cfg.OTA.Channels) > 0 {
+		cp.OTA.Channels = append([]string(nil), cm.cfg.OTA.Channels...)
 	}
 	return cp
 }
@@ -379,6 +404,11 @@ func (cm *ConfigManager) validateRaw(raw *rawServerConfig) (ServerConfig, bool, 
 		}
 	}
 
+	otaCfg, err := validateOTAConfig(raw.OTA)
+	if err != nil {
+		return ServerConfig{}, false, err
+	}
+
 	return ServerConfig{
 		Listen:            listen,
 		DataDir:           dataDir,
@@ -386,7 +416,73 @@ func (cm *ConfigManager) validateRaw(raw *rawServerConfig) (ServerConfig, bool, 
 		TrustedProxies:    proxies,
 		SelfRegister:      selfRegister,
 		AdminPasswordHash: passwordHash,
+		OTA:               otaCfg,
 	}, needsUpgrade, nil
+}
+
+func validateOTAConfig(raw rawOTAConfig) (OTAConfig, error) {
+	interval := time.Hour
+	if s := strings.TrimSpace(raw.SyncInterval); s != "" {
+		d, err := time.ParseDuration(s)
+		if err != nil || d < time.Minute {
+			return OTAConfig{}, errors.New("config: ota.sync_interval 必须为有效时长且不少于 1m")
+		}
+		interval = d
+	}
+
+	channels := []string{"stable", "beta"}
+	if len(raw.Channels) > 0 {
+		seen := make(map[string]bool, len(raw.Channels))
+		channels = make([]string, 0, len(raw.Channels))
+		for _, ch := range raw.Channels {
+			ch = strings.TrimSpace(ch)
+			if ch != "stable" && ch != "beta" {
+				return OTAConfig{}, errors.New("config: ota.channels 仅支持 stable 与 beta")
+			}
+			if !seen[ch] {
+				seen[ch] = true
+				channels = append(channels, ch)
+			}
+		}
+	}
+
+	repo := strings.TrimSpace(raw.GitHubRepo)
+	if raw.SyncEnabled {
+		parts := strings.Split(repo, "/")
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" || strings.ContainsAny(repo, " \t\r\n") {
+			return OTAConfig{}, errors.New("config: 启用 ota.sync_enabled 时 ota.github_repo 必须为 owner/repo 格式")
+		}
+	}
+
+	apiBase := strings.TrimSpace(raw.GitHubAPIBase)
+	if apiBase != "" {
+		u, err := url.Parse(apiBase)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return OTAConfig{}, errors.New("config: ota.github_api_base 必须为有效的 http/https URL")
+		}
+	}
+
+	proxyURL := strings.TrimSpace(raw.ProxyURL)
+	if proxyURL != "" {
+		u, err := url.Parse(proxyURL)
+		if err != nil || u.Host == "" {
+			return OTAConfig{}, errors.New("config: ota.proxy_url 格式无效")
+		}
+		switch u.Scheme {
+		case "http", "https", "socks5", "socks5h":
+		default:
+			return OTAConfig{}, errors.New("config: ota.proxy_url 仅支持 http/https/socks5/socks5h 协议")
+		}
+	}
+
+	return OTAConfig{
+		SyncEnabled:   raw.SyncEnabled,
+		GitHubRepo:    repo,
+		GitHubAPIBase: apiBase,
+		ProxyURL:      proxyURL,
+		SyncInterval:  interval,
+		Channels:      channels,
+	}, nil
 }
 
 func setMappingScalarPath(doc *yaml.Node, path []string, value, tag string) error {
