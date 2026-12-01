@@ -25,6 +25,7 @@ const (
 	DefaultBackfillBatchDelay = 1 * time.Second
 	DefaultInitialBackoff     = 5 * time.Second
 	DefaultMaxBackoff         = 5 * time.Minute
+	DefaultMaxRateLimitWait   = 10 * time.Minute
 	DefaultAuthRetryInterval  = 10 * time.Minute
 	DefaultReconcileInterval  = 6 * time.Hour
 	DefaultDowntimeThreshold  = 60 * time.Second
@@ -56,6 +57,7 @@ type Options struct {
 	BackfillBatchDelay time.Duration
 	InitialBackoff     time.Duration
 	MaxBackoff         time.Duration
+	MaxRateLimitWait   time.Duration // 429 / 配额限流等待上限（事件暂停上限），默认 10m
 	AuthRetryInterval  time.Duration
 	ReconcileInterval  time.Duration
 	DowntimeThreshold  time.Duration
@@ -84,6 +86,9 @@ func (o *Options) withDefaults() Options {
 	}
 	if out.MaxBackoff <= 0 {
 		out.MaxBackoff = DefaultMaxBackoff
+	}
+	if out.MaxRateLimitWait <= 0 {
+		out.MaxRateLimitWait = DefaultMaxRateLimitWait
 	}
 	if out.AuthRetryInterval <= 0 {
 		out.AuthRetryInterval = DefaultAuthRetryInterval
