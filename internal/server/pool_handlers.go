@@ -52,12 +52,12 @@ func (s *Server) handlePoolOverview(w http.ResponseWriter, r *http.Request) {
 	if !s.authPoolRead(w, r, poolID) {
 		return
 	}
-	prices, err := s.loadSitePrices(r.Context())
+	pricer, prices, err := s.activePricer(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	ov, err := s.poolRead.Overview(r.Context(), poolID, parsePoolFilter(r), s.pricer, prices)
+	ov, err := s.poolRead.Overview(r.Context(), poolID, parsePoolFilter(r), pricer, prices)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池总览失败")
 		return
@@ -70,12 +70,12 @@ func (s *Server) handlePoolEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.authPoolRead(w, r, poolID) {
 		return
 	}
-	prices, err := s.loadSitePrices(r.Context())
+	pricer, prices, err := s.activePricer(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	page, err := s.poolRead.Events(r.Context(), poolID, parsePoolFilter(r), s.pricer, prices)
+	page, err := s.poolRead.Events(r.Context(), poolID, parsePoolFilter(r), pricer, prices)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池事件失败")
 		return
@@ -88,12 +88,12 @@ func (s *Server) handlePoolMembers(w http.ResponseWriter, r *http.Request) {
 	if !s.authPoolRead(w, r, poolID) {
 		return
 	}
-	prices, err := s.loadSitePrices(r.Context())
+	pricer, prices, err := s.activePricer(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	members, err := s.poolRead.Members(r.Context(), poolID, parseInt64Query(r, "from"), parseInt64Query(r, "to"), s.pricer, prices)
+	members, err := s.poolRead.Members(r.Context(), poolID, parseInt64Query(r, "from"), parseInt64Query(r, "to"), pricer, prices)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池成员失败")
 		return
@@ -119,12 +119,12 @@ func (s *Server) handlePoolAccounts(w http.ResponseWriter, r *http.Request) {
 	if !s.authPoolRead(w, r, poolID) {
 		return
 	}
-	prices, err := s.loadSitePrices(r.Context())
+	pricer, prices, err := s.activePricer(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	accounts, err := s.poolRead.Accounts(r.Context(), poolID, parseInt64Query(r, "from"), parseInt64Query(r, "to"), s.pricer, prices)
+	accounts, err := s.poolRead.Accounts(r.Context(), poolID, parseInt64Query(r, "from"), parseInt64Query(r, "to"), pricer, prices)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池账号失败")
 		return
@@ -168,18 +168,46 @@ func (s *Server) handlePoolCycles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	prices, err := s.loadSitePrices(ctx)
+	from := parseInt64Query(r, "from")
+	to := parseInt64Query(r, "to")
+	qgID := strings.TrimSpace(r.URL.Query().Get("quota_group_id"))
+	qPool := strings.TrimSpace(r.URL.Query().Get("quota_pool"))
+	tzOffset := parseIntQuery(r, "tz_offset")
+
+	// 若使用内建 cycles 实现，启用按拼车池隔离的缓存（只缓存经 poolread 过滤的完整历史结果，随后再应用查询筛选以保证 K 校准准确）。
+	if bc, isBuiltin := s.cycles.(builtinCycleCalculator); isBuiltin {
+		if cached, gen, hit := s.cycleCache.Get("pool", poolID, tzOffset); hit {
+			writeJSON(w, http.StatusOK, filterCyclesResult(cached, from, to, qgID, qPool))
+			return
+		} else {
+			cat, overrides, err := s.pricingCatalog(ctx)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
+				return
+			}
+			now := s.now().UnixMilli()
+			in, err := s.poolRead.LoadCycleInput(ctx, poolID, 0, 0, "", "", now, catalogPricer{cat: cat}, overrides)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "装载周期输入数据失败")
+				return
+			}
+			full := bc.computePoolCyclesWithCatalog(*in, cat, now, tzOffset)
+			s.cycleCache.Set("pool", poolID, tzOffset, gen, full)
+			writeJSON(w, http.StatusOK, filterCyclesResult(full, from, to, qgID, qPool))
+			return
+		}
+	}
+
+	pricer, prices, err := s.activePricer(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
 	in, err := s.poolRead.LoadCycleInput(
 		ctx, poolID,
-		parseInt64Query(r, "from"), parseInt64Query(r, "to"),
-		strings.TrimSpace(r.URL.Query().Get("quota_group_id")),
-		strings.TrimSpace(r.URL.Query().Get("quota_pool")),
+		from, to, qgID, qPool,
 		s.now().UnixMilli(),
-		s.pricer, prices,
+		pricer, prices,
 	)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "装载周期输入数据失败")
@@ -505,6 +533,7 @@ func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	s.cycleCache.Invalidate("pool", poolID)
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "quota_group", TS: now})
 	groups, err := s.poolRead.QuotaGroups(ctx, poolID)
 	if err == nil {
@@ -564,6 +593,7 @@ func (s *Server) handlePoolAdminSplitQuotaGroup(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	s.cycleCache.Invalidate("pool", poolID)
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "quota_group", TS: now})
 	groups, err := s.poolRead.QuotaGroups(ctx, poolID)
 	if err == nil {
@@ -610,6 +640,7 @@ func (s *Server) handlePoolAdminDestroy(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "提交事务失败")
 		return
 	}
+	s.cycleCache.Invalidate("pool", poolID)
 	if viaCookie {
 		clearSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookiePoolAdmin)
 	}

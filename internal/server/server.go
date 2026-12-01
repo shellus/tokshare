@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"tokshare/internal/model"
+	"tokshare/internal/pricing"
 	"tokshare/internal/protocol"
 	"tokshare/internal/server/poolread"
 	"tokshare/internal/sqlitedb"
@@ -39,14 +41,39 @@ type PriceResult = poolread.PriceResult
 // CycleInput 是经 PoolReader 过滤后传给周期计算模块的拼车池数据。
 type CycleInput = poolread.CycleInput
 
+// PersonalHostMeta 提供给个人空间周期计算的主机状态。
+type PersonalHostMeta struct {
+	HostID        string
+	Hostname      string
+	OS            string
+	AgentVersion  string
+	FirstSeen     int64
+	LastHeartbeat int64
+	LastEventAt   int64
+	ClockOffset   int64
+	Pending       int64
+	Backfilling   bool
+}
+
+// PersonalAccountMeta 提供给个人空间周期计算的账号元数据。
+type PersonalAccountMeta struct {
+	Key      string
+	Provider string
+	Label    string
+}
+
 // PersonalCycleInput 是传给周期计算模块的个人空间数据。
 type PersonalCycleInput struct {
-	UserID       string
-	Events       []PersonalEvent
-	Observations []PersonalObservation
-	Prices       []PriceRule
-	From         int64
-	To           int64
+	UserID         string
+	UserName       string
+	Hosts          []PersonalHostMeta
+	Accounts       []PersonalAccountMeta
+	Events         []PersonalEvent
+	Observations   []PersonalObservation
+	RejectedEvents []poolread.RejectedEvent
+	Prices         []PriceRule
+	From           int64
+	To             int64
 }
 
 // CycleCalculator 是周期与份额模块的装配点；由 internal/cycles 集成时注入。
@@ -75,9 +102,11 @@ type Options struct {
 }
 
 // Server 是 tokshare 服务端实例。
+// WAL 模式下读写分离：db 为单写连接，readDB 为只读连接池，避免长查询阻塞 ingest。
 type Server struct {
 	cfgMgr        *ConfigManager
 	db            *sql.DB
+	readDB        *sql.DB
 	poolRead      *poolread.Reader
 	limiter       *RateLimiter
 	sse           *SSEBroker
@@ -90,6 +119,11 @@ type Server struct {
 	backfillQuota int64
 	sseKeepalive  time.Duration
 	mux           *http.ServeMux
+
+	priceMu         sync.RWMutex
+	cachedCatalog   *pricing.Catalog
+	cachedOverrides []PriceRule
+	cycleCache      *cycleCache
 }
 
 // New 打开并迁移数据库，构造完整的服务端 HTTP 处理器。
@@ -114,7 +148,7 @@ func New(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	// SQLite 单写连接避免并发写锁争用，读由 WAL 支持；单连接也保证内存与测试稳定性。
+	// 写连接单连接串行化写事务，避免并发写锁争用；读查询走独立 WAL 只读连接池。
 	db.SetMaxOpenConns(1)
 
 	backupPath := dbPath + ".bak"
@@ -122,6 +156,14 @@ func New(opts Options) (*Server, error) {
 		_ = db.Close()
 		return nil, err
 	}
+
+	readDB, err := sqlitedb.OpenReadOnly(dbPath)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(8)
+	readDB.SetMaxIdleConns(8)
 
 	nowFn := opts.Now
 	if nowFn == nil {
@@ -131,6 +173,7 @@ func New(opts Options) (*Server, error) {
 	if webFS == nil {
 		sub, err := fs.Sub(web.DistFS, "dist")
 		if err != nil {
+			_ = readDB.Close()
 			_ = db.Close()
 			return nil, err
 		}
@@ -152,7 +195,8 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		cfgMgr:        opts.Config,
 		db:            db,
-		poolRead:      poolread.New(db),
+		readDB:        readDB,
+		poolRead:      poolread.New(readDB),
 		limiter:       NewRateLimiter(nowFn),
 		sse:           NewSSEBroker(),
 		now:           nowFn,
@@ -164,17 +208,28 @@ func New(opts Options) (*Server, error) {
 		backfillQuota: backfillQuota,
 		sseKeepalive:  keepalive,
 		mux:           http.NewServeMux(),
+		cycleCache:    newCycleCache(),
+	}
+	if s.cycles == nil {
+		s.cycles = builtinCycleCalculator{srv: s}
 	}
 	s.registerRoutes()
 	return s, nil
 }
 
-// Close 关闭数据库连接。
+// Close 关闭读写数据库连接。
 func (s *Server) Close() error {
-	if s.db != nil {
-		return s.db.Close()
+	var err1, err2 error
+	if s.readDB != nil {
+		err1 = s.readDB.Close()
 	}
-	return nil
+	if s.db != nil {
+		err2 = s.db.Close()
+	}
+	if err1 != nil {
+		return err1
+	}
+	return err2
 }
 
 // ServeHTTP 实现 http.Handler。
@@ -342,7 +397,7 @@ func (s *Server) lookupSession(ctx context.Context, r *http.Request, cookieName 
 	}
 	th := HashSecret(c.Value)
 	now := s.now().UnixMilli()
-	err = s.db.QueryRowContext(ctx, `
+	err = s.readDB.QueryRowContext(ctx, `
 		SELECT kind, subject_id FROM sessions
 		WHERE token_hash = ? AND expires_at > ?
 	`, th, now).Scan(&kind, &subjectID)
@@ -384,7 +439,7 @@ func (s *Server) authUserByBearer(w http.ResponseWriter, r *http.Request) (strin
 	kh := HashSecret(norm)
 	var userID string
 	var disabledAt sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `
+	err := s.readDB.QueryRowContext(r.Context(), `
 		SELECT id, disabled_at FROM users WHERE key_hash = ?
 	`, kh).Scan(&userID, &disabledAt)
 	if err == nil {
@@ -401,7 +456,7 @@ func (s *Server) authUserByBearer(w http.ResponseWriter, r *http.Request) (strin
 
 	// 检查是否误用了拼车 KEY。
 	var poolID string
-	if perr := s.db.QueryRowContext(r.Context(), `SELECT id FROM pools WHERE key_hash = ?`, kh).Scan(&poolID); perr == nil {
+	if perr := s.readDB.QueryRowContext(r.Context(), `SELECT id FROM pools WHERE key_hash = ?`, kh).Scan(&poolID); perr == nil {
 		s.limiter.RecordAuthFailure(ip)
 		writeError(w, http.StatusUnauthorized, "pool_key_not_allowed", "不能使用拼车 KEY 上报，请改用个人 KEY")
 		return "", false
@@ -430,7 +485,7 @@ func (s *Server) authPersonal(w http.ResponseWriter, r *http.Request) (userID st
 		return "", false, false
 	}
 	var disabledAt sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&disabledAt)
+	err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&disabledAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "个人空间不存在或已销毁")
 		return "", false, false
@@ -450,7 +505,7 @@ func (s *Server) authPersonal(w http.ResponseWriter, r *http.Request) (userID st
 func (s *Server) authPoolRead(w http.ResponseWriter, r *http.Request, poolID string) bool {
 	// 先检查池本身是否存在且未停用。
 	var poolDisabled sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `SELECT disabled_at FROM pools WHERE id = ?`, poolID).Scan(&poolDisabled)
+	err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM pools WHERE id = ?`, poolID).Scan(&poolDisabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
 		return false
@@ -487,7 +542,7 @@ func (s *Server) authPoolRead(w http.ResponseWriter, r *http.Request, poolID str
 	}
 	if kind == "user" {
 		var userDisabled sql.NullInt64
-		if err := s.db.QueryRowContext(r.Context(), `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&userDisabled); err != nil {
+		if err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&userDisabled); err != nil {
 			writeError(w, http.StatusUnauthorized, "unauthorized", "个人会话无效")
 			return false
 		}
@@ -503,7 +558,7 @@ func (s *Server) authPoolRead(w http.ResponseWriter, r *http.Request, poolID str
 
 func (s *Server) requireActivePoolMember(w http.ResponseWriter, r *http.Request, poolID, userID string) bool {
 	var exists int
-	err := s.db.QueryRowContext(r.Context(), `
+	err := s.readDB.QueryRowContext(r.Context(), `
 		SELECT 1 FROM pool_members WHERE pool_id = ? AND user_id = ? AND left_at IS NULL
 	`, poolID, userID).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -592,12 +647,12 @@ func (s *Server) authSiteAdmin(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) loadSitePrices(ctx context.Context) ([]PriceRule, error) {
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, model_pattern, effective_from,
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, model_pattern, provider, effective_from,
 			input_per_mtok, cache_read_per_mtok, cache_write_5m_per_mtok, cache_write_1h_per_mtok, output_per_mtok,
 			long_context_threshold, long_input_per_mtok, long_cache_read_per_mtok,
 			long_cache_write_5m_per_mtok, long_cache_write_1h_per_mtok, long_output_per_mtok,
-			source_url, scope, updated_at
+			source_url, note, scope, updated_at
 		FROM prices
 		WHERE scope = 'site'
 		ORDER BY model_pattern ASC, effective_from DESC, id DESC
@@ -610,11 +665,11 @@ func (s *Server) loadSitePrices(ctx context.Context) ([]PriceRule, error) {
 	for rows.Next() {
 		var p PriceRule
 		if err := rows.Scan(
-			&p.ID, &p.ModelPattern, &p.EffectiveFrom,
+			&p.ID, &p.ModelPattern, &p.Provider, &p.EffectiveFrom,
 			&p.InputPerMTok, &p.CacheReadPerMTok, &p.CacheWrite5mPerMTok, &p.CacheWrite1hPerMTok, &p.OutputPerMTok,
 			&p.LongContextThreshold, &p.LongInputPerMTok, &p.LongCacheReadPerMTok,
 			&p.LongCacheW5mPerMTok, &p.LongCacheW1hPerMTok, &p.LongOutputPerMTok,
-			&p.SourceURL, &p.Scope, &p.UpdatedAt,
+			&p.SourceURL, &p.Note, &p.Scope, &p.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

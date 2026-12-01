@@ -483,7 +483,8 @@ func (r *Reader) Hosts(ctx context.Context, poolID string, now int64) ([]PoolHos
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT h.user_id, COALESCE(pm.nickname, ''), h.host_id, h.hostname, h.os, h.arch,
 			h.agent_version, h.channel, h.update_status,
-			h.last_heartbeat, h.clock_offset,
+			h.first_seen, h.last_heartbeat, h.clock_offset,
+			h.pending, h.backfilling,
 			MAX(e.effective_ts) AS last_shared_event_at
 		FROM events e
 		JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
@@ -501,14 +502,17 @@ func (r *Reader) Hosts(ctx context.Context, poolID string, now int64) ([]PoolHos
 	hostIDCount := map[string]int{}
 	for rows.Next() {
 		var h PoolHost
+		var bf int
 		if err := rows.Scan(
 			&h.UserID, &h.Nickname, &h.HostID, &h.Hostname, &h.OS, &h.Arch,
 			&h.AgentVersion, &h.Channel, &h.UpdateStatus,
-			&h.LastHeartbeat, &h.ClockOffset,
+			&h.FirstSeen, &h.LastHeartbeat, &h.ClockOffset,
+			&h.Pending, &bf,
 			&h.LastSharedEventAt,
 		); err != nil {
 			return nil, err
 		}
+		h.Backfilling = bf != 0
 		h.OnlineStatus = OnlineStatus(h.LastHeartbeat, now)
 		h.ClockSkewWarning = ClockSkewWarning(h.ClockOffset)
 		hostIDCount[h.HostID]++
@@ -848,19 +852,120 @@ func (r *Reader) SharedObservations(ctx context.Context, poolID string, from, to
 	return out, rows.Err()
 }
 
+// RejectedEvents 返回经 shares 严格过滤的池级被拒事件（供 cycles 精确判定受影响周期）。
+// 归属已知账号的被拒事件必须命中该账号在该池的有效共享段；无已知账号归属的被拒事件
+// 仅在主机已为该池贡献过共享用量且该用户在该时刻存在有效共享段时返回，且绝不暴露未共享 account_key。
+func (r *Reader) RejectedEvents(ctx context.Context, poolID string, from, to int64) ([]RejectedEvent, error) {
+	conds := []string{`(
+		(re.account_id IS NOT NULL AND EXISTS (
+			SELECT 1 FROM shares s
+			WHERE s.pool_id = ?
+				AND s.user_id = re.user_id
+				AND s.account_id = re.account_id
+				AND re.event_ts >= s.valid_from
+				AND (s.valid_to IS NULL OR re.event_ts < s.valid_to)
+		))
+		OR
+		(re.account_id IS NULL
+			AND EXISTS (
+				SELECT 1 FROM events e
+				WHERE e.user_id = re.user_id
+					AND e.host_id = re.host_id
+					AND e.deleted = 0
+					AND e.account_id IS NOT NULL
+					AND EXISTS (
+						SELECT 1 FROM shares s2
+						WHERE s2.pool_id = ?
+							AND s2.user_id = e.user_id
+							AND s2.account_id = e.account_id
+							AND e.effective_ts >= s2.valid_from
+							AND (s2.valid_to IS NULL OR e.effective_ts < s2.valid_to)
+					)
+			)
+			AND EXISTS (
+				SELECT 1 FROM shares s3
+				WHERE s3.pool_id = ?
+					AND s3.user_id = re.user_id
+					AND re.event_ts >= s3.valid_from
+					AND (s3.valid_to IS NULL OR re.event_ts < s3.valid_to)
+			)
+		)
+	)`}
+	args := []any{poolID, poolID, poolID}
+	if from > 0 {
+		conds = append(conds, "re.event_ts >= ?")
+		args = append(args, from)
+	}
+	if to > 0 {
+		conds = append(conds, "re.event_ts < ?")
+		args = append(args, to)
+	}
+
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT re.host_id, re.user_id,
+			CASE WHEN re.account_id IS NOT NULL THEN COALESCE(a.account_key, '') ELSE '' END AS account_key,
+			re.event_ts
+		FROM rejected_events re
+		LEFT JOIN accounts a ON a.id = re.account_id
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY re.event_ts ASC, re.id ASC
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]RejectedEvent, 0)
+	for rows.Next() {
+		var rej RejectedEvent
+		if err := rows.Scan(&rej.HostID, &rej.UserID, &rej.AccountKey, &rej.At); err != nil {
+			return nil, err
+		}
+		out = append(out, rej)
+	}
+	return out, rows.Err()
+}
+
+func (r *Reader) membersMeta(ctx context.Context, poolID string) ([]PoolMember, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT pm.user_id, pm.nickname, pm.joined_at, pm.left_at
+		FROM pool_members pm
+		WHERE pm.pool_id = ?
+		ORDER BY pm.left_at IS NOT NULL ASC, pm.joined_at ASC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	members := make([]PoolMember, 0)
+	for rows.Next() {
+		var m PoolMember
+		var leftAt sql.NullInt64
+		if err := rows.Scan(&m.UserID, &m.Nickname, &m.JoinedAt, &leftAt); err != nil {
+			return nil, err
+		}
+		if leftAt.Valid {
+			v := leftAt.Int64
+			m.LeftAt = &v
+		} else {
+			m.Active = true
+		}
+		members = append(members, m)
+	}
+	return members, rows.Err()
+}
+
 // LoadCycleInput 经由本只读入口一次性装载周期与份额计算所需的全部已过滤数据。
+// 为保证 10 万事件下的查询性能，只扫描一次 events 表，并直接由此次扫描结果推导产生过共享用量的主机。
 func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int64, quotaGroupID, quotaPool string, now int64, pricer Pricer, prices []PriceRule) (*CycleInput, error) {
-	members, err := r.Members(ctx, poolID, from, to, pricer, prices)
+	members, err := r.membersMeta(ctx, poolID)
 	if err != nil {
 		return nil, err
 	}
-	hosts, err := r.Hosts(ctx, poolID, now)
-	if err != nil {
-		return nil, err
-	}
-	accounts, err := r.Accounts(ctx, poolID, from, to, pricer, prices)
-	if err != nil {
-		return nil, err
+	nickByUser := make(map[string]string, len(members))
+	for _, m := range members {
+		nickByUser[m.UserID] = m.Nickname
 	}
 	shares, err := r.Shares(ctx, poolID)
 	if err != nil {
@@ -874,45 +979,45 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 	if err != nil {
 		return nil, err
 	}
+	rejected, err := r.RejectedEvents(ctx, poolID, from, to)
+	if err != nil {
+		return nil, err
+	}
 	markers, err := r.incompleteMarkers(ctx, poolID)
 	if err != nil {
 		return nil, err
 	}
 
 	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to, QuotaGroupID: quotaGroupID})
-	args := make([]any, 0, len(whereArgs)+1)
-	args = append(args, poolID)
-	args = append(args, whereArgs...)
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
-			e.user_id, COALESCE(pm.nickname, ''),
-			e.host_id, COALESCE(h.hostname, ''),
+			e.user_id, e.host_id,
 			e.client, e.client_version, e.parser_version,
-			a.account_key, a.label, e.account_confidence,
+			a.account_key, e.account_confidence,
 			e.model, e.model_inferred, e.session,
 			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
 		FROM events e
 		JOIN accounts a ON a.id = e.account_id
-		LEFT JOIN pool_members pm ON pm.pool_id = ? AND pm.user_id = e.user_id
-		LEFT JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
 		WHERE `+where+`
 		ORDER BY e.effective_ts ASC, e.id ASC
-	`, args...)
+	`, whereArgs...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+
+	type uhKey struct{ userID, hostID string }
+	hostLastShared := make(map[uhKey]int64)
 	events := make([]PoolEvent, 0)
 	for rows.Next() {
 		var ev PoolEvent
 		var modelInferred int
 		if err := rows.Scan(
 			&ev.EventID, &ev.TS, &ev.EffectiveTS, &ev.ClockOffset,
-			&ev.UserID, &ev.Nickname,
-			&ev.HostID, &ev.Hostname,
+			&ev.UserID, &ev.HostID,
 			&ev.Client, &ev.ClientVersion, &ev.ParserVersion,
-			&ev.AccountKey, &ev.AccountLabel, &ev.Confidence,
+			&ev.AccountKey, &ev.Confidence,
 			&ev.Model, &modelInferred, &ev.Session,
 			&ev.Input, &ev.CacheRead, &ev.CacheWrite5m,
 			&ev.CacheWrite1h, &ev.Output, &ev.Reasoning,
@@ -922,20 +1027,65 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		ev.ModelInferred = modelInferred != 0
 		ev.TotalTokens = ev.Tokens.Total()
 		events = append(events, ev)
+
+		k := uhKey{userID: ev.UserID, hostID: ev.HostID}
+		if prev, ok := hostLastShared[k]; !ok || ev.EffectiveTS > prev {
+			hostLastShared[k] = ev.EffectiveTS
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
+	// 只按主键读取在本次 shares 过滤扫描中实际贡献过共享事件的主机元数据（零泄漏且免二次扫 events）。
+	hosts := make([]PoolHost, 0, len(hostLastShared))
+	hostIDCount := make(map[string]int, len(hostLastShared))
+	for k, lastShared := range hostLastShared {
+		var h PoolHost
+		var bf int
+		err := r.db.QueryRowContext(ctx, `
+			SELECT hostname, os, arch, agent_version, channel, update_status,
+				first_seen, last_heartbeat, clock_offset, pending, backfilling
+			FROM hosts
+			WHERE user_id = ? AND host_id = ?
+		`, k.userID, k.hostID).Scan(
+			&h.Hostname, &h.OS, &h.Arch, &h.AgentVersion, &h.Channel, &h.UpdateStatus,
+			&h.FirstSeen, &h.LastHeartbeat, &h.ClockOffset, &h.Pending, &bf,
+		)
+		if err != nil {
+			continue
+		}
+		h.UserID = k.userID
+		h.Nickname = nickByUser[k.userID]
+		h.HostID = k.hostID
+		h.LastSharedEventAt = lastShared
+		h.Backfilling = bf != 0
+		h.OnlineStatus = OnlineStatus(h.LastHeartbeat, now)
+		h.ClockSkewWarning = ClockSkewWarning(h.ClockOffset)
+		hostIDCount[h.HostID]++
+		hosts = append(hosts, h)
+	}
+	for i := range hosts {
+		if hostIDCount[hosts[i].HostID] > 1 {
+			hosts[i].DuplicateHost = true
+		}
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		if hosts[i].LastSharedEventAt != hosts[j].LastSharedEventAt {
+			return hosts[i].LastSharedEventAt > hosts[j].LastSharedEventAt
+		}
+		return hosts[i].HostID < hosts[j].HostID
+	})
+
 	return &CycleInput{
 		PoolID:            poolID,
 		Members:           members,
 		Hosts:             hosts,
-		Accounts:          accounts,
 		Shares:            shares,
 		QuotaGroups:       groups,
 		Events:            events,
 		Observations:      obs,
+		RejectedEvents:    rejected,
 		IncompleteMarkers: markers,
 		Prices:            prices,
 		From:              from,
@@ -943,6 +1093,39 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		QuotaGroupID:      quotaGroupID,
 		QuotaPool:         quotaPool,
 	}, nil
+}
+
+// AffectedPoolsForHost 返回某主机已贡献过共享事件的全部拼车池 ID（仅用于周期缓存失效，不触发 SSE）。
+func (r *Reader) AffectedPoolsForHost(ctx context.Context, userID, hostID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT s.pool_id
+		FROM shares s
+		JOIN pools p ON p.id = s.pool_id
+		WHERE s.user_id = ?
+			AND p.disabled_at IS NULL
+			AND EXISTS (
+				SELECT 1 FROM events e
+				WHERE e.user_id = s.user_id
+					AND e.host_id = ?
+					AND e.account_id = s.account_id
+					AND e.deleted = 0
+					AND e.effective_ts >= s.valid_from
+					AND (s.valid_to IS NULL OR e.effective_ts < s.valid_to)
+			)
+	`, userID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		out = append(out, pid)
+	}
+	return out, rows.Err()
 }
 
 // AffectedPoolsForTimestamp 返回某个人账号在给定时间点命中的全部拼车池 ID，

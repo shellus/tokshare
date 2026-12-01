@@ -1336,3 +1336,63 @@ func TestHostOnlineStatus(t *testing.T) {
 		t.Error("11 分钟前应为 offline")
 	}
 }
+
+func TestRetiredHostDoesNotMarkCycleIncomplete(t *testing.T) {
+	acc := model.LoginAccount(model.ProviderAnthropic, "alice@example.invalid", "org-1").Key
+	cycleStart := int64(1_764_000_000_000)
+	cycleEnd := cycleStart + 5*3600*1000
+	now := cycleEnd + 60*1000
+
+	baseIn := func(retiredHB int64) Input {
+		return Input{
+			Now:  now,
+			Mode: ModePool,
+			Members: []Member{
+				{UserID: "u1", Nickname: "Alice", JoinedAt: cycleStart - 30*24*3600*1000},
+			},
+			Hosts: []Host{
+				{HostID: "h-active", UserID: "u1", Hostname: "active-pc", FirstSeen: cycleStart - 20*24*3600*1000, LastHeartbeat: now, LastEventAt: cycleStart + 1000},
+				{HostID: "h-old", UserID: "u1", Hostname: "retired-pc", FirstSeen: cycleStart - 30*24*3600*1000, LastHeartbeat: retiredHB, Pending: 5, Backfilling: true},
+			},
+			Shares: []Share{
+				{UserID: "u1", AccountKey: acc, ValidFrom: cycleStart - 20*24*3600*1000},
+			},
+			Observations: []SharedObservation{{
+				Observation: model.Observation{
+					AccountRef: acc, QuotaPool: "five_hour", UsedFraction: 0.30,
+					ResetAt: cycleEnd, WindowMin: 300, ObservedAt: cycleStart + 3600*1000, Client: model.ClientClaudeCode,
+				},
+				UserID: "u1", HostID: "h-active",
+			}},
+			Events: []SharedEvent{{
+				Event: model.Event{
+					EventID: "e1", TS: cycleStart + 1000, Client: model.ClientClaudeCode,
+					ParserVersion: 1, AccountRef: acc, Confidence: model.ConfidenceExact,
+					Model: "claude-sonnet-4-5", Tokens: model.Tokens{Input: 100_000, Output: 50_000},
+				},
+				UserID: "u1", HostID: "h-active",
+			}},
+		}
+	}
+
+	// 最后心跳早于周期起点 8 天：属于长期退役主机，不标为 host_offline_unbackfilled。
+	resRetired := Compute(baseIn(cycleStart - 8*24*3600*1000))
+	if len(resRetired.Cycles) != 1 || !resRetired.Cycles[0].Complete {
+		t.Fatalf("长期退役主机不应使周期不完整，got %+v", resRetired.Cycles)
+	}
+
+	// 最后心跳早于周期起点 6 天：仍在 7 天内，仍标为 host_offline_unbackfilled。
+	resRecentOffline := Compute(baseIn(cycleStart - 6*24*3600*1000))
+	if len(resRecentOffline.Cycles) != 1 || resRecentOffline.Cycles[0].Complete {
+		t.Fatalf("7 天内离线主机应标为不完整，got %+v", resRecentOffline.Cycles)
+	}
+	foundOffline := false
+	for _, r := range resRecentOffline.Cycles[0].IncompleteReasons {
+		if r == IncompleteHostOffline {
+			foundOffline = true
+		}
+	}
+	if !foundOffline {
+		t.Fatalf("期望包含 host_offline_unbackfilled，got %+v", resRecentOffline.Cycles[0].IncompleteReasons)
+	}
+}

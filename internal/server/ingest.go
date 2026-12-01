@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -25,14 +26,13 @@ const (
 	shareAdvanceWindow = 24 * 3600 * 1000
 )
 
-func readIngestBody(r *http.Request) ([]byte, int, string, string) {
-	// 压缩前长度限制：严格不超过 protocol.MaxBodyBytes (1 MiB)。
-	raw, err := io.ReadAll(io.LimitReader(r.Body, protocol.MaxBodyBytes+1))
+func readOptionalGzipBody(r *http.Request, maxBytes int64) ([]byte, int, string, string) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if err != nil {
 		return nil, http.StatusBadRequest, "bad_request", "读取请求体失败"
 	}
-	if len(raw) > protocol.MaxBodyBytes {
-		return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过 1 MiB 上限"
+	if int64(len(raw)) > maxBytes {
+		return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "请求体超过上限"
 	}
 	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
 		gz, err := gzip.NewReader(bytes.NewReader(raw))
@@ -40,12 +40,12 @@ func readIngestBody(r *http.Request) ([]byte, int, string, string) {
 			return nil, http.StatusBadRequest, "bad_request", "gzip 解压失败"
 		}
 		defer gz.Close()
-		uncompressed, err := io.ReadAll(io.LimitReader(gz, protocol.MaxBodyBytes+1))
+		uncompressed, err := io.ReadAll(io.LimitReader(gz, maxBytes+1))
 		if err != nil {
 			return nil, http.StatusBadRequest, "bad_request", "gzip 解压读取失败"
 		}
-		if len(uncompressed) > protocol.MaxBodyBytes {
-			return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "解压后请求体超过 1 MiB 上限"
+		if int64(len(uncompressed)) > maxBytes {
+			return nil, http.StatusRequestEntityTooLarge, "payload_too_large", "解压后请求体超过上限"
 		}
 		return uncompressed, 0, "", ""
 	}
@@ -56,7 +56,6 @@ func (s *Server) latestVersions() map[string]string {
 	if s.latestVer != nil {
 		return s.latestVer.LatestVersions()
 	}
-	// 可选回退：如果 download_dir 下存在 latest.json（map[string]string），读取返回。
 	dl := s.cfgMgr.Current().DownloadDir
 	if dl == "" {
 		return nil
@@ -81,7 +80,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, status, errCode, errMsg := readIngestBody(r)
+	body, status, errCode, errMsg := readOptionalGzipBody(r, protocol.MaxBodyBytes)
 	if status != 0 {
 		writeError(w, status, errCode, errMsg)
 		return
@@ -130,7 +129,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// 1. Upsert 主机记录，并获取新主机补录配额余额。
+	// 1. 心跳始终落库（即使事件配额触顶，主机在线状态与心跳时间仍持续更新）。
 	var backfillRem int64
 	err = tx.QueryRowContext(ctx, `
 		SELECT backfill_quota_remaining FROM hosts WHERE user_id = ? AND host_id = ?
@@ -178,18 +177,12 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 2. 校验当日事件配额（仅对携带事件的批次限制；纯心跳与配额观测始终放行）。
+	// 2. 读取当日已用事件配额（配额临界时心跳、观测和配额内事件照常入库）。
 	var dailyUsed int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT count FROM daily_ingest_counters WHERE user_id = ? AND day = ?
 	`, userID, utcDay).Scan(&dailyUsed); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询配额失败")
-		return
-	}
-	if len(req.Events) > 0 && dailyUsed >= s.dailyQuota && backfillRem <= 0 {
-		// 心跳仍提交，事件拒绝并返回 429。
-		_ = tx.Commit()
-		writeError(w, http.StatusTooManyRequests, "daily_quota_exceeded", "已达单空间每日事件上限，请次日继续上报")
 		return
 	}
 
@@ -292,24 +285,67 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		accepted       int
 		rejected       []protocol.Reject
 		newEventsCount int64
-		rejectedCount  int64
+		rejectedDelta  int64
 		correctedCount int64
 		maxEventTS     int64
 		affectedPools  = map[string]bool{}
-		// 记录触发共享命中的 (accountID, ts)，事务提交后用于精准推送 SSE。
-		poolChecks []struct {
+		poolChecks     []struct {
 			accountID int64
 			ts        int64
 		}
 		quotaExceeded bool
 	)
 
-	// 4. 逐条处理事件。
+	clearRejectedEvent := func(eventID string) error {
+		if eventID == "" {
+			return nil
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM rejected_events WHERE user_id = ? AND event_id = ?`, userID, eventID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			rejectedDelta -= n
+		}
+		return nil
+	}
+
+	// 4. 逐条处理事件：合法且在配额内的新事件与所有既有事件更新照常落库；被拒事件记入带时间戳的 rejected_events。
 	for i, ev := range req.Events {
 		reason := validateEvent(ev, accountIDs)
 		if reason != "" {
 			rejected = append(rejected, protocol.Reject{Kind: "event", Index: i, Reason: reason})
-			rejectedCount++
+			rejEvID := strings.TrimSpace(ev.EventID)
+			if rejEvID == "" || len(rejEvID) > 256 {
+				rejEvID = fmt.Sprintf("__invalid_%d_%d", now, i)
+			}
+			rejTS := now
+			if ev.TS > 0 {
+				rejTS = effectiveTS(ev.TS, ev.ClockOffset)
+			}
+			var rejAccID sql.NullInt64
+			rejAccKey := ""
+			if id, ok := accountIDs[ev.AccountRef]; ok {
+				rejAccID = sql.NullInt64{Int64: id, Valid: true}
+				rejAccKey = ev.AccountRef
+			}
+			res, err := tx.ExecContext(ctx, `
+				INSERT INTO rejected_events (user_id, host_id, event_id, account_id, account_key, event_ts, reason, rejected_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(user_id, host_id, event_id) DO UPDATE SET
+					account_id = excluded.account_id,
+					account_key = excluded.account_key,
+					event_ts = excluded.event_ts,
+					reason = excluded.reason,
+					rejected_at = excluded.rejected_at
+			`, userID, hostID, rejEvID, rejAccID, rejAccKey, rejTS, reason, now)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "记录被拒事件失败")
+				return
+			}
+			if _, _ = res.RowsAffected(); true {
+				rejectedDelta++
+			}
 			continue
 		}
 
@@ -325,9 +361,9 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 检查是否已存在同 event_id。
 		var (
 			exID       int64
+			exHostID   string
 			exPV       int
 			exDel      int
 			exAccID    sql.NullInt64
@@ -339,14 +375,14 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			exClockOff int64
 		)
 		err := tx.QueryRowContext(ctx, `
-			SELECT id, parser_version, deleted, account_id, account_confidence, effective_ts,
+			SELECT id, host_id, parser_version, deleted, account_id, account_confidence, effective_ts,
 				input_tokens, cache_read_tokens, cache_write_5m_tokens,
 				cache_write_1h_tokens, output_tokens, reasoning_tokens,
 				model, ts, clock_offset
 			FROM events
 			WHERE user_id = ? AND event_id = ?
 		`, userID, ev.EventID).Scan(
-			&exID, &exPV, &exDel, &exAccID, &exConf, &exEffTS,
+			&exID, &exHostID, &exPV, &exDel, &exAccID, &exConf, &exEffTS,
 			&exTok.Input, &exTok.CacheRead, &exTok.CacheWrite5m,
 			&exTok.CacheWrite1h, &exTok.Output, &exTok.Reasoning,
 			&exModel, &exTS, &exClockOff,
@@ -362,11 +398,11 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if errors.Is(err, sql.ErrNoRows) {
-			// 新事件需消耗每日配额或新主机补录配额。
+			// 新事件按配额接收：配额内的落库，超出的标记 quotaExceeded 并跳过（不回滚已收下的部分）。
 			if dailyUsed+newEventsCount >= s.dailyQuota {
 				if backfillRem <= 0 {
 					quotaExceeded = true
-					break
+					continue
 				}
 				backfillRem--
 			}
@@ -386,6 +422,10 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "internal_error", "写入事件失败")
 				return
 			}
+			if err := clearRejectedEvent(ev.EventID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "清理被拒事件失败")
+				return
+			}
 			newEventsCount++
 			accepted++
 			if !ev.Deleted && effTS > maxEventTS {
@@ -403,16 +443,36 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 既有事件处理：
+		// 既有事件被再次合法提交时清除历史被拒记录。
+		if err := clearRejectedEvent(ev.EventID); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "清理被拒事件失败")
+			return
+		}
+
+		hostChanged := exHostID != hostID
+
 		if ev.ParserVersion < exPV {
-			// 旧解析版本直接忽略，但算作 accepted，防止客户端反复重发。
+			// 旧解析版本忽略解析值变化；若重装后 host_id 变化则仅迁移归属主机以收敛对账。
+			if hostChanged {
+				if _, err := tx.ExecContext(ctx, `UPDATE events SET host_id = ? WHERE id = ?`, hostID, exID); err != nil {
+					writeError(w, http.StatusInternalServerError, "internal_error", "迁移事件主机失败")
+					return
+				}
+				if exDel == 0 && exEffTS > maxEventTS {
+					maxEventTS = exEffTS
+				}
+				if exAccID.Valid {
+					poolChecks = append(poolChecks, struct {
+						accountID int64
+						ts        int64
+					}{exAccID.Int64, exEffTS})
+				}
+			}
 			accepted++
 			continue
 		}
 
 		if ev.ParserVersion > exPV {
-			// 更高解析版本：整条覆盖；若入参归属更低但原事件已有更高可信度，保留更高可信度；
-			// 若入参归属非 unknown 且不低于原归属，则更新。
 			finalAccID := accID
 			finalConf := conf
 			if finalConf.Rank() < model.Confidence(exConf).Rank() && exAccID.Valid {
@@ -422,13 +482,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			changed := exDel != delInt || exTok != ev.Tokens || exModel != ev.Model || exTS != ev.TS || exClockOff != ev.ClockOffset
 			_, err = tx.ExecContext(ctx, `
 				UPDATE events SET
-					ts = ?, clock_offset = ?, effective_ts = ?, received_at = ?,
+					host_id = ?, ts = ?, clock_offset = ?, effective_ts = ?, received_at = ?,
 					client = ?, client_version = ?, parser_version = ?, deleted = ?,
 					account_id = ?, account_confidence = ?, model = ?, model_inferred = ?, session = ?,
 					input_tokens = ?, cache_read_tokens = ?, cache_write_5m_tokens = ?,
 					cache_write_1h_tokens = ?, output_tokens = ?, reasoning_tokens = ?
 				WHERE id = ?
-			`, ev.TS, ev.ClockOffset, effTS, now,
+			`, hostID, ev.TS, ev.ClockOffset, effTS, now,
 				string(ev.Client), truncateRunes(ev.ClientVersion, 32), ev.ParserVersion, delInt,
 				finalAccID, string(finalConf), truncateRunes(ev.Model, 128), modelInfInt, truncateRunes(ev.Session, 64),
 				ev.Input, ev.CacheRead, ev.CacheWrite5m, ev.CacheWrite1h, ev.Output, ev.Reasoning,
@@ -459,7 +519,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// 同解析版本：按 model.Tokens.Max 整条取舍，deleted 只增不减，归属只按 unknown < manual < inferred < exact 提升。
+		// 同解析版本：整条取舍（Total 较大者优先，与到达顺序无关），deleted 只增不减，归属只提升，重装后 host_id 变化时迁移归属主机。
 		mergedTok := exTok.Max(ev.Tokens)
 		finalDel := exDel
 		delChanged := false
@@ -476,15 +536,15 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			accPromoted = true
 		}
 
-		if mergedTok != exTok || delChanged || accPromoted {
+		if mergedTok != exTok || delChanged || accPromoted || hostChanged {
 			_, err = tx.ExecContext(ctx, `
 				UPDATE events SET
-					deleted = ?, account_id = ?, account_confidence = ?,
+					host_id = ?, deleted = ?, account_id = ?, account_confidence = ?,
 					input_tokens = ?, cache_read_tokens = ?, cache_write_5m_tokens = ?,
 					cache_write_1h_tokens = ?, output_tokens = ?, reasoning_tokens = ?,
 					received_at = ?
 				WHERE id = ?
-			`, finalDel, finalAccID, string(finalConf),
+			`, hostID, finalDel, finalAccID, string(finalConf),
 				mergedTok.Input, mergedTok.CacheRead, mergedTok.CacheWrite5m,
 				mergedTok.CacheWrite1h, mergedTok.Output, mergedTok.Reasoning,
 				now, exID)
@@ -494,6 +554,9 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			}
 			if delChanged {
 				correctedCount++
+			}
+			if hostChanged && finalDel == 0 && exEffTS > maxEventTS {
+				maxEventTS = exEffTS
 			}
 			if exAccID.Valid {
 				poolChecks = append(poolChecks, struct {
@@ -511,18 +574,12 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		accepted++
 	}
 
-	if quotaExceeded {
-		_ = tx.Rollback()
-		writeError(w, http.StatusTooManyRequests, "daily_quota_exceeded", "已达单空间每日事件上限，请次日继续上报")
-		return
-	}
-
-	// 5. 逐条处理配额观测，并在 24 小时窗口内前移尚待确定的 7d 共享起点。
+	// 5. 配额观测始终处理并落库；仅对 used_fraction > 0 的有效 7d 观测触发 24 小时内起点前移（排除滑动 reset）。
 	for i, ob := range req.Observations {
 		reason := validateObservation(ob, accountIDs)
 		if reason != "" {
 			rejected = append(rejected, protocol.Reject{Kind: "observation", Index: i, Reason: reason})
-			rejectedCount++
+			rejectedDelta++
 			continue
 		}
 		accID := accountIDs[ob.AccountRef]
@@ -551,9 +608,8 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			if ob.PlanTier != "" {
 				_, _ = tx.ExecContext(ctx, `UPDATE accounts SET plan_tier = ? WHERE id = ?`, truncateRunes(ob.PlanTier, 64), accID)
 			}
-			// 检查是否触发 24 小时内 7d 共享起点前移。
-			if !ob.Disabled && ob.ResetAt > effObsAt {
-				if winMs, is7d := detect7dWindowMs(ob.WindowMin, ob.QuotaPool); is7d {
+			if !ob.Disabled && ob.UsedFraction > 0 && ob.ResetAt > effObsAt {
+				if winMs, is7d := is7dWindow(ob.WindowMin, ob.QuotaPool); is7d {
 					cycleStart := ob.ResetAt - winMs
 					advPools, err := advancePendingSharesTx(ctx, tx, userID, accID, cycleStart, ob.ResetAt, now)
 					if err != nil {
@@ -572,9 +628,8 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 6. 更新主机计数与配额。
+	// 6. 更新每日计数与主机统计并提交事务（即便 quotaExceeded 也提交心跳、观测与配额内的事件）。
 	if newEventsCount > 0 {
-		// 先扣当日配额（最多扣到 dailyQuota），超出部分已在循环中扣除 backfillRem。
 		addDaily := newEventsCount
 		if dailyUsed+addDaily > s.dailyQuota {
 			addDaily = s.dailyQuota - dailyUsed
@@ -596,11 +651,11 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	_, err = tx.ExecContext(ctx, `
 		UPDATE hosts SET
 			last_event_at = CASE WHEN ? > last_event_at THEN ? ELSE last_event_at END,
-			rejected_count = rejected_count + ?,
+			rejected_count = CASE WHEN rejected_count + ? < 0 THEN 0 ELSE rejected_count + ? END,
 			corrected_count = corrected_count + ?,
 			backfill_quota_remaining = ?
 		WHERE user_id = ? AND host_id = ?
-	`, maxEventTS, maxEventTS, rejectedCount, correctedCount, backfillRem, userID, hostID)
+	`, maxEventTS, maxEventTS, rejectedDelta, rejectedDelta, correctedCount, backfillRem, userID, hostID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新主机统计失败")
 		return
@@ -611,8 +666,11 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 7. 推送 SSE：本人始终收到变更通知；拼车池严格经由 PoolReader 检查确实命中 shares 才推送。
-	if accepted > 0 || rejectedCount > 0 {
+	// 7. 失效周期缓存并推送 SSE：
+	//    - 本人空间缓存始终失效；有接受/被拒变更时推送本人 SSE。
+	//    - 拼车池 SSE 严格只推给命中 shares 的池；缓存额外失效该主机贡献过共享用量的池（更新心跳/离线/被拒状态）。
+	s.cycleCache.Invalidate("user", userID)
+	if accepted > 0 || len(rejected) > 0 {
 		s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "ingest", TS: now})
 	}
 	for _, pc := range poolChecks {
@@ -624,7 +682,20 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for pid := range affectedPools {
+		s.cycleCache.Invalidate("pool", pid)
 		s.sse.Publish(SSEEvent{Scope: "pool", ID: pid, Reason: "ingest", TS: now})
+	}
+	if hostPools, err := s.poolRead.AffectedPoolsForHost(ctx, userID, hostID); err == nil {
+		for _, pid := range hostPools {
+			s.cycleCache.Invalidate("pool", pid)
+		}
+	}
+
+	if quotaExceeded {
+		// 提示客户端短间隔重试以保持心跳在线，次日配额刷新后自动继续补报剩余事件。
+		w.Header().Set("Retry-After", "60")
+		writeError(w, http.StatusTooManyRequests, "daily_quota_exceeded", "已达单空间每日事件上限（心跳、观测与配额内事件已保存），请次日继续上报")
+		return
 	}
 
 	writeJSON(w, http.StatusOK, protocol.IngestResponse{
@@ -696,22 +767,7 @@ func validateObservation(ob model.Observation, accounts map[string]int64) string
 	return ""
 }
 
-// detect7dWindowMs 按 cycles.md 规则识别 7d 窗口长度（优先 window_minutes，其次池名）。
-func detect7dWindowMs(windowMin int, quotaPool string) (int64, bool) {
-	if windowMin > 0 {
-		if windowMin >= 6*24*60 && windowMin <= 8*24*60 {
-			return int64(windowMin) * 60 * 1000, true
-		}
-		return 0, false
-	}
-	low := strings.ToLower(quotaPool)
-	if strings.Contains(low, "7d") || strings.Contains(low, "weekly") || strings.Contains(low, "seven_day") || strings.Contains(low, "7_day") || strings.Contains(low, "week") {
-		return weekMs, true
-	}
-	return 0, false
-}
-
-// advancePendingSharesTx 在 24 小时内收到包含共享时刻的 7d 周期观测时，将待定共享的 valid_from 前移到周期起点。
+// advancePendingSharesTx 在 24 小时内收到包含共享时刻的有效 7d 周期观测时，将待定共享的 valid_from 前移到周期起点。
 func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, accountID, cycleStart, resetAt, now int64) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, pool_id, created_at, valid_from
@@ -743,12 +799,10 @@ func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, acco
 
 	var affected []string
 	for _, ps := range list {
-		// 仅在共享后 24 小时内前移；超过 24 小时后不再前移并固定起点。
 		if now > ps.createdAt+shareAdvanceWindow {
 			_, _ = tx.ExecContext(ctx, `UPDATE shares SET start_resolved = 1 WHERE id = ?`, ps.id)
 			continue
 		}
-		// 7d 周期必须包含共享时刻：cycleStart <= createdAt < resetAt。
 		if cycleStart <= ps.createdAt && ps.createdAt < resetAt {
 			newFrom := ps.validFrom
 			if cycleStart < newFrom {
@@ -765,7 +819,7 @@ func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, acco
 	return affected, nil
 }
 
-// handleReconcile 按主机、客户端与原始 TS 的 UTC 自然日对账，返回服务端与客户端不一致的日期。
+// handleReconcile 按主机、客户端与原始 TS 的 UTC 自然日对账，支持 gzip 请求体，读走 WAL 只读连接池。
 func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	if !s.checkOrigin(w, r, false) {
 		return
@@ -774,8 +828,13 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	body, status, errCode, errMsg := readOptionalGzipBody(r, 2<<20)
+	if status != 0 {
+		writeError(w, status, errCode, errMsg)
+		return
+	}
 	var req protocol.ReconcileRequest
-	if err := decodeJSON(r, &req, 2<<20); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
 		return
 	}
@@ -807,7 +866,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		clientTotals[k] = tot{count: d.Count, tokens: d.Tokens}
 	}
 
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day,
 			client,
 			COUNT(*) AS cnt,
