@@ -1,0 +1,1411 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"tokshare/internal/attribution"
+	"tokshare/internal/collect"
+	"tokshare/internal/config"
+	"tokshare/internal/model"
+	"tokshare/internal/protocol"
+	"tokshare/internal/sqlitedb"
+)
+
+var (
+	testAccA = model.LoginAccount(model.ProviderOpenAI, "alice@example.com", "org-a")
+	testAccB = model.LoginAccount(model.ProviderOpenAI, "bob@example.com", "org-b")
+	testCLI1 = model.LoginAccount(model.ProviderGoogle, "cli1@example.com", "ws-1")
+	testCLI2 = model.LoginAccount(model.ProviderGoogle, "cli2@example.com", "ws-2")
+)
+
+func makeRawEvent(id string, client model.Client, tsMS int64, input, output int64, sessionID string, sessionStart int64, sourcePath string) collect.RawEvent {
+	return collect.RawEvent{
+		Event: model.Event{
+			EventID:       id,
+			TS:            tsMS,
+			Client:        client,
+			ParserVersion: 1,
+			Model:         "gpt-synth-1",
+			Tokens: model.Tokens{
+				Input:     input,
+				Output:    output,
+				Reasoning: output / 2,
+			},
+		},
+		SessionID:    sessionID,
+		SessionStart: sessionStart,
+		SourcePath:   sourcePath,
+	}
+}
+
+func newTestConfig(targets ...config.Target) *config.Config {
+	return &config.Config{
+		Version: 1,
+		HostID:  "0123456789abcdef0123456789abcdef",
+		Targets: targets,
+		Update:  config.Update{Policy: "auto", Channel: "stable"},
+	}
+}
+
+func fastOptions(nowFn func() time.Time) Options {
+	return Options{
+		ScanInterval:       20 * time.Millisecond,
+		UploadMinInterval:  20 * time.Millisecond,
+		HeartbeatInterval:  40 * time.Millisecond,
+		BackfillBatchDelay: 10 * time.Millisecond,
+		InitialBackoff:     15 * time.Millisecond,
+		MaxBackoff:         60 * time.Millisecond,
+		AuthRetryInterval:  40 * time.Millisecond,
+		ReconcileInterval:  200 * time.Millisecond,
+		DowntimeThreshold:  60 * time.Second,
+		Now:                nowFn,
+	}
+}
+
+func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, desc string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("等待超时: %s", desc)
+}
+
+// 故障表 1：断网、服务端停机 -> 指数退避上限 5 分钟，恢复后补报不丢数据。
+func TestFault_NetworkOutageAndBackoffRecovery(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	srv.SetMode(modeDown503)
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	col := newFakeCollector(model.ClientCodex, 1)
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e1", model.ClientCodex, nowMS-2000, 100, 50, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e2", model.ClientCodex, nowMS-1000, 200, 80, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+		},
+	})
+	accSrc := &fakeAccountSource{client: model.ClientCodex, current: &testAccA}
+	cfg := newTestConfig(config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"})
+
+	// 先验证指数退避与 5 分钟上限计算。
+	agDefault, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}, AccountSources: []collect.AccountSource{accSrc}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := agDefault.computeBackoff(1); got != 5*time.Second {
+		t.Fatalf("backoff(1)=%v, want 5s", got)
+	}
+	if got := agDefault.computeBackoff(2); got != 10*time.Second {
+		t.Fatalf("backoff(2)=%v, want 10s", got)
+	}
+	if got := agDefault.computeBackoff(10); got != 5*time.Minute {
+		t.Fatalf("backoff(10)=%v, want 5m cap", got)
+	}
+
+	// 启动快速循环测试断网 -> 恢复补报。
+	ag, err := New(cfg, store, Deps{
+		Collectors:     []collect.Collector{col},
+		AccountSources: []collect.AccountSource{accSrc},
+	}, fastOptions(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+
+	// 等待至少发生 2 次 503 失败。
+	waitUntil(t, 2*time.Second, func() bool {
+		ic, _ := srv.Stats()
+		return ic >= 2
+	}, "服务端 503 期间应持续退避重试")
+
+	if cnt, _ := srv.ActiveEventTotals(); cnt != 0 {
+		t.Fatalf("停机期间服务端不应有事件，got %d", cnt)
+	}
+
+	// 恢复服务 -> 应自动补齐全部事件并触发对账。
+	srv.SetMode(modeNormal)
+	waitUntil(t, 3*time.Second, func() bool {
+		cnt, toks := srv.ActiveEventTotals()
+		_, rc := srv.Stats()
+		return cnt == 2 && toks == 430 && rc >= 1
+	}, "恢复后应补报全部事件并触发对账")
+
+	cancel()
+	<-done
+}
+
+// 故障表 2：服务端已入库但响应丢失 -> 重发按 event_id 去重，不丢不重。
+func TestFault_ServerWroteButResponseLost(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	srv.SetDropAfterWriteOnce()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-drop-1", model.ClientCodex, nowMS, 300, 100, "s1", nowMS, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e-drop-2", model.ClientCodex, nowMS+1, 400, 200, "s1", nowMS, "/synth/codex/s1.jsonl"),
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一次上报：服务端已写入内存，但连接断开 -> agent 收到错误，事件保持未确认。
+	if _, err := ag.SyncTargetOnce(ctx, target); err == nil {
+		t.Fatal("响应丢失应返回错误")
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 2 || toks != 1000 {
+		t.Fatalf("服务端应已入库，got cnt=%d toks=%d", cnt, toks)
+	}
+	pending, _, err := store.PendingCountForTarget(ctx, TargetID(target.Server, target.Key))
+	if err != nil || pending != 2 {
+		t.Fatalf("响应丢失后本地应仍保持 2 条未确认，got %d err=%v", pending, err)
+	}
+
+	// 第二次重发：服务端按 event_id 幂等去重，合计不变，本地确认归零。
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatalf("重发应成功: %v", err)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 2 || toks != 1000 {
+		t.Fatalf("去重后合计应保持 cnt=2 toks=1000，got cnt=%d toks=%d", cnt, toks)
+	}
+	pending, _, _ = store.PendingCountForTarget(ctx, TargetID(target.Server, target.Key))
+	if pending != 0 {
+		t.Fatalf("重发成功后 pending 应为 0，got %d", pending)
+	}
+}
+
+// 故障表 3：鉴权失败或反代误返回 4xx -> 不永久停止，每 10 分钟重试，status 显示错误，恢复后补报。
+func TestFault_Auth4xxAndProxy4xxRetriesPeriodically(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	srv.SetMode(modeAuth401)
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-auth-1", model.ClientCodex, nowMS, 100, 50, "s1", nowMS, "/synth/codex/s1.jsonl"),
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+
+	// 先验证默认配置下 401/403 返回 10 分钟重试间隔。
+	agDefault, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := agDefault.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res, err := agDefault.SyncTargetOnce(ctx, target)
+	if err == nil || res.StatusCode != 401 || res.RetryAfter != 10*time.Minute {
+		t.Fatalf("401 应返回 10m 重试间隔，got res=%+v err=%v", res, err)
+	}
+	// status/LocalReport 必须显示错误。
+	rep, err := store.LocalReport(ctx, cfg.Targets)
+	if err != nil || len(rep.Targets) != 1 || !strings.Contains(rep.Targets[0].LastError, "401") {
+		t.Fatalf("status 应显示 401 错误，got %+v err=%v", rep, err)
+	}
+
+	// 验证反代 403 也不永久停止，并在恢复后自动补报。
+	srv.SetMode(modeProxy403)
+	agFast, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, fastOptions(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- agFast.Run(runCtx) }()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		ic, _ := srv.Stats()
+		return ic >= 3
+	}, "4xx 不应永久停止，应周期重试")
+
+	srv.SetMode(modeNormal)
+	waitUntil(t, 2*time.Second, func() bool {
+		cnt, _ := srv.ActiveEventTotals()
+		return cnt == 1
+	}, "4xx 恢复后应自动补报")
+
+	cancel()
+	<-done
+}
+
+// 故障表 4：批次中个别事件/观测非法 -> 逐条隔离并计数，不阻塞其余事件，不引起对账死循环；parser_version 修复后可重发。
+func TestFault_PartialBatchRejectionIsolation(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	srv.RejectEvent("e-bad", "invalid_model")
+	srv.RejectObsPool("bad-pool", "invalid_pool")
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-ok-1", model.ClientCodex, nowMS-2000, 100, 50, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e-bad", model.ClientCodex, nowMS-1000, 999, 1, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e-ok-2", model.ClientCodex, nowMS, 200, 100, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+		},
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "good-pool", UsedFraction: 0.2, ResetAt: nowMS + 3600_000, ObservedAt: nowMS}, Account: &testAccA},
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "bad-pool", UsedFraction: 0.5, ResetAt: nowMS + 3600_000, ObservedAt: nowMS}, Account: &testAccA},
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+	ag, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ag.SyncTargetOnce(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Accepted != 3 || res.Rejected != 2 {
+		t.Fatalf("应接受 3 条（2 事件+1 观测）并拒绝 2 条，got %+v", res)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 2 || toks != 450 {
+		t.Fatalf("服务端应已保存其余 2 条正常事件，got cnt=%d toks=%d", cnt, toks)
+	}
+	if srv.ObsCount() != 1 {
+		t.Fatalf("服务端应已保存 1 条正常观测，got %d", srv.ObsCount())
+	}
+
+	// 再次上报：被拒条目已隔离，pending 必须为 0，不再重发被拒项。
+	pending, _, _ := store.PendingCountForTarget(ctx, TargetID(target.Server, target.Key))
+	if pending != 0 {
+		t.Fatalf("被拒条目隔离后 pending 应为 0，got %d", pending)
+	}
+	rep, err := store.LocalReport(ctx, cfg.Targets)
+	if err != nil || rep.Targets[0].Rejected != 2 {
+		t.Fatalf("rejected_count 应为 2，got %+v err=%v", rep.Targets, err)
+	}
+
+	// 对账不应因被拒事件误报不一致。
+	mismatched, err := ag.ReconcileTargetOnce(ctx, target)
+	if err != nil || mismatched != 0 {
+		t.Fatalf("被拒事件不应引起对账不一致，got mismatched=%d err=%v", mismatched, err)
+	}
+
+	// 若 parser_version 升级修复了 e-bad，允许重新发送并被服务端接受。
+	srv.ClearRejectEvent("e-bad")
+	col.SetParserVersion(2)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS + 1000,
+		events: []collect.RawEvent{
+			makeRawEvent("e-ok-1", model.ClientCodex, nowMS-2000, 100, 50, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e-bad", model.ClientCodex, nowMS-1000, 500, 100, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e-ok-2", model.ClientCodex, nowMS, 200, 100, "s1", nowMS-5000, "/synth/codex/s1.jsonl"),
+		},
+	})
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 3 || toks != 1050 {
+		t.Fatalf("修复后 e-bad 应被重新上报并接受，got cnt=%d toks=%d", cnt, toks)
+	}
+}
+
+// 故障表 5：agent 停止期间使用了 AI 且发生换账号 -> 重启从游标继续，有日志按日志，无日志标 unknown，不换账号视为连续。
+func TestFault_AgentStoppedDuringAIUsageAndSwitch(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dbPath, bakPath := filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak")
+
+	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(t0.UnixMilli())
+	nowFn := func() time.Time { return time.UnixMilli(clock.Load()) }
+
+	codexCol := newFakeCollector(model.ClientCodex, 1)
+	cliCol := newFakeCollector(model.ClientAntigravityCLI, 1)
+	codexAcc := &fakeAccountSource{client: model.ClientCodex, current: &testAccA}
+	cliAcc := &fakeAccountSource{client: model.ClientAntigravityCLI, current: &testCLI1}
+	cliLog := &fakeSwitchLog{client: model.ClientAntigravityCLI}
+
+	codexCol.SetSource(&fakeSourceData{
+		path:    "/synth/codex/a.jsonl",
+		modTime: t0.UnixMilli(),
+		events: []collect.RawEvent{
+			makeRawEvent("codex-before", model.ClientCodex, t0.UnixMilli(), 100, 20, "cs1", t0.UnixMilli(), "/synth/codex/a.jsonl"),
+		},
+	})
+	cliCol.SetSource(&fakeSourceData{
+		path:    "/synth/cli/a.jsonl",
+		modTime: t0.UnixMilli(),
+		events: []collect.RawEvent{
+			makeRawEvent("cli-before", model.ClientAntigravityCLI, t0.UnixMilli(), 100, 20, "gs1", t0.UnixMilli(), "/synth/cli/a.jsonl"),
+		},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+	deps := Deps{
+		Collectors:     []collect.Collector{codexCol, cliCol},
+		AccountSources: []collect.AccountSource{codexAcc, cliAcc},
+		SwitchLogs:     []collect.SwitchLog{cliLog},
+		FollowsSwitch:  map[model.Client]bool{model.ClientCodex: true, model.ClientAntigravityCLI: true},
+	}
+
+	// 第一阶段：agent 启动、扫描并上报，然后停止。
+	store1, err := OpenStore(dbPath, bakPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag1, err := New(cfg, store1, deps, Options{Now: nowFn, DowntimeThreshold: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := ag1.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store1.Close()
+
+	// agent 停止 10 分钟：期间两个客户端都切换了账号并产生了新用量。
+	tMid1 := t0.Add(3 * time.Minute).UnixMilli()
+	tSwitch := t0.Add(5 * time.Minute).UnixMilli()
+	tMid2 := t0.Add(7 * time.Minute).UnixMilli()
+	tRestart := t0.Add(10 * time.Minute).UnixMilli()
+
+	codexAcc.Set(&testAccB)
+	cliAcc.Set(&testCLI2)
+	cliLog.Add(collect.AccountSwitch{At: tSwitch, Account: &testCLI2})
+
+	codexCol.SetSource(&fakeSourceData{
+		path:    "/synth/codex/a.jsonl",
+		modTime: tRestart,
+		events: []collect.RawEvent{
+			makeRawEvent("codex-before", model.ClientCodex, t0.UnixMilli(), 100, 20, "cs1", t0.UnixMilli(), "/synth/codex/a.jsonl"),
+			makeRawEvent("codex-during", model.ClientCodex, tMid1, 200, 40, "cs2", tMid1, "/synth/codex/a.jsonl"),
+			makeRawEvent("codex-after", model.ClientCodex, tRestart+1000, 300, 60, "cs3", tRestart, "/synth/codex/a.jsonl"),
+		},
+	})
+	cliCol.SetSource(&fakeSourceData{
+		path:    "/synth/cli/a.jsonl",
+		modTime: tRestart,
+		events: []collect.RawEvent{
+			makeRawEvent("cli-before", model.ClientAntigravityCLI, t0.UnixMilli(), 100, 20, "gs1", t0.UnixMilli(), "/synth/cli/a.jsonl"),
+			makeRawEvent("cli-during-1", model.ClientAntigravityCLI, tMid1, 150, 30, "gs2", tMid1, "/synth/cli/a.jsonl"),
+			makeRawEvent("cli-during-2", model.ClientAntigravityCLI, tMid2, 250, 50, "gs3", tMid2, "/synth/cli/a.jsonl"),
+		},
+	})
+
+	// 第二阶段：agent 重启，继续从游标读取并上报。
+	clock.Store(tRestart)
+	store2, err := OpenStore(dbPath, bakPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store2.Close()
+	ag2, err := New(cfg, store2, deps, Options{Now: nowFn, DowntimeThreshold: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ag2.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证 Codex（无切换日志）：停机期间事件为 unknown，重启后为 B。
+	if ev, ok := srv.GetEvent("codex-during"); !ok || ev.AccountRef != "" || ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("Codex 停机期间换号应标 unknown，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("codex-after"); !ok || ev.AccountRef != testAccB.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("Codex 重启后应归新账号 B，got %+v ok=%v", ev, ok)
+	}
+
+	// 验证 Antigravity CLI（有 applyAuthResult 切换日志）：tMid1 归 CLI1，tMid2 归 CLI2。
+	if ev, ok := srv.GetEvent("cli-during-1"); !ok || ev.AccountRef != testCLI1.Key {
+		t.Fatalf("CLI 切换前停机事件应归 CLI1，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("cli-during-2"); !ok || ev.AccountRef != testCLI2.Key {
+		t.Fatalf("CLI 切换后停机事件应归 CLI2，got %+v ok=%v", ev, ok)
+	}
+}
+
+// 故障表 6：本地状态库损坏 -> 自动重建并全量重扫，服务端去重后合计不变；版本更高时拒绝打开不销毁。
+func TestFault_CorruptStateDBRebuildAndDedupe(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dbPath, bakPath := filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak")
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-c1", model.ClientCodex, nowMS-1000, 100, 50, "s1", nowMS-2000, "/synth/codex/s1.jsonl"),
+			makeRawEvent("e-c2", model.ClientCodex, nowMS, 200, 100, "s1", nowMS-2000, "/synth/codex/s1.jsonl"),
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+	ctx := context.Background()
+
+	// 首次运行并上报。
+	store1, err := OpenStore(dbPath, bakPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ag1, err := New(cfg, store1, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ag1.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store1.Close()
+
+	// 故意写垃圾字节破坏 state.db。
+	if err := os.WriteFile(dbPath, []byte("THIS IS NOT A VALID SQLITE DATABASE FILE!!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重新打开：必须自动检测损坏并重建（Rebuilt=true）。
+	store2, err := OpenStore(dbPath, bakPath)
+	if err != nil {
+		t.Fatalf("损坏库应自动重建而非失败: %v", err)
+	}
+	if !store2.Rebuilt {
+		t.Fatal("期望 store2.Rebuilt == true")
+	}
+
+	// 全量重扫并重发 -> 服务端去重后合计完全不变。
+	ag2, err := New(cfg, store2, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ag2.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store2.Close()
+
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 2 || toks != 450 {
+		t.Fatalf("重建重扫后服务端合计应保持 cnt=2 toks=450，got cnt=%d toks=%d", cnt, toks)
+	}
+
+	// 额外验证：若数据库 user_version 高于当前程序（OTA 降级保护），必须拒绝打开，不得误当损坏删除。
+	rawDB, err := sqlitedb.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec("PRAGMA user_version = 999"); err != nil {
+		rawDB.Close()
+		t.Fatal(err)
+	}
+	rawDB.Close()
+
+	if _, err := OpenStore(dbPath, bakPath); err == nil {
+		t.Fatal("user_version 高于程序支持时必须拒绝打开，不可重建")
+	}
+}
+
+// 故障表 7：服务端丢数据（如从旧备份恢复）-> 对账发现不一致日期后自动重发恢复。
+func TestFault_ServerDataLossRollbackAndReconcile(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	day1 := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC).UnixMilli()
+	day2 := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC).UnixMilli()
+	day3 := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/hist.jsonl",
+		modTime: day3,
+		events: []collect.RawEvent{
+			makeRawEvent("e-d1", model.ClientCodex, day1, 100, 10, "s1", day1, "/synth/codex/hist.jsonl"),
+			makeRawEvent("e-d2-a", model.ClientCodex, day2, 200, 20, "s2", day2, "/synth/codex/hist.jsonl"),
+			makeRawEvent("e-d2-b", model.ClientCodex, day2+1000, 300, 30, "s2", day2, "/synth/codex/hist.jsonl"),
+			makeRawEvent("e-d3", model.ClientCodex, day3, 400, 40, "s3", day3, "/synth/codex/hist.jsonl"),
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 4 || toks != 1100 {
+		t.Fatalf("初次上报合计错误: cnt=%d toks=%d", cnt, toks)
+	}
+
+	// 模拟服务端从旧备份恢复，丢失 2026-11-09 的全部数据。
+	lost := srv.DeleteEventsOnDay("2026-11-09")
+	if lost != 2 {
+		t.Fatalf("应删除 2 条，got %d", lost)
+	}
+
+	// 执行对账 -> 应发现 1 个不一致日期并重置其 ack。
+	mismatched, err := ag.ReconcileTargetOnce(ctx, target)
+	if err != nil || mismatched != 1 {
+		t.Fatalf("对账应发现 1 个不一致日期，got mismatched=%d err=%v", mismatched, err)
+	}
+	pending, _, _ := store.PendingCountForTarget(ctx, TargetID(target.Server, target.Key))
+	if pending != 2 {
+		t.Fatalf("重置后应有 2 条待重发，got %d", pending)
+	}
+
+	// 再次上报 -> 丢失的 2 条全部恢复，再次对账一致。
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 4 || toks != 1100 {
+		t.Fatalf("补发后服务端应完全恢复: cnt=%d toks=%d", cnt, toks)
+	}
+	if m2, err := ag.ReconcileTargetOnce(ctx, target); err != nil || m2 != 0 {
+		t.Fatalf("恢复后对账应完全一致，got %d err=%v", m2, err)
+	}
+}
+
+// 故障表 8 + 429 + 心跳新版本通知：426 保留本地事件并立即触发 OTA；429 遵守 Retry-After；心跳带新版本通知 OTA。
+func TestFault_Protocol426_429_AndHeartbeatOTA(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s1.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-426", model.ClientCodex, nowMS, 100, 50, "s1", nowMS, "/synth/codex/s1.jsonl"),
+		},
+	})
+	updater := &fakeUpdater{statusText: "ok"}
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+	ag, err := New(cfg, store, Deps{
+		Collectors:   []collect.Collector{col},
+		Updater:      updater,
+		AgentVersion: "v1.0.0",
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 426 Upgrade Required -> 立即触发 OnUpgradeRequired，事件保留在本地。
+	srv.SetMode(modeUpgrade426)
+	res, err := ag.SyncTargetOnce(ctx, target)
+	if err == nil || !res.UpgradeNeeded || res.StatusCode != 426 {
+		t.Fatalf("应返回 426 UpgradeNeeded，got res=%+v err=%v", res, err)
+	}
+	updater.mu.Lock()
+	got426 := len(updater.upgrade426)
+	updater.mu.Unlock()
+	if got426 != 1 {
+		t.Fatalf("426 应立即触发 OTA，got calls=%d", got426)
+	}
+	pending, _, _ := store.PendingCountForTarget(ctx, TargetID(target.Server, target.Key))
+	if pending != 1 {
+		t.Fatalf("426 后事件必须留在本地，got pending=%d", pending)
+	}
+
+	// 2. 429 Too Many Requests 带 Retry-After: 120。
+	srv.SetMode(modeRateLimit429)
+	srv.SetRetryAfter("120")
+	res, err = ag.SyncTargetOnce(ctx, target)
+	if err == nil || res.StatusCode != 429 || res.RetryAfter != 120*time.Second {
+		t.Fatalf("429 应遵循 Retry-After=120s，got res=%+v err=%v", res, err)
+	}
+
+	// 3. 恢复正常并返回新版本 -> 触发 OnHeartbeatVersion 并补报本地留存的事件。
+	srv.SetMode(modeNormal)
+	srv.SetLatestVersion(map[string]string{"stable": "v1.2.0", "beta": "v1.3.0-beta.1"})
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatalf("恢复后上报应成功: %v", err)
+	}
+	if cnt, _ := srv.ActiveEventTotals(); cnt != 1 {
+		t.Fatalf("426/429 后留存事件应成功补报，got %d", cnt)
+	}
+	updater.mu.Lock()
+	hbLen := len(updater.heartbeatLatest)
+	var stableVer string
+	if hbLen > 0 {
+		stableVer = updater.heartbeatLatest[0]["stable"]
+	}
+	updater.mu.Unlock()
+	if hbLen != 1 || stableVer != "v1.2.0" {
+		t.Fatalf("心跳新版本应触发 OTA 通知，got len=%d stable=%q", hbLen, stableVer)
+	}
+}
+
+// 多目标隔离：单目标故障不影响另一目标正常上报，故障目标恢复后独立补齐全部历史。
+func TestMultiTarget_SingleTargetFailureDoesNotAffectOthers(t *testing.T) {
+	srvA := newFakeServer("KEY-A")
+	defer srvA.Close()
+	srvB := newFakeServer("KEY-B")
+	defer srvB.Close()
+
+	srvA.SetMode(modeDown503) // 目标 A 不可达
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/m.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-m1", model.ClientCodex, nowMS-1000, 100, 50, "s1", nowMS-2000, "/synth/codex/m.jsonl"),
+			makeRawEvent("e-m2", model.ClientCodex, nowMS, 200, 100, "s1", nowMS-2000, "/synth/codex/m.jsonl"),
+		},
+	})
+
+	cfg := newTestConfig(
+		config.Target{Server: srvA.URL(), Key: "KEY-A"},
+		config.Target{Server: srvB.URL(), Key: "KEY-B"},
+	)
+	updater := &fakeUpdater{}
+	ag, err := New(cfg, store, Deps{
+		Collectors: []collect.Collector{col},
+		Updater:    updater,
+	}, fastOptions(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+
+	// 目标 B 立即收到全部数据，不受目标 A 故障影响。
+	waitUntil(t, 2*time.Second, func() bool {
+		cnt, toks := srvB.ActiveEventTotals()
+		return cnt == 2 && toks == 450
+	}, "目标 B 应在目标 A 故障时正常收齐数据")
+
+	if cntA, _ := srvA.ActiveEventTotals(); cntA != 0 {
+		t.Fatalf("目标 A 故障期间应为 0，got %d", cntA)
+	}
+	updater.mu.Lock()
+	healthy := updater.healthyCalled
+	updater.mu.Unlock()
+	if healthy != 1 {
+		t.Fatalf("首次本地扫描完成后应写健康标记，got %d", healthy)
+	}
+
+	// 目标 A 恢复后自动补齐全部数据。
+	srvA.SetMode(modeNormal)
+	waitUntil(t, 3*time.Second, func() bool {
+		cnt, toks := srvA.ActiveEventTotals()
+		return cnt == 2 && toks == 450
+	}, "目标 A 恢复后应独立补齐全部历史")
+
+	cancel()
+	<-done
+}
+
+// 历史补录新到旧、实时优先、MaxItems 与 MaxBodyBytes（gzip 前后 <= 1 MiB）限制。
+func TestBackfill_NewestToOldest_RealtimePriority_AndLimits(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	baseTS := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	const totalHist = 2200 // 超过单批 MaxItems=2000
+	histEvents := make([]collect.RawEvent, totalHist)
+	for i := 0; i < totalHist; i++ {
+		ts := baseTS + int64(i)*1000
+		histEvents[i] = makeRawEvent(fmt.Sprintf("hist-%04d", i), model.ClientCodex, ts, 10, 5, "s-hist", baseTS, "/synth/codex/hist.jsonl")
+	}
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/hist.jsonl",
+		modTime: baseTS + int64(totalHist)*1000,
+		events:  histEvents,
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.3, ResetAt: baseTS + 99999999, ObservedAt: baseTS + 5000000}, Account: &testAccA},
+		},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 第一批上报：应最多发送 MaxItems (1 obs + 1999 events = 2000)，且按 ts 从新到旧！
+	res1, err := ag.SyncTargetOnce(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res1.SentEvents+res1.SentObs != protocol.MaxItems {
+		t.Fatalf("第一批应满批 %d 条，got events=%d obs=%d", protocol.MaxItems, res1.SentEvents, res1.SentObs)
+	}
+	if !res1.HitCap {
+		t.Fatal("第一批应标记 HitCap=true")
+	}
+	srv.mu.Lock()
+	batch1 := srv.batches[0]
+	srv.mu.Unlock()
+	if len(batch1.Events) < 2 || batch1.Events[0].TS <= batch1.Events[len(batch1.Events)-1].TS {
+		t.Fatalf("补录顺序必须新到旧，首条 ts=%d 末条 ts=%d", batch1.Events[0].TS, batch1.Events[len(batch1.Events)-1].TS)
+	}
+	if batch1.Events[0].EventID != "hist-2199" {
+		t.Fatalf("第一条应为最新历史事件 hist-2199，got %s", batch1.Events[0].EventID)
+	}
+
+	// 补录中途产生一条实时新事件 -> 下一批必须排在剩余旧历史前面（实时优先）！
+	rtTS := baseTS + 10_000_000
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/rt.jsonl",
+		modTime: rtTS,
+		events: []collect.RawEvent{
+			makeRawEvent("realtime-now", model.ClientCodex, rtTS, 50, 50, "s-rt", rtTS, "/synth/codex/rt.jsonl"),
+		},
+	})
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	res2, err := ag.SyncTargetOnce(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.SentEvents != totalHist-res1.SentEvents+1 {
+		t.Fatalf("第二批应发完剩余历史 + 1 条实时，got %d", res2.SentEvents)
+	}
+	srv.mu.Lock()
+	batch2 := srv.batches[1]
+	maxRaw, maxGZ, maxItems := srv.maxRawBytes, srv.maxGzipBytes, srv.maxBatchItems
+	srv.mu.Unlock()
+	if batch2.Events[0].EventID != "realtime-now" {
+		t.Fatalf("实时事件必须优先于剩余旧历史发送，got first=%s", batch2.Events[0].EventID)
+	}
+	if maxRaw > protocol.MaxBodyBytes || maxGZ > protocol.MaxBodyBytes || maxItems > protocol.MaxItems {
+		t.Fatalf("超出协议上限: raw=%d gz=%d items=%d", maxRaw, maxGZ, maxItems)
+	}
+}
+
+// 验证超大事件导致 rawJSON 超过 1 MiB 时自动二分拆批（gzip 前后均不超过 1 MiB）。
+func TestBatchBodySizeSplitUnder1MiB(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	// 构造 600 条每条 ~3KB 的事件（总 rawJSON ~1.8MB > 1 MiB，但条数 < 2000），触发按字节拆批。
+	baseTS := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC).UnixMilli()
+	longModel := "model-" + strings.Repeat("x", 2800)
+	evs := make([]collect.RawEvent, 600)
+	for i := range evs {
+		re := makeRawEvent(fmt.Sprintf("big-%04d", i), model.ClientClaudeCode, baseTS+int64(i)*1000, 10, 10, "s", baseTS, "/synth/big.jsonl")
+		re.Event.Model = longModel
+		evs[i] = re
+	}
+	col := newFakeCollector(model.ClientClaudeCode, 1)
+	col.SetSource(&fakeSourceData{path: "/synth/big.jsonl", modTime: baseTS, events: evs})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	batches := 0
+	for {
+		pending, _, _ := store.PendingCountForTarget(ctx, TargetID(target.Server, target.Key))
+		if pending == 0 {
+			break
+		}
+		if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+			t.Fatal(err)
+		}
+		batches++
+		if batches > 20 {
+			t.Fatal("拆批次数过多")
+		}
+	}
+	if batches < 2 {
+		t.Fatalf("应拆成至少 2 批以满足 1 MiB 上限，got %d 批", batches)
+	}
+	if cnt, _ := srv.ActiveEventTotals(); cnt != 600 {
+		t.Fatalf("拆批后应完整送达 600 条，got %d", cnt)
+	}
+	srv.mu.Lock()
+	maxRaw, maxGZ := srv.maxRawBytes, srv.maxGzipBytes
+	srv.mu.Unlock()
+	if maxRaw > protocol.MaxBodyBytes || maxGZ > protocol.MaxBodyBytes {
+		t.Fatalf("超过 1 MiB 限制: maxRaw=%d maxGZ=%d", maxRaw, maxGZ)
+	}
+}
+
+// 解析更正与删除：parser_version 升级后重扫仍存在的源文件，更正 token、标记 deleted，
+// 源文件已不存在的事件不动，对账不含已删除事件。
+func TestParserVersionUpgrade_CorrectionAndDeleted(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientAntigravityCLI, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/cli/exists.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-fix", model.ClientAntigravityCLI, nowMS-3000, 1000, 500, "s1", nowMS-5000, "/synth/cli/exists.jsonl"), // v1 多算了，v2 应改小
+			makeRawEvent("e-same", model.ClientAntigravityCLI, nowMS-2000, 200, 100, "s1", nowMS-5000, "/synth/cli/exists.jsonl"), // v2 不变
+			makeRawEvent("e-drop", model.ClientAntigravityCLI, nowMS-1000, 400, 200, "s1", nowMS-5000, "/synth/cli/exists.jsonl"), // v2 判定不应存在 -> deleted
+		},
+	})
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/cli/gone.jsonl",
+		modTime: nowMS - 10_000,
+		events: []collect.RawEvent{
+			makeRawEvent("e-gone-src", model.ClientAntigravityCLI, nowMS-10_000, 300, 100, "s0", nowMS-15_000, "/synth/cli/gone.jsonl"),
+		},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 4 || toks != 2800 {
+		t.Fatalf("v1 上报合计错误: cnt=%d toks=%d", cnt, toks)
+	}
+
+	// 升级到 parser_version=2：gone.jsonl 已被清理；exists.jsonl 修复 e-fix 并去掉 e-drop。
+	col.RemoveSource("/synth/cli/gone.jsonl")
+	col.SetParserVersion(2)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/cli/exists.jsonl",
+		modTime: nowMS, // 即使 mtime 未变，parser_version 升级也必须强制重扫！
+		events: []collect.RawEvent{
+			makeRawEvent("e-fix", model.ClientAntigravityCLI, nowMS-3000, 600, 200, "s1", nowMS-5000, "/synth/cli/exists.jsonl"),
+			makeRawEvent("e-same", model.ClientAntigravityCLI, nowMS-2000, 200, 100, "s1", nowMS-5000, "/synth/cli/exists.jsonl"),
+		},
+	})
+
+	sum, err := ag.ScanOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.EventsDeleted != 1 || sum.EventsCorrected < 2 {
+		t.Fatalf("应有 1 条删除和至少 2 条更正，got %+v", sum)
+	}
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+
+	// 验证服务端状态：
+	// e-fix = 800 (v2 整条覆盖为更小值)
+	// e-same = 300
+	// e-drop = deleted (不计入合计)
+	// e-gone-src = 400 (源文件不存在，保持不动！)
+	// 有效合计：3 条，800 + 300 + 400 = 1500
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 3 || toks != 1500 {
+		t.Fatalf("v2 更正后服务端合计错误: cnt=%d toks=%d, want 3 / 1500", cnt, toks)
+	}
+	if ev, ok := srv.GetEvent("e-fix"); !ok || ev.ParserVersion != 2 || ev.Tokens.Total() != 800 {
+		t.Fatalf("e-fix 未被 v2 覆盖: %+v", ev)
+	}
+	if ev, ok := srv.GetEvent("e-drop"); !ok || !ev.Deleted || ev.ParserVersion != 2 {
+		t.Fatalf("e-drop 未标记 deleted: %+v", ev)
+	}
+	if ev, ok := srv.GetEvent("e-gone-src"); !ok || ev.Deleted || ev.Tokens.Total() != 400 {
+		t.Fatalf("已消失源文件的事件不应被删除或修改: %+v", ev)
+	}
+
+	// 对账合计不含已删除事件，应完全一致。
+	if m, err := ag.ReconcileTargetOnce(ctx, target); err != nil || m != 0 {
+		t.Fatalf("更正与删除后对账应完全一致，got mismatched=%d err=%v", m, err)
+	}
+}
+
+// 中途换账号（不跟随切换 vs 跟随切换）、观测丢弃、以及迟到 statusLine 触发归属提升与补发。
+func TestMidSessionSwitchAndAttributionUpgrade(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	t0 := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(t0.UnixMilli())
+	nowFn := func() time.Time { return time.UnixMilli(clock.Load()) }
+
+	col := newFakeCollector(model.ClientCodex, 1)
+	accSrc := &fakeAccountSource{client: model.ClientCodex, current: &testAccA}
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+
+	// 配置 Codex 为不跟随切换（旧会话保持开始时的账号 A）。
+	ag, err := New(newTestConfig(target), store, Deps{
+		Collectors:     []collect.Collector{col},
+		AccountSources: []collect.AccountSource{accSrc},
+		FollowsSwitch:  map[model.Client]bool{model.ClientCodex: false},
+	}, Options{Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// t0：账号 A，旧会话 s-old 开始并产生事件 1（此时为 inferred）。
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s-old.jsonl",
+		modTime: t0.UnixMilli(),
+		events: []collect.RawEvent{
+			makeRawEvent("e-before", model.ClientCodex, t0.UnixMilli()+1000, 100, 50, "s-old", t0.UnixMilli(), "/synth/codex/s-old.jsonl"),
+		},
+	})
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := srv.GetEvent("e-before"); ev.AccountRef != testAccA.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("切换前应为 (A, inferred)，got (%q, %q)", ev.AccountRef, ev.Confidence)
+	}
+
+	// t0+10s：中途切换到账号 B。旧会话 s-old 继续产生事件 2 和一条无自带账号的配额观测；新会话 s-new 产生事件 3。
+	tSwitch := t0.Add(10 * time.Second).UnixMilli()
+	clock.Store(tSwitch)
+	accSrc.Set(&testAccB)
+
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s-old.jsonl",
+		modTime: tSwitch + 2000,
+		events: []collect.RawEvent{
+			makeRawEvent("e-before", model.ClientCodex, t0.UnixMilli()+1000, 100, 50, "s-old", t0.UnixMilli(), "/synth/codex/s-old.jsonl"),
+			makeRawEvent("e-old-after-switch", model.ClientCodex, tSwitch+1000, 200, 50, "s-old", t0.UnixMilli(), "/synth/codex/s-old.jsonl"),
+		},
+		observations: []collect.RawObservation{
+			// 来自切换前已开始的旧会话、无自带账号 -> 必须丢弃！
+			{
+				Obs:          model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.88, ResetAt: tSwitch + 3600_000, ObservedAt: tSwitch + 1500},
+				SessionID:    "s-old",
+				SessionStart: t0.UnixMilli(),
+				Account:      nil,
+			},
+		},
+	})
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s-new.jsonl",
+		modTime: tSwitch + 2000,
+		events: []collect.RawEvent{
+			makeRawEvent("e-new-after-switch", model.ClientCodex, tSwitch+2000, 300, 50, "s-new", tSwitch+500, "/synth/codex/s-new.jsonl"),
+		},
+		// 新会话收到 statusLine 直接证据 -> 归属为 exact！
+		sessions: []collect.SessionAccount{
+			{Client: model.ClientCodex, SessionID: "s-new", At: tSwitch + 1800, Account: testAccB},
+		},
+	})
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	if ev, _ := srv.GetEvent("e-old-after-switch"); ev.AccountRef != testAccA.Key {
+		t.Fatalf("不跟随切换时，旧会话切换后事件仍应归 A，got %q", ev.AccountRef)
+	}
+	if ev, _ := srv.GetEvent("e-new-after-switch"); ev.AccountRef != testAccB.Key || ev.Confidence != model.ConfidenceExact {
+		t.Fatalf("新会话应归 (B, exact)，got (%q, %q)", ev.AccountRef, ev.Confidence)
+	}
+	if srv.ObsCount() != 0 {
+		t.Fatalf("来自切换前旧会话且无自带账号的观测必须丢弃，got %d", srv.ObsCount())
+	}
+
+	// 稍后 s-old 迟到的 statusLine 证据到达 -> 触发 e-before 与 e-old-after-switch 从 inferred 提升为 exact 并重新上报！
+	clock.Store(tSwitch + 10_000)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/s-old-sl.jsonl",
+		modTime: tSwitch + 10_000,
+		sessions: []collect.SessionAccount{
+			{Client: model.ClientCodex, SessionID: "s-old", At: t0.UnixMilli() + 500, Account: testAccA},
+		},
+	})
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := srv.GetEvent("e-before"); ev.Confidence != model.ConfidenceExact {
+		t.Fatalf("迟到 statusLine 应将 e-before 提升为 exact 并补发到服务端，got %q", ev.Confidence)
+	}
+}
+
+// 时钟偏差：采集时记录偏差，后续时钟恢复后重发/补报时仍保留原采集时的 clock_offset。
+func TestClockOffsetEstimationAndPreservation(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	// 服务端比本机慢 5 分钟 => 本机时钟 - 服务端时钟 ≈ +300_000 ms。
+	srv.SetClockSkewMS(-300_000)
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	col := newFakeCollector(model.ClientCodex, 1)
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// 首次心跳学习时钟偏差。
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	off := ag.ClockOffsetMS()
+	if off < 295_000 || off > 305_000 {
+		t.Fatalf("估算时钟偏差应接近 +300000ms，got %d", off)
+	}
+
+	// 在时钟偏差为 +5min 时采集事件 e1（暂不上报）。
+	nowMS := time.Now().UnixMilli()
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/clk.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-skewed", model.ClientCodex, nowMS, 100, 50, "s1", nowMS, "/synth/codex/clk.jsonl"),
+		},
+	})
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 之后本机时钟校对了（偏差变回 0），此时补报 e-skewed：
+	// e-skewed 必须仍携带采集时的 +300000ms 偏差！
+	srv.SetClockSkewMS(0)
+	ag.SetClockOffsetMS(ctx, 0)
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	ev, ok := srv.GetEvent("e-skewed")
+	if !ok || ev.ClockOffset < 295_000 || ev.ClockOffset > 305_000 {
+		t.Fatalf("补报事件必须保留采集时的 clock_offset ≈ +300000ms，got %+v", ev)
+	}
+}
+
+// 隐私约束验证：上报载荷不含原始 SessionID 与本地 SourcePath，Session 必须为短哈希。
+func TestPrivacy_NoRawSessionIDOrSourcePathUploaded(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	secretSession := "raw-secret-session-id-should-never-leave-host"
+	secretPath := "/home/synth/private/work/dir/transcript.jsonl"
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+
+	col := newFakeCollector(model.ClientClaudeCode, 1)
+	col.SetSource(&fakeSourceData{
+		path:    secretPath,
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-priv", model.ClientClaudeCode, nowMS, 100, 50, secretSession, nowMS, secretPath),
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ag.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	for _, body := range srv.rawBodies {
+		if bytes.Contains(body, []byte(secretSession)) {
+			t.Fatal("上报载荷不得包含原始 SessionID")
+		}
+		if bytes.Contains(body, []byte(secretPath)) {
+			t.Fatal("上报载荷不得包含本地 SourcePath")
+		}
+	}
+	ev := srv.events["e-priv"]
+	if ev.Session != model.SessionHash(secretSession) {
+		t.Fatalf("上报的 Session 必须为 SessionHash，got %q want %q", ev.Session, model.SessionHash(secretSession))
+	}
+}
+
+// 本机 manual“最近 7 天是否一直用当前账号”与后续 exact 覆盖验证。
+func TestManual7DaysRuleAndUpgradeToExact(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	installNow := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return installNow }
+	twoDaysAgo := installNow.Add(-48 * time.Hour).UnixMilli()
+	tenDaysAgo := installNow.Add(-10 * 24 * time.Hour).UnixMilli()
+
+	col := newFakeCollector(model.ClientClaudeCode, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/claude/old.jsonl",
+		modTime: twoDaysAgo,
+		events: []collect.RawEvent{
+			makeRawEvent("e-2d", model.ClientClaudeCode, twoDaysAgo, 100, 50, "s-2d", twoDaysAgo, "/synth/claude/old.jsonl"),
+			makeRawEvent("e-10d", model.ClientClaudeCode, tenDaysAgo, 200, 50, "s-10d", tenDaysAgo, "/synth/claude/old.jsonl"),
+		},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{col}}, Options{Now: nowFn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 安装前历史初始均为 unknown。
+	if ev, _ := srv.GetEvent("e-2d"); ev.Confidence != model.ConfidenceUnknown || ev.AccountRef != "" {
+		t.Fatalf("安装前历史初始应为 unknown，got (%q, %q)", ev.AccountRef, ev.Confidence)
+	}
+
+	// 用户确认“最近 7 天一直用当前账号”-> 写入 manual 规则并重算。
+	if err := store.UpsertAccount(ctx, testAccA); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddManualRule(ctx, attribution.NewRecent7DaysRule(model.ClientClaudeCode, testAccA.Key, installNow.UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := ag.ReattributeAll(ctx)
+	if err != nil || updated != 1 {
+		t.Fatalf("应仅更新 7 天内的 1 条事件，got updated=%d err=%v", updated, err)
+	}
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := srv.GetEvent("e-2d"); ev.AccountRef != testAccA.Key || ev.Confidence != model.ConfidenceManual {
+		t.Fatalf("2 天前事件应升级为 (A, manual)，got (%q, %q)", ev.AccountRef, ev.Confidence)
+	}
+	if ev, _ := srv.GetEvent("e-10d"); ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("10 天前事件应保持 unknown，got %q", ev.Confidence)
+	}
+
+	// 后续若采集到更可靠的 exact 归属，必须覆盖 manual。
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/claude/sl.jsonl",
+		modTime: installNow.UnixMilli(),
+		sessions: []collect.SessionAccount{
+			{Client: model.ClientClaudeCode, SessionID: "s-2d", At: twoDaysAgo, Account: testAccB},
+		},
+	})
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := srv.GetEvent("e-2d"); ev.AccountRef != testAccB.Key || ev.Confidence != model.ConfidenceExact {
+		t.Fatalf("exact 应覆盖 manual，got (%q, %q)", ev.AccountRef, ev.Confidence)
+	}
+}
+
+// 运行中动态添加新目标到 config.yaml，agent 自动启动新目标并补齐全部历史。
+func TestDynamicConfigReloadAddsNewTarget(t *testing.T) {
+	srv1 := newFakeServer("KEY-1")
+	defer srv1.Close()
+	srv2 := newFakeServer("KEY-2")
+	defer srv2.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfg := newTestConfig(config.Target{Server: srv1.URL(), Key: "KEY-1"})
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/r.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("e-dyn-1", model.ClientCodex, nowMS, 120, 30, "s1", nowMS, "/synth/codex/r.jsonl"),
+		},
+	})
+
+	opts := fastOptions(nil)
+	opts.ConfigPath = cfgPath
+	ag, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(ctx) }()
+
+	waitUntil(t, 2*time.Second, func() bool {
+		cnt, _ := srv1.ActiveEventTotals()
+		return cnt == 1
+	}, "目标 1 应收到数据")
+
+	// 运行中追加目标 2 到 config.yaml（确保 mtime 变化）。
+	time.Sleep(25 * time.Millisecond)
+	cfg.Targets = append(cfg.Targets, config.Target{Server: srv2.URL(), Key: "KEY-2"})
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	waitUntil(t, 2*time.Second, func() bool {
+		cnt, toks := srv2.ActiveEventTotals()
+		return cnt == 1 && toks == 150
+	}, "动态新增的目标 2 应自动收到全部历史")
+
+	cancel()
+	<-done
+}
