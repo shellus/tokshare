@@ -118,6 +118,13 @@ func Compute(in Input) Result {
 	events := normalizeEvents(in, catalog, hostByID, groupMeta)
 	globalUnmatched := make(map[string]*modelBucket)
 	eventGroups := make(map[string]bool)
+	type matchCacheKey struct {
+		provider model.Provider
+		client   model.Client
+		model    string
+		pool     string
+	}
+	matchCache := make(map[matchCacheKey]bool, 64)
 
 	for _, ev := range events {
 		eventGroups[ev.groupID] = true
@@ -128,7 +135,13 @@ func Compute(in Input) Result {
 
 		matchedAnyPool := false
 		for _, qp := range pools {
-			if !MatchModelToPool(rules, ev.provider, ev.Client, ev.Model, qp) {
+			mk := matchCacheKey{provider: ev.provider, client: ev.Client, model: ev.Model, pool: qp}
+			matched, cached := matchCache[mk]
+			if !cached {
+				matched = MatchModelToPool(rules, ev.provider, ev.Client, ev.Model, qp)
+				matchCache[mk] = matched
+			}
+			if !matched {
 				continue
 			}
 			matchedAnyPool = true

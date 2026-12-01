@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"tokshare/internal/pricing"
 )
 
 const placeholderSPAHTML = `<!doctype html>
@@ -38,12 +40,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicPrices(w http.ResponseWriter, r *http.Request) {
-	prices, err := s.loadSitePrices(r.Context())
+	cat, overrides, err := s.pricingCatalog(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prices": prices})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prices":    cat.Entries(),
+		"overrides": overrides,
+	})
 }
 
 // --- SSE ---
@@ -217,10 +222,10 @@ func (s *Server) handleSiteAdminOverview(w http.ResponseWriter, r *http.Request)
 	}
 	ctx := r.Context()
 	var usersTotal, usersDisabled, poolsTotal, poolsDisabled, hostsTotal, eventsTotal int64
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN disabled_at IS NOT NULL THEN 1 ELSE 0 END), 0) FROM users`).Scan(&usersTotal, &usersDisabled)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN disabled_at IS NOT NULL THEN 1 ELSE 0 END), 0) FROM pools`).Scan(&poolsTotal, &poolsDisabled)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts`).Scan(&hostsTotal)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE deleted = 0`).Scan(&eventsTotal)
+	_ = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN disabled_at IS NOT NULL THEN 1 ELSE 0 END), 0) FROM users`).Scan(&usersTotal, &usersDisabled)
+	_ = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(CASE WHEN disabled_at IS NOT NULL THEN 1 ELSE 0 END), 0) FROM pools`).Scan(&poolsTotal, &poolsDisabled)
+	_ = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM hosts`).Scan(&hostsTotal)
+	_ = s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE deleted = 0`).Scan(&eventsTotal)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"users_total":    usersTotal,
 		"users_disabled": usersDisabled,
@@ -261,7 +266,7 @@ func (s *Server) handleSiteAdminListUsers(w http.ResponseWriter, r *http.Request
 	if !s.authSiteAdmin(w, r) {
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT u.id, u.name, u.created_at, u.disabled_at,
 			(SELECT COUNT(*) FROM hosts h WHERE h.user_id = u.id),
 			(SELECT COUNT(*) FROM events e WHERE e.user_id = u.id AND e.deleted = 0)
@@ -334,7 +339,7 @@ func (s *Server) handleSiteAdminListPools(w http.ResponseWriter, r *http.Request
 	if !s.authSiteAdmin(w, r) {
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT p.id, p.name, p.created_at, p.disabled_at,
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL)
 		FROM pools p
@@ -405,16 +410,20 @@ func (s *Server) handleSiteAdminListPrices(w http.ResponseWriter, r *http.Reques
 	if !s.authSiteAdmin(w, r) {
 		return
 	}
-	prices, err := s.loadSitePrices(r.Context())
+	_, overrides, err := s.pricingCatalog(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"prices": prices})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"prices":  overrides,
+		"builtin": pricing.Default().Entries(),
+	})
 }
 
 type pricePayload struct {
 	ModelPattern         string  `json:"model_pattern"`
+	Provider             string  `json:"provider"`
 	EffectiveFrom        int64   `json:"effective_from"`
 	InputPerMTok         float64 `json:"input_per_mtok"`
 	CacheReadPerMTok     float64 `json:"cache_read_per_mtok"`
@@ -428,12 +437,15 @@ type pricePayload struct {
 	LongCacheW1hPerMTok  float64 `json:"long_cache_write_1h_per_mtok"`
 	LongOutputPerMTok    float64 `json:"long_output_per_mtok"`
 	SourceURL            string  `json:"source_url"`
+	Note                 string  `json:"note"`
 }
 
 func (p *pricePayload) validate() bool {
 	p.ModelPattern = strings.TrimSpace(p.ModelPattern)
+	p.Provider = strings.TrimSpace(p.Provider)
 	p.SourceURL = strings.TrimSpace(p.SourceURL)
-	if p.ModelPattern == "" || len(p.ModelPattern) > 128 || len(p.SourceURL) > 512 {
+	p.Note = strings.TrimSpace(p.Note)
+	if p.ModelPattern == "" || len(p.ModelPattern) > 128 || len(p.SourceURL) > 512 || len(p.Provider) > 32 || len(p.Note) > 256 {
 		return false
 	}
 	if p.InputPerMTok < 0 || p.CacheReadPerMTok < 0 || p.CacheWrite5mPerMTok < 0 ||
@@ -457,25 +469,27 @@ func (s *Server) handleSiteAdminCreatePrice(w http.ResponseWriter, r *http.Reque
 	now := s.now().UnixMilli()
 	res, err := s.db.ExecContext(r.Context(), `
 		INSERT INTO prices (
-			model_pattern, effective_from,
+			model_pattern, provider, effective_from,
 			input_per_mtok, cache_read_per_mtok, cache_write_5m_per_mtok, cache_write_1h_per_mtok, output_per_mtok,
 			long_context_threshold, long_input_per_mtok, long_cache_read_per_mtok,
 			long_cache_write_5m_per_mtok, long_cache_write_1h_per_mtok, long_output_per_mtok,
-			source_url, scope, pool_id, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'site', NULL, ?)
-	`, req.ModelPattern, req.EffectiveFrom,
+			source_url, note, scope, pool_id, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'site', NULL, ?)
+	`, req.ModelPattern, req.Provider, req.EffectiveFrom,
 		req.InputPerMTok, req.CacheReadPerMTok, req.CacheWrite5mPerMTok, req.CacheWrite1hPerMTok, req.OutputPerMTok,
 		req.LongContextThreshold, req.LongInputPerMTok, req.LongCacheReadPerMTok,
 		req.LongCacheW5mPerMTok, req.LongCacheW1hPerMTok, req.LongOutputPerMTok,
-		req.SourceURL, now)
+		req.SourceURL, req.Note, now)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "创建价格规则失败")
 		return
 	}
 	id, _ := res.LastInsertId()
+	s.invalidatePrices()
 	writeJSON(w, http.StatusCreated, PriceRule{
 		ID:                   id,
 		ModelPattern:         req.ModelPattern,
+		Provider:             req.Provider,
 		EffectiveFrom:        req.EffectiveFrom,
 		InputPerMTok:         req.InputPerMTok,
 		CacheReadPerMTok:     req.CacheReadPerMTok,
@@ -489,6 +503,7 @@ func (s *Server) handleSiteAdminCreatePrice(w http.ResponseWriter, r *http.Reque
 		LongCacheW1hPerMTok:  req.LongCacheW1hPerMTok,
 		LongOutputPerMTok:    req.LongOutputPerMTok,
 		SourceURL:            req.SourceURL,
+		Note:                 req.Note,
 		Scope:                "site",
 		UpdatedAt:            now,
 	})
@@ -511,19 +526,19 @@ func (s *Server) handleSiteAdminUpdatePrice(w http.ResponseWriter, r *http.Reque
 	now := s.now().UnixMilli()
 	res, err := s.db.ExecContext(r.Context(), `
 		UPDATE prices SET
-			model_pattern = ?, effective_from = ?,
+			model_pattern = ?, provider = ?, effective_from = ?,
 			input_per_mtok = ?, cache_read_per_mtok = ?, cache_write_5m_per_mtok = ?,
 			cache_write_1h_per_mtok = ?, output_per_mtok = ?,
 			long_context_threshold = ?, long_input_per_mtok = ?, long_cache_read_per_mtok = ?,
 			long_cache_write_5m_per_mtok = ?, long_cache_write_1h_per_mtok = ?, long_output_per_mtok = ?,
-			source_url = ?, updated_at = ?
+			source_url = ?, note = ?, updated_at = ?
 		WHERE id = ? AND scope = 'site'
-	`, req.ModelPattern, req.EffectiveFrom,
+	`, req.ModelPattern, req.Provider, req.EffectiveFrom,
 		req.InputPerMTok, req.CacheReadPerMTok, req.CacheWrite5mPerMTok,
 		req.CacheWrite1hPerMTok, req.OutputPerMTok,
 		req.LongContextThreshold, req.LongInputPerMTok, req.LongCacheReadPerMTok,
 		req.LongCacheW5mPerMTok, req.LongCacheW1hPerMTok, req.LongOutputPerMTok,
-		req.SourceURL, now, id)
+		req.SourceURL, req.Note, now, id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新价格规则失败")
 		return
@@ -532,9 +547,11 @@ func (s *Server) handleSiteAdminUpdatePrice(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "not_found", "价格规则不存在")
 		return
 	}
+	s.invalidatePrices()
 	writeJSON(w, http.StatusOK, PriceRule{
 		ID:                   id,
 		ModelPattern:         req.ModelPattern,
+		Provider:             req.Provider,
 		EffectiveFrom:        req.EffectiveFrom,
 		InputPerMTok:         req.InputPerMTok,
 		CacheReadPerMTok:     req.CacheReadPerMTok,
@@ -548,6 +565,7 @@ func (s *Server) handleSiteAdminUpdatePrice(w http.ResponseWriter, r *http.Reque
 		LongCacheW1hPerMTok:  req.LongCacheW1hPerMTok,
 		LongOutputPerMTok:    req.LongOutputPerMTok,
 		SourceURL:            req.SourceURL,
+		Note:                 req.Note,
 		Scope:                "site",
 		UpdatedAt:            now,
 	})
@@ -571,6 +589,7 @@ func (s *Server) handleSiteAdminDeletePrice(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "not_found", "价格规则不存在")
 		return
 	}
+	s.invalidatePrices()
 	w.WriteHeader(http.StatusNoContent)
 }
 
