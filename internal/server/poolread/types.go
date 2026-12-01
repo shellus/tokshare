@@ -42,6 +42,7 @@ func ClockSkewWarning(clockOffset int64) bool {
 type PriceRule struct {
 	ID                   int64   `json:"id"`
 	ModelPattern         string  `json:"model_pattern"`
+	Provider             string  `json:"provider,omitempty"`
 	EffectiveFrom        int64   `json:"effective_from"`
 	InputPerMTok         float64 `json:"input_per_mtok"`
 	CacheReadPerMTok     float64 `json:"cache_read_per_mtok"`
@@ -55,6 +56,7 @@ type PriceRule struct {
 	LongCacheW1hPerMTok  float64 `json:"long_cache_write_1h_per_mtok"`
 	LongOutputPerMTok    float64 `json:"long_output_per_mtok"`
 	SourceURL            string  `json:"source_url"`
+	Note                 string  `json:"note,omitempty"`
 	Scope                string  `json:"scope"`
 	UpdatedAt            int64   `json:"updated_at"`
 }
@@ -259,12 +261,22 @@ type PoolHost struct {
 	AgentVersion      string `json:"agent_version"`
 	Channel           string `json:"channel"`
 	UpdateStatus      string `json:"update_status"`
+	FirstSeen         int64  `json:"first_seen"`
 	LastHeartbeat     int64  `json:"last_heartbeat"`
 	LastSharedEventAt int64  `json:"last_shared_event_at"`
 	OnlineStatus      string `json:"online_status"`
 	ClockOffset       int64  `json:"clock_offset"`
 	ClockSkewWarning  bool   `json:"clock_skew_warning"`
+	Pending           int64  `json:"pending"`
+	Backfilling       bool   `json:"backfilling"`
 	DuplicateHost     bool   `json:"duplicate_host"`
+}
+
+type RejectedEvent struct {
+	HostID     string `json:"host_id"`
+	UserID     string `json:"user_id"`
+	AccountKey string `json:"account_key,omitempty"`
+	At         int64  `json:"at"`
 }
 
 type SharerRef struct {
@@ -359,6 +371,7 @@ type CycleInput struct {
 	QuotaGroups       []QuotaGroup
 	Events            []PoolEvent
 	Observations      []PoolObservation
+	RejectedEvents    []RejectedEvent
 	IncompleteMarkers []IncompleteMarker
 	Prices            []PriceRule
 	From              int64
