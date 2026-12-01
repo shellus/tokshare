@@ -1,0 +1,3 @@
+# Primary Ed25519 OTA public key placeholder (64 hex chars or base64 of 32-byte key).
+# Inject the real public key here or via -ldflags "-X tokshare/internal/ota.PrimaryKey=..." at release time.
+# Leaving this empty disables OTA upgrades safely.
