@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests before release
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Require OTA signing private key
+        env:
+          TOKSHARE_OTA_PRIVATE_KEY: ${{ secrets.TOKSHARE_OTA_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TOKSHARE_OTA_PRIVATE_KEY" ]; then
+            echo "::error::缺少 CI secret TOKSHARE_OTA_PRIVATE_KEY，已跳过签名并终止发布"
+            exit 1
+          fi
+
+      - name: Build multi-platform archives
+        env:
+          VERSION: ${{ github.ref_name }}
+          PRIMARY_PUBKEY: ${{ vars.TOKSHARE_OTA_PRIMARY_PUBKEY }}
+          BACKUP_PUBKEY: ${{ vars.TOKSHARE_OTA_BACKUP_PUBKEY }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          LDFLAGS="-s -w -X tokshare/internal/ota.Version=${VERSION} -X main.defaultGitHubRepo=${GITHUB_REPO}"
+          if [ -n "${PRIMARY_PUBKEY}" ]; then
+            LDFLAGS="${LDFLAGS} -X tokshare/internal/ota.PrimaryKey=${PRIMARY_PUBKEY}"
+          fi
+          if [ -n "${BACKUP_PUBKEY}" ]; then
+            LDFLAGS="${LDFLAGS} -X tokshare/internal/ota.BackupKey=${BACKUP_PUBKEY}"
+          fi
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = "windows" ]; then
+              ext=".exe"
+            fi
+            stage="dist/stage_${os}_${arch}"
+            mkdir -p "$stage"
+
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LDFLAGS" -o "$stage/tokshare${ext}" ./cmd/tokshare
+            LAUNCHER_LDFLAGS="$LDFLAGS"
+            if [ "$os" = "windows" ]; then
+              LAUNCHER_LDFLAGS="${LAUNCHER_LDFLAGS} -H=windowsgui"
+            fi
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$LAUNCHER_LDFLAGS" -o "$stage/tokshare-launcher${ext}" ./cmd/tokshare-launcher
+
+            if [ "$os" = "windows" ]; then
+              (cd "$stage" && zip -q "../tokshare_${VERSION}_${os}_${arch}.zip" "tokshare${ext}" "tokshare-launcher${ext}")
+            else
+              tar -C "$stage" -czf "dist/tokshare_${VERSION}_${os}_${arch}.tar.gz" "tokshare${ext}" "tokshare-launcher${ext}"
+            fi
+            rm -rf "$stage"
+          done
+
+      - name: Generate and sign release manifest
+        env:
+          VERSION: ${{ github.ref_name }}
+          TOKSHARE_OTA_PRIVATE_KEY: ${{ secrets.TOKSHARE_OTA_PRIVATE_KEY }}
+          TOKSHARE_OTA_BACKUP_PRIVATE_KEY: ${{ secrets.TOKSHARE_OTA_BACKUP_PRIVATE_KEY }}
+          PRIMARY_PUBKEY: ${{ vars.TOKSHARE_OTA_PRIMARY_PUBKEY }}
+          BACKUP_PUBKEY: ${{ vars.TOKSHARE_OTA_BACKUP_PUBKEY }}
+        run: |
+          set -euo pipefail
+          if [[ "$VERSION" == *-* ]]; then
+            CHANNEL="beta"
+          else
+            CHANNEL="stable"
+          fi
+          echo "CHANNEL=${CHANNEL}" >> "$GITHUB_ENV"
+
+          go run ./cmd/tokshare-release manifest \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --dir dist \
+            --out "dist/manifest-${CHANNEL}.json"
+
+          PUBKEYS="${PRIMARY_PUBKEY}"
+          if [ -n "${BACKUP_PUBKEY}" ]; then
+            PUBKEYS="${PUBKEYS:+${PUBKEYS},}${BACKUP_PUBKEY}"
+          fi
+          if [ -n "$PUBKEYS" ]; then
+            go run ./cmd/tokshare-release verify \
+              --manifest "dist/manifest-${CHANNEL}.json" \
+              --dir dist \
+              --pubkey "$PUBKEYS"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ env.CHANNEL == 'beta' }}
+          files: |
+            dist/tokshare_*.tar.gz
+            dist/tokshare_*.zip
+            dist/manifest-*.json
