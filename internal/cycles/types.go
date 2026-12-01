@@ -20,6 +20,9 @@ const (
 	OnlineThresholdMs  int64 = 3 * 60 * 1000
 	DelayedThresholdMs int64 = 10 * 60 * 1000
 
+	// RetiredHostThresholdMs 是长期退役主机阈值（cycles.md：最后心跳早于周期起点 7 天以上不计入“离线后尚未补报”）。
+	RetiredHostThresholdMs int64 = 7 * 24 * 60 * 60 * 1000
+
 	// 归并容差（cycles.md：5h 池 5 分钟，7d 池 30 分钟）。
 	Tolerance5hMs int64 = 5 * 60 * 1000
 	Tolerance7dMs int64 = 30 * 60 * 1000

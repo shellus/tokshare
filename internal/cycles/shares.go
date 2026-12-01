@@ -386,9 +386,12 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 		add(IncompleteUnpricedModel)
 	}
 
-	// 6. 客户端离线后尚未补报。
+	// 6. 客户端离线后尚未补报（最后心跳早于周期起点 7 天以上的长期退役主机不计入）。
 	for _, h := range relHosts {
 		if h.FirstSeen > 0 && h.FirstSeen >= c.endsAt {
+			continue
+		}
+		if h.LastHeartbeat > 0 && c.startsAt-h.LastHeartbeat > RetiredHostThresholdMs {
 			continue
 		}
 		offlineBeforeEnd := (h.LastHeartbeat == 0 || in.Now-h.LastHeartbeat > DelayedThresholdMs) && h.LastHeartbeat < c.endsAt
