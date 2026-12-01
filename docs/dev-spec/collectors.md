@@ -61,6 +61,7 @@ App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRES
 1. 同会话的 statusLine 观测（按事件时间取之前最近一次）：`exact`。
 2. 该客户端的账号时间线。agent 每 10 秒检查账号来源并记录切换时刻，取事件时刻有效的账号：`inferred`。
 3. Antigravity CLI 日志的 `applyAuthResult` 行（邮箱 + 时间，已验证存在，格式可能变化）：`inferred`。
-4. 以上都没有：`unknown`，单列显示，不猜。
+4. 该主机的该客户端至今只出现过一个账号：取该账号，`inferred`。
+5. 以上都没有：`unknown`，单列显示，不猜。成员合计仍包含它，但不进入任何周期，周期页按成员显示未归属金额。
 
 账号稍后才确定时，agent 可用同一 `event_id` 更新归属，只允许 `unknown → inferred → exact` 提升。

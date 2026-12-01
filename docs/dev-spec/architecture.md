@@ -58,9 +58,11 @@
 | `members` | set_id、name、hidden、merged_into |
 | `hosts` | set_id、host_id、member_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、dropped_count |
 | `accounts` | set_id、provider、kind、label、account_key |
+| `quota_groups` | set_id、provider、name |
+| `quota_group_accounts` | group_id、account_id、pool（空表示全部池）、source（`auto`/`manual`）、shared（是否共享，`manual` 可固定为不共享）、valid_from、valid_to |
 | `events` | 统一事件 + set_id、host_id、received_at；唯一键 `(set_id, event_id)` |
 | `quota_observations` | set_id、account、pool、used_fraction、reset_at、observed_at、host_id |
-| `cycles` | set_id、account、pool、reset_at、starts_at、status |
+| `cycles` | set_id、quota_group、pool、reset_at、starts_at、status |
 | `prices` | model 匹配、生效日期、各分量单价、scope（v1 只有 `site`，预留 `set`） |
 
 所有查询强制带 `set_id`，数据层不提供跨套查询接口（站点管理员的统计除外）。原始事件保留 180 天，之后合并为每小时汇总长期保留；观测保留 90 天，周期结果长期保留。
@@ -72,9 +74,9 @@
 | `POST /api/v1/sets` | 无，限流 | 创建套，返回 KEY 与管理码（仅此一次） |
 | `POST /api/v1/ingest` | `Bearer KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，返回已接收的 `event_id` 与服务器时间 |
 | `POST /api/v1/session` | KEY | 换取 HttpOnly、SameSite=Lax Cookie，网页使用 |
-| `GET /api/v1/overview`、`/events`、`/cycles`、`/hosts` | Cookie 或 Bearer | 查询，支持成员/主机/客户端/账号/模型/时间筛选 |
+| `GET /api/v1/overview`、`/events`、`/cycles`、`/hosts` | Cookie 或 Bearer | 查询，支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
 | `GET /api/v1/stream` | Cookie | SSE，只推送“有变化”，网页据此重新查询 |
-| `/api/v1/set-admin/*` | KEY + 管理码 | 套管理 |
+| `/api/v1/set-admin/*` | KEY + 管理码 | 套管理，含额度组命名、合并、拆分 |
 | `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用套、自助创建开关 |
 | `GET /download/*` | 无 | 各平台安装包与校验和 |
 
