@@ -59,7 +59,7 @@
 | `hosts` | set_id、host_id、member_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、dropped_count |
 | `accounts` | set_id、provider、kind、label、account_key |
 | `quota_groups` | set_id、provider、name |
-| `quota_group_accounts` | group_id、account_id、pool（空表示全部池）、source（`auto`/`manual`）、shared（是否共享，`manual` 可固定为不共享）、valid_from、valid_to |
+| `quota_group_accounts` | group_id、account_id、valid_from、valid_to |
 | `events` | 统一事件 + set_id、host_id、received_at；唯一键 `(set_id, event_id)` |
 | `quota_observations` | set_id、account、pool、used_fraction、reset_at、observed_at、host_id |
 | `cycles` | set_id、quota_group、pool、reset_at、starts_at、status |
