@@ -2,7 +2,12 @@ package main
 
 import (
 	"tokshare/internal/agent"
+	"tokshare/internal/collect"
+	"tokshare/internal/collect/antigravity"
+	"tokshare/internal/collect/claudecode"
+	"tokshare/internal/collect/codex"
 	"tokshare/internal/config"
+	"tokshare/internal/hook"
 	"tokshare/internal/model"
 )
 
@@ -12,17 +17,46 @@ var version = "dev"
 // agentDepsFunc 是测试可替换的装配入口，默认指向 assembleAgentDeps。
 var agentDepsFunc = assembleAgentDeps
 
-// assembleAgentDeps 是 agent 外部依赖（采集器、账号源、切换日志、切换策略、OTA）的唯一装配点。
-// 并行 owner 交付各采集器与 OTA 实现后，只需在此函数内接线即可。
+// assembleAgentDeps 是 agent 外部依赖（采集器、账号源、切换日志、切换策略、spool、OTA）的唯一装配点。
 func assembleAgentDeps(layout config.Layout, cfg *config.Config) agent.Deps {
-	_ = layout
-	_ = cfg
+	dirOf := func(c model.Client) string {
+		if cfg == nil || cfg.DataDir == nil {
+			return ""
+		}
+		return cfg.DataDir[string(c)]
+	}
+
+	cliRoot := dirOf(model.ClientAntigravityCLI)
+	appRoot := dirOf(model.ClientAntigravityApp)
+	codexRoot := dirOf(model.ClientCodex)
+	claudeRoot := dirOf(model.ClientClaudeCode)
+
+	cliSwitchLog := antigravity.NewCLISwitchLog(cliRoot)
+
+	follows := make(map[model.Client]bool, len(model.Clients))
+	for _, c := range model.Clients {
+		follows[c] = collect.PolicyOf(c).FollowsAccountSwitch
+	}
+
 	return agent.Deps{
-		Collectors:     nil, // TODO: 接入 antigravity-cli / antigravity-app / codex / claude-code 采集器
-		AccountSources: nil, // TODO: 接入各客户端 AccountSource
-		SwitchLogs:     nil, // TODO: 接入 Antigravity CLI SwitchLog
-		FollowsSwitch:  map[model.Client]bool{},
-		Updater:        nil, // TODO: 接入 internal/ota 的 UpdateNotifier 实现
-		AgentVersion:   version,
+		Collectors: []collect.Collector{
+			antigravity.NewCLICollector(cliRoot),
+			antigravity.NewAppCollector(appRoot),
+			codex.NewCollector(codexRoot),
+			claudecode.NewCollector(claudeRoot),
+		},
+		AccountSources: []collect.AccountSource{
+			antigravity.NewCLIAccountSourceWithLog(cliSwitchLog),
+			antigravity.NewAppAccountSource(appRoot),
+			codex.NewAccountSource(codexRoot),
+			claudecode.NewAccountSource(claudeRoot),
+		},
+		SwitchLogs: []collect.SwitchLog{
+			cliSwitchLog,
+		},
+		FollowsSwitch: follows,
+		Spool:         hook.NewSpool(layout.Spool()),
+		Updater:       nil, // 留待 install/OTA 合入后接线
+		AgentVersion:  version,
 	}
 }

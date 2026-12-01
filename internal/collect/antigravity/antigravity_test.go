@@ -218,3 +218,57 @@ func TestCLISwitchLogAndAccountSources(t *testing.T) {
 		t.Fatalf("app account source should return nil, got %+v err=%v", got, err)
 	}
 }
+
+func TestCLISwitchLogLogoutLineAndCache(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	logDir := filepath.Join(root, "log")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	log1 := filepath.Join(logDir, "cli-20261201_100000.log")
+	content1 := "I1201 10:00:01.000000 10 server_oauth.go:221] applyAuthResult: email=alice@example.com, authMethod=consumer, quotaProject=\n" +
+		"I1201 10:05:00.000000 10 server_oauth.go:192] Logging out current user\n"
+	if err := os.WriteFile(log1, []byte(content1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sw := NewCLISwitchLog(root)
+	sw.loc = time.UTC
+	accSrc := NewCLIAccountSourceWithLog(sw)
+
+	list, err := sw.Switches(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].Account == nil || list[0].Account.Key != "login|google|alice@example.com|" || list[1].Account != nil {
+		t.Fatalf("want [alice, logout(nil)], got %+v", list)
+	}
+	if got := sw.parseCount.Load(); got != 1 {
+		t.Fatalf("first scan should parse 1 file, got %d", got)
+	}
+
+	// 复用同一缓存调用 Current（末尾是 Logging out current user，应返回 nil，且不得重扫文件）
+	cur, err := accSrc.Current(ctx)
+	if err != nil || cur != nil {
+		t.Fatalf("after logout Current should be nil, got %+v err=%v", cur, err)
+	}
+	if got := sw.parseCount.Load(); got != 1 {
+		t.Fatalf("cached poll should parse 0 additional files, total=%d", got)
+	}
+
+	// 再新增一个日志文件，应只解析这 1 个新文件
+	log2 := filepath.Join(logDir, "cli-20261201_101000.log")
+	content2 := "I1201 10:10:01.000000 12 server_oauth.go:221] applyAuthResult: email=bob@example.com, authMethod=consumer, quotaProject=\n"
+	if err := os.WriteFile(log2, []byte(content2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cur, err = accSrc.Current(ctx)
+	if err != nil || cur == nil || cur.Key != "login|google|bob@example.com|" {
+		t.Fatalf("want bob after new log, got %+v err=%v", cur, err)
+	}
+	if got := sw.parseCount.Load(); got != 2 {
+		t.Fatalf("adding 1 log should only parse that 1 file, total=%d", got)
+	}
+}

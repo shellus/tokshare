@@ -10,13 +10,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"tokshare/internal/collect"
 	"tokshare/internal/model"
 )
 
-// glog 行头示例：I1124 14:50:51.220404      64 server_oauth.go:221] applyAuthResult: email=user@example.com, authMethod=consumer, quotaProject=
+// glog 行头示例：
+//
+//	I1124 14:50:51.220404      64 server_oauth.go:221] applyAuthResult: email=user@example.com, authMethod=consumer, quotaProject=
+//	I1201 14:56:45.079799     277 server_oauth.go:192] Logging out current user
 var (
 	reFileDate   = regexp.MustCompile(`(\d{4})(\d{2})(\d{2})_`)
 	reGlogHeader = regexp.MustCompile(`^[IWEF](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d+)`)
@@ -24,15 +29,29 @@ var (
 	reEmptyEmail = regexp.MustCompile(`applyAuthResult:[^\r\n]*?\bemail=(?:,|\s|$)`)
 )
 
-// CLISwitchLog 从 Antigravity CLI 的 log/*.log 解析 applyAuthResult 切换记录。
+type cachedLogFile struct {
+	size    int64
+	modTime int64 // UnixNano
+	events  []collect.AccountSwitch
+}
+
+// CLISwitchLog 从 Antigravity CLI 的 log/*.log 解析 applyAuthResult 与登出记录。
+// 按各日志文件的大小与修改时间缓存解析结果，避免 10 秒轮询重复全扫历史日志。
 type CLISwitchLog struct {
-	root string
-	loc  *time.Location // 默认 time.Local，测试可注入固定时区
+	root       string
+	loc        *time.Location // 默认 time.Local，测试可注入固定时区
+	mu         sync.Mutex
+	cache      map[string]cachedLogFile
+	parseCount atomic.Int64 // 累计实际解析文件的次数，供测试断言缓存命中
 }
 
 // NewCLISwitchLog 构造 Antigravity CLI 切换日志读取器；root 为空时使用默认目录。
 func NewCLISwitchLog(root string) *CLISwitchLog {
-	return &CLISwitchLog{root: root, loc: time.Local}
+	return &CLISwitchLog{
+		root:  root,
+		loc:   time.Local,
+		cache: make(map[string]cachedLogFile),
+	}
 }
 
 func (l *CLISwitchLog) Client() model.Client { return model.ClientAntigravityCLI }
@@ -64,25 +83,55 @@ func (l *CLISwitchLog) Switches(ctx context.Context, since int64) ([]collect.Acc
 		loc = time.Local
 	}
 
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cache == nil {
+		l.cache = make(map[string]cachedLogFile)
+	}
+
+	present := make(map[string]struct{}, len(entries))
 	var all []collect.AccountSwitch
+
 	for _, e := range entries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".log") {
+		// 跳过目录与软链（Linux 下 log/cli.log 常为指向最新日志的软链，避免重复解析）
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		p := filepath.Join(logDir, e.Name())
+		name := e.Name()
+		if !strings.HasSuffix(strings.ToLower(name), ".log") {
+			continue
+		}
 		fi, err := e.Info()
 		if err != nil {
 			continue
 		}
-		baseYear, baseMonth := inferFileYearMonth(e.Name(), fi.ModTime().In(loc))
+		present[name] = struct{}{}
+		size := fi.Size()
+		modNano := fi.ModTime().UnixNano()
+
+		if cached, ok := l.cache[name]; ok && cached.size == size && cached.modTime == modNano {
+			all = append(all, cached.events...)
+			continue
+		}
+
+		p := filepath.Join(logDir, name)
+		baseYear, baseMonth := inferFileYearMonth(name, fi.ModTime().In(loc))
 		recs, err := parseLogFile(ctx, p, baseYear, baseMonth, loc)
 		if err != nil {
 			continue
 		}
+		l.parseCount.Add(1)
+		l.cache[name] = cachedLogFile{size: size, modTime: modNano, events: recs}
 		all = append(all, recs...)
+	}
+
+	for name := range l.cache {
+		if _, ok := present[name]; !ok {
+			delete(l.cache, name)
+		}
 	}
 
 	sort.Slice(all, func(i, j int) bool { return all[i].At < all[j].At })
@@ -135,11 +184,17 @@ func parseLogFile(ctx context.Context, path string, baseYear int, baseMonth time
 			return out, err
 		}
 		line := sc.Text()
-		if !strings.Contains(line, "applyAuthResult:") {
+		isAuth := strings.Contains(line, "applyAuthResult:")
+		isLogout := !isAuth && strings.Contains(line, "Logging out current user")
+		if !isAuth && !isLogout {
 			continue
 		}
 		ts, ok := parseGlogTime(line, baseYear, baseMonth, loc)
 		if !ok {
+			continue
+		}
+		if isLogout {
+			out = append(out, collect.AccountSwitch{At: ts, Account: nil})
 			continue
 		}
 		if m := reAuthEmail.FindStringSubmatch(line); len(m) == 2 {
@@ -184,14 +239,19 @@ func parseGlogTime(line string, baseYear int, baseMonth time.Month, loc *time.Lo
 	return t.UTC().UnixMilli(), true
 }
 
-// CLIAccountSource 通过只读 CLI 日志中最近一次 applyAuthResult 推断当前账号（不读任何凭据文件）。
+// CLIAccountSource 通过只读 CLI 日志中最近一次认证/登出事件推断当前账号（不读任何凭据文件）。
 type CLIAccountSource struct {
 	sw *CLISwitchLog
 }
 
-// NewCLIAccountSource 构造 Antigravity CLI 账号来源。
+// NewCLIAccountSource 构造 Antigravity CLI 账号来源（内部自带缓存切换日志）。
 func NewCLIAccountSource(root string) *CLIAccountSource {
 	return &CLIAccountSource{sw: NewCLISwitchLog(root)}
+}
+
+// NewCLIAccountSourceWithLog 复用已有 CLISwitchLog 缓存构造账号来源，避免 10 秒轮询重复 stat/解析。
+func NewCLIAccountSourceWithLog(sw *CLISwitchLog) *CLIAccountSource {
+	return &CLIAccountSource{sw: sw}
 }
 
 func (s *CLIAccountSource) Client() model.Client { return model.ClientAntigravityCLI }
