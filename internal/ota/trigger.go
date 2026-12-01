@@ -41,13 +41,16 @@ type AgentUpdaterOptions struct {
 // 1. 心跳响应携带的 latest_version（0~10 分钟随机延迟）
 // 2. 服务端返回 426（立即触发，无随机延迟）
 // 3. 无心跳时每 6 小时自查
-// 4. 策略 auto / notify / off 与通道 stable / beta
+// 4. 策略 auto / notify / off 与通道 stable / beta（支持运行期热更新）
 type AgentUpdater struct {
 	opts      AgentUpdaterOptions
 	pubKeys   []ed25519.PublicKey
 	triggerCh chan triggerEvent
 
 	mu        sync.Mutex
+	policy    string
+	channel   string
+	sources   []Source
 	scheduled bool
 	lastCheck time.Time
 }
@@ -85,13 +88,38 @@ func NewAgentUpdater(opts AgentUpdaterOptions) *AgentUpdater {
 	return &AgentUpdater{
 		opts:      opts,
 		pubKeys:   keys,
+		policy:    opts.Policy,
+		channel:   opts.Channel,
+		sources:   append([]Source(nil), opts.Sources...),
 		triggerCh: make(chan triggerEvent, 4),
 	}
 }
 
+// UpdateConfig 在 config.yaml 变更时动态更新 OTA 策略、通道与下载源列表，无需重启 agent。
+func (u *AgentUpdater) UpdateConfig(policy, channel string, sources []Source) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if policy != "" {
+		u.policy = policy
+	}
+	if channel != "" {
+		u.channel = channel
+	}
+	if sources != nil {
+		u.sources = append([]Source(nil), sources...)
+	}
+}
+
+func (u *AgentUpdater) snapshotConfig() (policy, channel string, sources []Source) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.policy, u.channel, append([]Source(nil), u.sources...)
+}
+
 // Run 启动后台 6 小时自查与异步升级循环，直到 ctx 取消。
+// 即使启动时 policy 为 off 也保持监听，以便运行期改回 auto/notify 后立即生效。
 func (u *AgentUpdater) Run(ctx context.Context) {
-	if u.opts.Policy == "off" || len(u.pubKeys) == 0 {
+	if len(u.pubKeys) == 0 {
 		<-ctx.Done()
 		return
 	}
@@ -105,9 +133,10 @@ func (u *AgentUpdater) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			u.mu.Lock()
+			policy := u.policy
 			recent := time.Since(u.lastCheck) < u.opts.CheckInterval/2
 			u.mu.Unlock()
-			if recent {
+			if policy == "off" || recent {
 				continue
 			}
 			u.handleTrigger(ctx, triggerEvent{immediate: false, reason: "periodic"})
@@ -119,10 +148,14 @@ func (u *AgentUpdater) Run(ctx context.Context) {
 
 // OnHeartbeat 供 agent 收到 IngestResponse 后调用。
 func (u *AgentUpdater) OnHeartbeat(latestVersions map[string]string) {
-	if u.opts.Policy == "off" || len(u.pubKeys) == 0 {
+	if len(u.pubKeys) == 0 {
 		return
 	}
-	cand := latestVersions[u.opts.Channel]
+	policy, channel, _ := u.snapshotConfig()
+	if policy == "off" {
+		return
+	}
+	cand := latestVersions[channel]
 	if cand == "" || !VersionGreater(cand, u.opts.CurrentVersion) {
 		return
 	}
@@ -139,7 +172,8 @@ func (u *AgentUpdater) OnProtocolUpgradeRequired() {
 	if len(u.pubKeys) == 0 {
 		return
 	}
-	if u.opts.Policy == "off" {
+	policy, _, _ := u.snapshotConfig()
+	if policy == "off" {
 		st, err := LoadState(u.opts.Layout)
 		if err == nil {
 			st.LastStatus = "upgrade_required:policy_off"
@@ -190,21 +224,26 @@ func (u *AgentUpdater) handleTrigger(ctx context.Context, ev triggerEvent) {
 		}
 	}
 
+	policy, channel, sources := u.snapshotConfig()
+	if policy == "off" {
+		return
+	}
+
 	st, err := LoadState(u.opts.Layout)
 	if err != nil {
 		st = &UpdateState{}
 	}
 	fetchOpts := FetchOptions{
-		Sources:        u.opts.Sources,
+		Sources:        sources,
 		PublicKeys:     u.pubKeys,
 		CurrentVersion: u.opts.CurrentVersion,
-		Channel:        u.opts.Channel,
+		Channel:        channel,
 		State:          st,
 		HTTPClient:     u.opts.HTTPClient,
 		SkipSelfCheck:  u.opts.SkipSelfCheck,
 	}
 
-	if u.opts.Policy == "notify" {
+	if policy == "notify" {
 		m, _, _, err := CheckManifest(ctx, fetchOpts)
 		if err != nil {
 			if !errors.Is(err, ErrVersionNotNewer) {

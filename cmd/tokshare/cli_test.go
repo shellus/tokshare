@@ -17,6 +17,7 @@ import (
 	"tokshare/internal/config"
 	"tokshare/internal/hook"
 	"tokshare/internal/model"
+	"tokshare/internal/ota"
 	"tokshare/internal/protocol"
 )
 
@@ -284,5 +285,41 @@ func TestCLI_WireDataDirOverridesSpoolAndRestartIdempotent(t *testing.T) {
 		t.Fatalf("restart rescan changed totals: before=(%d,%d,%d) after=(%d,%d,%d)",
 			doc1.Report.TotalEvents, doc1.Report.TotalTokens, doc1.Report.TotalObs,
 			doc2.Report.TotalEvents, doc2.Report.TotalTokens, doc2.Report.TotalObs)
+	}
+}
+
+// 验证 OTA 策略与通道从 config 读取并在 OnConfigChanged 后动态生效，且构造多目标 + GitHub 兜底源。
+func TestOTAUpdaterAdapter_DynamicConfigReloadAndSources(t *testing.T) {
+	layout := config.Layout{Root: t.TempDir()}
+	cfg := &config.Config{
+		Version: 1,
+		HostID:  "h-ota-cfg",
+		Targets: []config.Target{
+			{Server: "https://s1.example.invalid", Key: "K1"},
+			{Server: "https://s2.example.invalid", Key: "K2"},
+		},
+		Update: config.Update{Policy: "off", Channel: "stable"},
+	}
+	sources := buildOTASources(cfg, "owner/tokshare")
+	if len(sources) != 3 {
+		t.Fatalf("期望 2 个目标下载源 + 1 个 GitHub 兜底源，got %d", len(sources))
+	}
+
+	adapter := newOTAUpdaterAdapter(layout, cfg, nil)
+	if err := adapter.MarkHealthy(); err != nil {
+		t.Fatalf("MarkHealthy failed: %v", err)
+	}
+	hm, err := ota.LoadHealthMarker(layout)
+	if err != nil || hm.Version != ota.Version {
+		t.Fatalf("health marker mismatch: %+v err=%v want=%s", hm, err, ota.Version)
+	}
+
+	// 动态修改配置（policy off -> notify, channel stable -> beta, 新增目标）不报错且立即生效。
+	cfg.Update.Policy = "notify"
+	cfg.Update.Channel = "beta"
+	cfg.Targets = append(cfg.Targets, config.Target{Server: "https://s3.example.invalid", Key: "K3"})
+	adapter.OnConfigChanged(cfg)
+	if got := buildOTASources(cfg, "owner/tokshare"); len(got) != 4 {
+		t.Fatalf("期望 3 目标 + 1 GitHub 兜底 = 4，got %d", len(got))
 	}
 }

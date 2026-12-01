@@ -11,8 +11,8 @@ import (
 	"tokshare/internal/install"
 )
 
-// installAccountSources 是采集器账号来源的集成接线点，由集成方在组装时注入。
-var installAccountSources func(cfg *config.Config) []collect.AccountSource
+// installAccountSources 默认使用四个客户端的真实 AccountSource，测试可覆写。
+var installAccountSources = assembleAccountSources
 
 func init() {
 	register("install", "写配置、接入配额、注册自启（支持个人 KEY 与拼车 KEY）", runInstall)
@@ -27,6 +27,7 @@ func runInstall(args []string) error {
 	channel := fs.String("channel", "", "OTA 通道（stable 或 beta）")
 	policy := fs.String("policy", "", "OTA 策略（auto、notify 或 off）")
 	nonInteractive := fs.Bool("non-interactive", false, "非交互模式（不自动共享任何账号）")
+	forceInteractive := fs.Bool("interactive", false, "强制交互模式（即使 stdin 为管道也读取交互输入）")
 	skipAutostart := fs.Bool("skip-autostart", false, "跳过注册系统自启")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -44,7 +45,7 @@ func runInstall(args []string) error {
 		sources = installAccountSources(cfg)
 	}
 
-	interactive := !*nonInteractive && isTerminal(os.Stdin)
+	interactive := !*nonInteractive && (*forceInteractive || isTerminal(os.Stdin))
 	customHome := os.Getenv("TOKSHARE_HOME") != ""
 	if !customHome {
 		if u, err := os.UserHomeDir(); err == nil {
