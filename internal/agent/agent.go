@@ -21,7 +21,7 @@ import (
 
 const (
 	DefaultScanInterval       = 10 * time.Second
-	DefaultUploadMinInterval  = 30 * time.Second
+	DefaultUploadMinInterval  = 15 * time.Second
 	DefaultHeartbeatInterval  = 60 * time.Second
 	DefaultBackfillBatchDelay = 1 * time.Second
 	DefaultInitialBackoff     = 5 * time.Second
