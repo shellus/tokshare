@@ -80,7 +80,7 @@ func TestIngestSemanticsMergeCorrectionPromotionAndReconcile(t *testing.T) {
 		t.Fatalf("unexpected accept/reject: %+v", res1)
 	}
 
-	// 3. 幂等重发 + 同 parser_version 分量取较大值 + 归属提升 (unknown -> inferred -> exact, 不降级)。
+	// 3. 幂等重发 + 同 parser_version 整条取舍（Total 较大者胜，不逐分量拼接）+ 归属提升 (unknown -> inferred -> exact, 不降级)。
 	ingestHelper(t, srv, ukey, protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    t0 + 1000,
@@ -88,10 +88,18 @@ func TestIngestSemanticsMergeCorrectionPromotionAndReconcile(t *testing.T) {
 		Events: []model.Event{{
 			EventID: "e1", TS: t0, Client: model.ClientClaudeCode, ParserVersion: 1,
 			AccountRef: accA.Key, Confidence: model.ConfidenceInferred, Model: "claude-sonnet-4-5",
-			Tokens: model.Tokens{Input: 80, CacheRead: 200, Output: 30}, // Input 保留 100, CacheRead 升至 200, Output 升至 30
+			Tokens: model.Tokens{Input: 80, CacheRead: 200, Output: 30}, // Total=310 > 原 170，整条取新值（Input 为 80 而非 100）
 		}},
 	})
-	// 再提升至 exact (accB)，并随后尝试降级回 inferred (accA) 应被忽略！
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/events", nil, auth, nil)
+	evCheck := mustDecode[struct {
+		Total  int64           `json:"total"`
+		Events []PersonalEvent `json:"events"`
+	}](t, rec)
+	if evCheck.Total != 1 || evCheck.Events[0].Input != 80 || evCheck.Events[0].CacheRead != 200 || evCheck.Events[0].Output != 30 {
+		t.Fatalf("whole-record merge should keep Input=80 (not 100): %+v", evCheck.Events)
+	}
+	// 再提升至 exact (accB)，并随后尝试降级回 inferred (accA) 与更小 Total 应被忽略！
 	ingestHelper(t, srv, ukey, protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    t0 + 2000,

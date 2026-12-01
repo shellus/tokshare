@@ -320,7 +320,7 @@ func (fs *fakeServer) applyEventLocked(in model.Event) {
 		fs.events[in.EventID] = in
 		return
 	}
-	// 同 parser_version：按分量取较大值，归属只提升。
+	// 同 parser_version：按 model.Tokens.Max 整条取舍，归属只提升。
 	old.Tokens = old.Tokens.Max(in.Tokens)
 	if in.AccountRef != "" && (old.AccountRef == "" || in.Confidence.Rank() > old.Confidence.Rank()) {
 		old.AccountRef = in.AccountRef

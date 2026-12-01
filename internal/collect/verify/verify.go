@@ -154,18 +154,14 @@ func mergeEvent(m map[string]model.Event, ev model.Event) {
 		m[ev.EventID] = ev
 		return
 	}
-	if ev.Client == model.ClientAntigravityCLI || ev.Client == model.ClientAntigravityApp {
-		// Antigravity 同 step_index 重复时取后出现的值
-		m[ev.EventID] = ev
-		return
-	}
-	// Claude Code / 通用规则：同 event_id、同 parser_version 按分量取较大值
+	// 全客户端统一：同 event_id、同 parser_version 按 model.Tokens.Max 整条取舍（与到达顺序无关）
 	prev.Tokens = prev.Tokens.Max(ev.Tokens)
-	if ev.TS > prev.TS {
+	if prev.TS == 0 && ev.TS > 0 {
 		prev.TS = ev.TS
 	}
-	if ev.Model != "" && ev.Model != "<synthetic>" {
+	if (prev.Model == "" && ev.Model != "") || (prev.ModelInferred && !ev.ModelInferred && ev.Model != "") || (prev.Model == "<synthetic>" && ev.Model != "" && ev.Model != "<synthetic>") {
 		prev.Model = ev.Model
+		prev.ModelInferred = ev.ModelInferred
 	}
 	m[ev.EventID] = prev
 }

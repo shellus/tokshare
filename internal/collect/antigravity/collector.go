@@ -270,9 +270,18 @@ func (c *Collector) Read(ctx context.Context, src collect.Source, cur collect.Cu
 			SourcePath:   src.Path,
 		}
 
-		// 同 step_index 重复时取后出现的值
+		// 同 step_index 重复时按 model.Tokens.Max 整条取舍，与本地库和服务端合并语义完全一致
 		if idx, exists := eventIndex[eventID]; exists {
-			events[idx] = ev
+			prev := events[idx]
+			prev.Event.Tokens = prev.Event.Tokens.Max(ev.Event.Tokens)
+			if (prev.Event.Model == "" && ev.Event.Model != "") || (prev.Event.ModelInferred && !ev.Event.ModelInferred && ev.Event.Model != "") {
+				prev.Event.Model = ev.Event.Model
+				prev.Event.ModelInferred = ev.Event.ModelInferred
+			}
+			if prev.Event.TS == 0 && ev.Event.TS > 0 {
+				prev.Event.TS = ev.Event.TS
+			}
+			events[idx] = prev
 		} else {
 			eventIndex[eventID] = len(events)
 			events = append(events, ev)

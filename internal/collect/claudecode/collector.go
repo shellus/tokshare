@@ -286,7 +286,7 @@ func (c *Collector) Read(ctx context.Context, src collect.Source, cur collect.Cu
 		if idx, exists := eventIndex[eventID]; exists {
 			prev := events[idx]
 			prev.Event.Tokens = prev.Event.Tokens.Max(ev.Event.Tokens)
-			if ev.Event.TS > prev.Event.TS {
+			if prev.Event.TS == 0 && ev.Event.TS > 0 {
 				prev.Event.TS = ev.Event.TS
 			}
 			if ev.Event.Model != "" && ev.Event.Model != "<synthetic>" {
