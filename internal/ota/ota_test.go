@@ -100,9 +100,10 @@ func makeTestArchive(t *testing.T, dir, version, goos, goarch string, files map[
 	return filename, h, sz
 }
 
-func TestDefaultPublicKeysDisabledByDefault(t *testing.T) {
-	if Enabled() {
-		t.Fatalf("placeholder keys should keep OTA disabled by default")
+// 内置主备两把发布公钥；没有公钥时必须拒绝一切清单，非发布私钥签名的清单必须被内置公钥拒绝。
+func TestDefaultPublicKeys(t *testing.T) {
+	if n := len(DefaultPublicKeys()); n != 2 {
+		t.Fatalf("应内置主备两把不同的公钥，got %d", n)
 	}
 	_, priv := genKeyPair(t)
 	raw, err := SignManifest(ReleaseManifest{
@@ -116,8 +117,11 @@ func TestDefaultPublicKeysDisabledByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := VerifySignedManifest(raw, DefaultPublicKeys()); !errors.Is(err, ErrNoPublicKeys) {
+	if _, err := VerifySignedManifest(raw, nil); !errors.Is(err, ErrNoPublicKeys) {
 		t.Fatalf("got err=%v, want ErrNoPublicKeys", err)
+	}
+	if _, err := VerifySignedManifest(raw, DefaultPublicKeys()); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("got err=%v, want ErrInvalidSignature", err)
 	}
 }
 
