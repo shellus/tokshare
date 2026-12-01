@@ -19,8 +19,10 @@ import (
 )
 
 var (
-	embeddedInstallSH  = bytes.ReplaceAll(scripts.InstallSH, []byte("\r\n"), []byte("\n"))
-	embeddedInstallPS1 = scripts.InstallPS1
+	embeddedInstallSH = bytes.ReplaceAll(scripts.InstallSH, []byte("\r\n"), []byte("\n"))
+	// 文件保留 BOM 供 PowerShell 5.1 直接运行；对外下发须去掉，否则 irm 得到的文本以 U+FEFF 开头，
+	// [scriptblock]::Create 会因 [CmdletBinding()] 不是首条语句而解析失败。
+	embeddedInstallPS1 = bytes.TrimPrefix(scripts.InstallPS1, []byte("\xef\xbb\xbf"))
 )
 
 // otaLatestVersionProvider 从 download_dir 中已验签的发布清单读取各通道最新客户端版本。

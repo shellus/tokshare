@@ -242,8 +242,11 @@ func TestRound4EmbeddedInstallScriptsAndVerifiedDownloadsAndOTASyncProxy(t *test
 		t.Fatalf("install.sh content mismatch with embedded script")
 	}
 	rec = doReq(t, srv, http.MethodGet, "/download/install.ps1", nil, nil, nil)
-	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), scripts.InstallPS1) {
+	if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), embeddedInstallPS1) {
 		t.Fatalf("install.ps1 must come from embedded script, got code=%d", rec.Code)
+	}
+	if !bytes.HasPrefix(scripts.InstallPS1, []byte("\xef\xbb\xbf")) || bytes.Contains(rec.Body.Bytes(), []byte("\xef\xbb\xbf")) {
+		t.Fatal("install.ps1 文件须带 BOM，对外下发不得带 BOM")
 	}
 
 	// 2. 放入未签名清单、伪造私钥签名清单、未引用文件 -> 均不得对外提供，且不出现在 LatestVersions。
