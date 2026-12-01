@@ -2,31 +2,36 @@
 
 每个采集器实现：发现数据源、从游标增量读取、输出统一事件、可选输出配额观测。轮询文件大小与修改时间；文件变小或被替换时从头重读，靠 `event_id` 去重。只处理以换行结尾的完整行。安装前已存在的文件全部解析，作为历史补录。
 
-字段“已验证”指在 2026-12-01 用 Windows 实机数据核对过；其余是实施时必须验证的假设。
+字段“已验证”指用 Windows 实机数据核对过；标“据官方文档”的项未在对应平台实机验证；标“未实测”的项因不改动真实登录态或 App 配置而采用保守规则。
 
 ## Antigravity CLI 与 App
 
 | 项 | 规则 | 状态 |
 | --- | --- | --- |
-| 根目录 | CLI `~/.gemini/antigravity-cli`，App `~/.gemini/antigravity` | 已验证 |
-| token 来源 | `brain/<会话>/.system_generated/logs/transcript.jsonl` 中带 `output_tokens` 的行 | CLI 已大量验证，App 只有 1 条样本 |
+| 根目录 | CLI `~/.gemini/antigravity-cli`，App `~/.gemini/antigravity`；macOS/Linux 同路径（据官方文档 `antigravity.google/docs/cli/reference`、`docs/sidecars`） | Windows 已验证；macOS/Linux 据官方文档 |
+| token 来源 | `brain/<会话>/.system_generated/logs/transcript.jsonl` 中带 `output_tokens` 的行；时间字段 `created_at`（RFC3339 UTC） | CLI 已大量验证（57 会话 / 3174 去重事件）；App 本机仅 1 条样本（多轮/子代理/CHECKPOINT 未实测） |
 | 分量 | `input_tokens` 不含 `cache_read_tokens`；两者相加才是总输入 | 已验证 |
 | 排除 | 同目录 `transcript_full.jsonl` 是重复记录，不得读取 | 已验证 |
-| `event_id` | `client + 会话ID + step_index`，同 step 重复时取后出现的值 | 有少量重复 step |
-| CHECKPOINT | 有 token 但无 `model`，归入同会话最近的模型并标记 | 已验证存在 |
-| 思考 token | 样本无独立字段；`gen_metadata` 有，是否已含于 `output_tokens` 待确认 | 待验证 |
+| `event_id` | `client + 会话ID + step_index`，同 step 重复时取后出现的值 | 已验证（存在重复 step，后值可能同时降低 `input` 并提高 `cache_read`/`output`，须取后出现整条） |
+| CHECKPOINT 与无模型行 | CHECKPOINT 及少数无映射名的 `PLANNER_RESPONSE` 有 token 但无 `model`；归入同会话最近模型并标 `model_inferred`，整会话均无模型时留空 | 已验证（23 条 CHECKPOINT、75 条无模型名 `PLANNER_RESPONSE`） |
+| 思考 token | `transcript.jsonl` 无独立字段；`gen_metadata` 中思考与可见输出两字段之和 100%（3152/3152）等于 `output_tokens`，确认已含于 `output_tokens`（`reasoning` 置 0） | 已验证 |
+| 子代理会话 | 子代理有独立 `brain/<会话>/.../transcript.jsonl`（DB 含 `parent_references`），与父会话零重叠，直接全扫不重复计数 | CLI 已验证；App 未实测 |
+| 额度耗尽后用量 | 开启 `useG1Credits` 后走 Google One AI 点数，否则暂停至重置（据官方文档 `docs/plans`、`docs/cli/credits`）；transcript 无标记，服务端按 99.5% 规则单列 | 据官方文档验证 |
 
-`conversations/<会话>.db` 的 `gen_metadata` 表是 protobuf。实测与 transcript 逐条吻合率约 99%，但缺少 CHECKPOINT 的记录，因此以 transcript 为主，`gen_metadata` 只用于测试核对。
+`conversations/<会话>.db` 的 `gen_metadata` 表是 protobuf（按生成序号索引而非 `step_index`）。实测与 `transcript.jsonl` 逐条吻合率 99.21%（相对 `gen_metadata` 为 99.90%），差异主要是 `gen_metadata` 缺少 CHECKPOINT 记录（23 条），因此以 transcript 为主，`gen_metadata` 只用于核对。
 
 旧版 `.pb` 会话不解析。
 
 ### 配额与账号
 
-CLI：使用官方 [statusLine](https://antigravity.google/docs/cli/statusline/)。stdin JSON 含 `quota.<池>.remaining_fraction`、`reset_time`、`disabled`、`email`、`conversation_id`、`transcript_path`、`plan_tier`。除文档示例外，部分字段并非每次出现，缺失时沿用规则见“账号归属”。池名视为不透明字符串。
+CLI：使用官方 [statusLine](https://antigravity.google/docs/cli/statusline/)。实机（`--settings` 会话级注入，未改真实配置）验证：
+- stdin JSON 含 `quota.<池>.remaining_fraction`、`reset_time`（RFC3339 UTC）、`reset_in_seconds`，可选 `disabled`。实测池名含 `gemini-5h`、`gemini-weekly`、`3p-5h`、`3p-weekly`，5h 与 7d 均齐全。池名视为不透明字符串。
+- `email` 在启动认证阶段（`agent_state="authenticating"`）缺失，进入 `idle` 后出现；`quota` 随后异步出现；`plan_tier` 可选（实测可缺省）；`conversation_id`/`session_id` 在首条消息前为空字符串。缺失时沿用规则见“账号归属”。
+- 触发频率：状态变化时触发，官方限流至多每 300ms 一次（实测启动后 10 秒内触发 11 次），且子进程继承父 shell 环境变量。
 
 statusLine 的限制：仅交互式会话触发，`agy -p` 不触发。同一额度组任一主机的观测都可用于整个拼车池，因此可接受。
 
-App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`，请求本机 `GetUserStatus`，取各模型 `quotaInfo`。需验证：App 是否持续拉起插件进程、响应是否含邮箱、5h 与 7d 是否都有。该接口未在公开文档中声明，失败时只丢观测，不影响 token 采集。
+App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `sidecars/`，需在 `~/.gemini/config/config.json` 启用，App 自动拉起并重启；据官方文档 `docs/sidecars`）。由插件进程读取注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`，请求本机 `/exa.language_server_pb.LanguageServerService/GetUserStatus`，取 `userStatus.cascadeModelConfigData.clientModelConfigs[].quotaInfo`（`remainingFraction`、`resetTime`）及可选 `userStatus.email`。该接口未在公开文档中声明，**未实测**（不改动真实 App 配置）；失败时只丢观测，不影响 token 采集，配额可由 CLI 观测补充。
 
 ### 接入 statusLine
 
@@ -37,22 +42,22 @@ App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRES
 
 ## Codex
 
-- 根目录 `CODEX_HOME`，默认 `~/.codex`；读取 `sessions/**/*.jsonl` 与 `archived_sessions/`。
-- `event_msg` / `token_count`：用 `total_token_usage` 差分；`total_tokens` 未变的重复行跳过；累计值变小视为重置，改用 `last_token_usage`。
-- `input_tokens` 包含缓存，普通输入 = 输入 − 缓存读 − 缓存写。模型取最近的 `turn_context`。
-- `event_id`：会话 ID + 累计 `total_tokens` + 时间戳。会话 fork/恢复会复制历史，须用夹具验证不重复计数。
-- 配额（已验证）：`rate_limits.primary/secondary` 含 `used_percent`、`window_minutes`（300 / 10080）、`resets_at`。窗口长度以 `window_minutes` 为准，`limit_id` 进入池名。
-- 账号：解析 `auth.json` 的 ID token 声明取邮箱与工作空间 ID，仅在内存中使用；API 模式按会话 `session_meta` 的 `model_provider` 查 `config.toml` 得 `base_url`；KEY 只在环境变量中而 agent 不可见时，账号键只含 `base_url`。
+- 根目录 `CODEX_HOME`，默认 `~/.codex`（macOS/Linux/Windows 同位于用户主目录，据官方文档核对，Windows 已验证）；读取 `sessions/**/*.jsonl` 与 `archived_sessions/**/*.jsonl`。
+- `event_msg` / `token_count`（已验证）：用 `total_token_usage` 差分；`total_tokens` 未变的重复行跳过；累计值变小视为重置，改用 `last_token_usage`。`info` 为空的行仍可携带 `rate_limits` 观测。实测同文件 `token_usage_record` 与非重复 `token_count` 逐条一致（300/300），仍以 `token_count` 为准。
+- 分量（已验证）：`input_tokens` 包含 `cached_input_tokens`（301/301）与 `cache_write_input_tokens`，普通输入 = `max(0, input - cached - cache_write)`；`reasoning_output_tokens` 已含于 `output_tokens`（301/301 满足 `total == input + output`）。模型取最近的 `turn_context`。
+- `event_id` 与 fork/恢复防重复（已验证）：`event_id` 为 `codex + 会话ID + 累计 total_tokens + 时间戳`。实测新版 Codex 用 `session_meta.history_base` 引用父会话而不复制历史行，但子会话首条 `token_count` 的 `total_token_usage` 继承父会话累计值（大于 `last_token_usage`）；因此文件首条 `token_count` 若 `total_tokens > last_token_usage.total_tokens > 0`，改用 `last_token_usage` 作为本次增量并记录 `total_token_usage` 为基线。兼容旧版 `forked_from_id` 复制历史行的场景：若 `forked_from_id` 非空且行时间不晚于 `session_meta.timestamp`，仅推进基线不产出事件。
+- 配额（已验证）：`rate_limits.primary/secondary` 含 `used_percent`、`window_minutes`（300 / 10080；单窗口时 `primary` 也可能为 10080）、`resets_at`（Unix 秒）。窗口长度以 `window_minutes` 为准，`limit_id` 进入池名；`plan_type` 记入 `plan_tier`。`credits` 字段指示超额点数状态，耗尽后用量由服务端按 99.5% 规则单列。
+- 账号（已验证结构）：解析 `auth.json` 的 `tokens.id_token` JWT 声明取 `email` 与工作空间 ID（`https://api.openai.com/auth.chatgpt_account_id`，缺省回退 `tokens.account_id`），仅在内存中使用；`session_meta.creator_account_id` 不含邮箱，不能单独证明账号。API 模式按 `session_meta.model_provider`（缺省取 `config.toml` 顶层 `model_provider`）查 `[model_providers.<name>].base_url`；KEY 仅在环境变量时账号键只含 `base_url`。
 - `state_5.sqlite` 的 `tokens_used` 无分量，不用作事件来源。
 
 ## Claude Code
 
-- 根目录 `CLAUDE_CONFIG_DIR`，默认 `~/.claude`；读取 `projects/**/*.jsonl`。
-- 同一 `message.id` 会出现多行，也会跨文件重复（均已验证）。必须全局去重，取 `output_tokens` 最大的一行；`event_id` 为 `message.id`，缺失时用 `uuid`。
-- 先到的行可能是中间值，因此服务端对同一 `event_id`（`parser_version` 相同）按分量取较大值更新，而不是忽略。
-- 缓存写入按 `cache_creation` 的 5m/1h 分量分别记录。
-- 配额：statusLine 的 `rate_limits.five_hour`、`seven_day`（`used_percentage`、`resets_at`），接入方式与 Antigravity 相同，需按[官方文档](https://code.claude.com/docs/en/statusline)核对。
-- 账号：`~/.claude.json` 的 `oauthAccount`（邮箱 + 组织 ID，已验证存在）；API 模式优先由 statusLine hook 读取自身继承的 `ANTHROPIC_BASE_URL` 与 KEY 环境变量，就地算出脱敏账号键并绑定会话；其次取 `settings.json` 的 `env`。后台 agent 看不到终端里临时设置的环境变量。
+- 根目录 `CLAUDE_CONFIG_DIR`，默认 `~/.claude`（macOS/Linux/Windows 同位于用户主目录，据官方文档 `code.claude.com/docs/en/settings` 核对，Windows 已验证）；读取 `projects/**/*.jsonl`（含 `subagents/*.jsonl`）。
+- 同一 `message.id` 会出现多行，也会跨文件重复（已验证：实测 22,248 行去重为 10,926 条，27 个跨文件重复）。必须全局去重，取各分量较大值；`event_id` 为 `message.id`，缺失时用 `uuid`。`model == "<synthetic>"` 且全 0 token 的占位行跳过。
+- 先到的流式行可能是中间值（已验证：实测存在中间行 `output_tokens=0`、终行 `output_tokens=661`），因此服务端对同一 `event_id`（`parser_version` 相同）按分量取较大值更新，而不是忽略。
+- 缓存写入按 `cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` 分别记录（缺失子对象时回退 `cache_creation_input_tokens` 至 `cache_write_5m`）；`output_tokens_details.thinking_tokens` 记入 `reasoning`（含于 `output_tokens`）。
+- 配额与 statusLine（已验证官方文档 + `--settings` 实机启动验证）：stdin JSON 含 `session_id`、`transcript_path`、`rate_limits.five_hour`、`rate_limits.seven_day`（`used_percentage` 0~100、`resets_at` Unix 秒）；仅 Pro/Max/Ultra 订阅在首次 API 响应后出现，启动首帧缺失。实测子进程继承父 shell 的 `ANTHROPIC_BASE_URL` 等环境变量。
+- 账号（已验证）：默认目录在 `~/.claude.json`（设置 `CLAUDE_CONFIG_DIR` 时据官方文档在 `$CLAUDE_CONFIG_DIR/.claude.json`）的 `oauthAccount`（`emailAddress` + `organizationUuid`）；API 模式优先由 statusLine hook 读取自身继承的 `ANTHROPIC_BASE_URL` 与 `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN`，就地算出脱敏账号键并绑定会话；其次取 `settings.json` 的 `env`。后台 agent 看不到终端里临时设置的环境变量。
 
 ## 账号归属
 
@@ -69,7 +74,14 @@ App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRES
 成员归属不受影响，换账号只可能影响用量计入哪个账号、哪个周期。
 
 - 事件按发生时间匹配账号，不按上报时间，补报旧用量不会记到新账号上。
-- 切换后仍在运行的旧会话可能继续用旧账号，也可能跟随新账号。各客户端的行为在 M0 实测后写成固定规则：不跟随的按会话开始时的账号，跟随的按事件时刻的账号。
+- 切换后仍在运行的旧会话可能继续用旧账号，也可能跟随新账号。当前因不触碰真实账号登录态，四端切换行为均为**未实测**的保守默认规则（固定在代码常量中，后续实测可单点调整）：
+
+| 客户端 | 运行中换账号旧会话跟随新账号 | 会话自身能否证明账号 | 说明 |
+| --- | --- | --- | --- |
+| `antigravity-cli` | 否（未实测，保守默认） | 能（statusLine 含 `email` + `conversation_id`） | 启动后由进程持有会话；statusLine 持续回报 `exact` 证据 |
+| `antigravity-app` | 否（未实测，保守默认） | 否 | transcript 无账号；插件观测为全局账号 |
+| `codex` | 否（未实测，保守默认） | 否 | `session_meta.creator_account_id` 无邮箱；`rate_limits` 无账号 |
+| `claude-code` | 否（未实测，保守默认） | 仅 API 模式能（statusLine hook 继承环境变量 + `session_id`） | OAuth 模式 statusLine 无邮箱，走时间线 |
 - 没有自带账号的配额观测（如 Codex `rate_limits`）若来自切换前已开始的会话，切换后一律丢弃，避免把旧账号的百分比记给新账号。自带 `email` 的观测照常使用。
 - agent 停止期间：前后账号相同，视为未切换；不同则先用 Antigravity CLI 日志确定时刻，没有日志的客户端把这段记为 `unknown`。中途换走又换回无法发现，接受此误差。
 - 10 秒检查间隔内的切换误差接受。
