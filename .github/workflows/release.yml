@@ -14,6 +14,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build web for embed
+        run: |
+          if [ -f web/package.json ]; then
+            cd web
+            if [ -f package-lock.json ]; then
+              npm ci
+            else
+              npm install
+            fi
+            npm run build
+          fi
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
