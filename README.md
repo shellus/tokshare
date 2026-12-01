@@ -1,0 +1,35 @@
+# tokshare
+
+自托管的 AI 编码工具用量统计系统。各机器上的客户端采集本机用量并上报，网页按成员、主机、客户端和 AI 账号展示，支持按官方 5h/7d 额度周期计算拼车成员的份额。
+
+状态：设计已定，尚未开始编码。
+
+## 使用场景
+
+- 自用：一个 KEY 汇总自己所有机器的用量。
+- 拼车：多人共用一个 AI 账号，用同一个 KEY 上报，互相看到各自用量、周期份额和最后上报时间。
+- 一台机器可同时向多个 KEY 上报。
+
+## v1 支持范围
+
+| 项目 | 范围 |
+| --- | --- |
+| 平台 | Windows、macOS、Linux |
+| 采集 | Antigravity CLI、Antigravity App 2.0、Codex、Claude Code |
+| 不含 | Antigravity IDE、托盘界面、每 KEY 自定义单价、按账号过滤上报（均列入第二版） |
+
+## 技术栈
+
+Go 单程序（agent 与 server 为子命令）、SQLite、内嵌 React + Vite + Mantine 网页。
+
+## 文档
+
+- [需求与已定决策](docs/requirements.md)
+- [架构、数据模型、接口与安全](docs/dev-spec/architecture.md)
+- [采集器规范](docs/dev-spec/collectors.md)
+- [周期与份额算法](docs/dev-spec/cycles.md)
+- [v1 实施计划](docs/plans/v1.md)
+
+## 来源
+
+采集思路参考 [token-usage-monitor](https://github.com/reymondmeking-dot/token-usage-monitor)（MIT）。移植其代码片段时须保留原版权声明。

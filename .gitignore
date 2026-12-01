@@ -1,0 +1,9 @@
+README.local.md
+config.yaml
+/data/
+/dist/
+node_modules/
+*.db
+*.db-shm
+*.db-wal
+*.log
