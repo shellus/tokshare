@@ -1,0 +1,1001 @@
+package poolread
+
+import (
+	"context"
+	"database/sql"
+	"sort"
+	"strings"
+
+	"tokshare/internal/model"
+)
+
+// Reader 是拼车池读取数据的唯一入口；db 为私有字段，外部无法绕过 shares 过滤。
+type Reader struct {
+	db *sql.DB
+}
+
+// New 创建拼车池只读入口。
+func New(db *sql.DB) *Reader {
+	return &Reader{db: db}
+}
+
+// shareEventFilterSQL 保证只读取落入该池有效共享段内的未删除事件，且多段命中只计一次。
+const shareEventFilterSQL = `
+	e.deleted = 0
+	AND e.account_id IS NOT NULL
+	AND EXISTS (
+		SELECT 1 FROM shares s
+		WHERE s.pool_id = ?
+			AND s.user_id = e.user_id
+			AND s.account_id = e.account_id
+			AND e.effective_ts >= s.valid_from
+			AND (s.valid_to IS NULL OR e.effective_ts < s.valid_to)
+	)
+`
+
+const shareObsFilterSQL = `
+	EXISTS (
+		SELECT 1 FROM shares s
+		WHERE s.pool_id = ?
+			AND s.user_id = o.user_id
+			AND s.account_id = o.account_id
+			AND o.effective_observed_at >= s.valid_from
+			AND (s.valid_to IS NULL OR o.effective_observed_at < s.valid_to)
+	)
+`
+
+// PoolInfo 返回拼车池基本信息与成员销毁导致的不完整周期标记。
+func (r *Reader) PoolInfo(ctx context.Context, poolID string) (*PoolInfo, error) {
+	var info PoolInfo
+	err := r.db.QueryRowContext(ctx, `
+		SELECT p.id, p.name, p.created_at,
+			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL),
+			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = p.id AND s.valid_to IS NULL)
+		FROM pools p
+		WHERE p.id = ? AND p.disabled_at IS NULL
+	`, poolID).Scan(&info.ID, &info.Name, &info.CreatedAt, &info.MemberCount, &info.ActiveShareCount)
+	if err != nil {
+		return nil, err
+	}
+	markers, err := r.incompleteMarkers(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+	info.IncompleteMarkers = markers
+	info.HasIncompleteMarkers = len(markers) > 0
+	return &info, nil
+}
+
+func (r *Reader) incompleteMarkers(ctx context.Context, poolID string) ([]IncompleteMarker, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, reason, min_ts, max_ts, recorded_at
+		FROM pool_incomplete_markers
+		WHERE pool_id = ?
+		ORDER BY recorded_at DESC, id DESC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]IncompleteMarker, 0)
+	for rows.Next() {
+		var m IncompleteMarker
+		if err := rows.Scan(&m.ID, &m.Reason, &m.MinTS, &m.MaxTS, &m.RecordedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func buildEventWhere(poolID string, f PoolFilter) (string, []any) {
+	conds := []string{shareEventFilterSQL}
+	args := []any{poolID}
+	if f.From > 0 {
+		conds = append(conds, "e.effective_ts >= ?")
+		args = append(args, f.From)
+	}
+	if f.To > 0 {
+		conds = append(conds, "e.effective_ts < ?")
+		args = append(args, f.To)
+	}
+	if f.MemberID != "" {
+		conds = append(conds, "e.user_id = ?")
+		args = append(args, f.MemberID)
+	}
+	if f.HostID != "" {
+		conds = append(conds, "e.host_id = ?")
+		args = append(args, f.HostID)
+	}
+	if f.Client != "" {
+		conds = append(conds, "e.client = ?")
+		args = append(args, f.Client)
+	}
+	if f.AccountKey != "" {
+		conds = append(conds, "a.account_key = ?")
+		args = append(args, f.AccountKey)
+	}
+	if f.Model != "" {
+		conds = append(conds, "e.model = ?")
+		args = append(args, f.Model)
+	}
+	if f.QuotaGroupID != "" {
+		if strings.HasPrefix(f.QuotaGroupID, "default:") {
+			accKey := strings.TrimPrefix(f.QuotaGroupID, "default:")
+			conds = append(conds, `a.account_key = ? AND NOT EXISTS (
+				SELECT 1 FROM quota_group_accounts qga
+				JOIN quota_groups qg ON qg.id = qga.group_id
+				WHERE qg.pool_id = ?
+					AND qga.account_key = a.account_key
+					AND e.effective_ts >= qga.valid_from
+					AND (qga.valid_to IS NULL OR e.effective_ts < qga.valid_to)
+			)`)
+			args = append(args, accKey, poolID)
+		} else {
+			conds = append(conds, `EXISTS (
+				SELECT 1 FROM quota_group_accounts qga
+				JOIN quota_groups qg ON qg.id = qga.group_id
+				WHERE qg.pool_id = ?
+					AND qg.id = ?
+					AND qga.account_key = a.account_key
+					AND e.effective_ts >= qga.valid_from
+					AND (qga.valid_to IS NULL OR e.effective_ts < qga.valid_to)
+			)`)
+			args = append(args, poolID, f.QuotaGroupID)
+		}
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+func priceOf(pricer Pricer, modelName string, ts int64, tok model.Tokens, prices []PriceRule) PriceResult {
+	if pricer == nil {
+		return PriceResult{}
+	}
+	return pricer.PriceEvent(modelName, ts, tok, prices)
+}
+
+// Overview 返回经 shares 过滤的拼车池聚合总览。
+func (r *Reader) Overview(ctx context.Context, poolID string, f PoolFilter, pricer Pricer, prices []PriceRule) (*PoolOverview, error) {
+	where, whereArgs := buildEventWhere(poolID, f)
+	args := make([]any, 0, len(whereArgs)+1)
+	args = append(args, poolID)
+	args = append(args, whereArgs...)
+
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT e.effective_ts, e.user_id, COALESCE(pm.nickname, ''),
+			e.host_id, COALESCE(h.hostname, ''),
+			e.client, a.account_key, a.label, a.provider, a.kind,
+			e.model,
+			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		LEFT JOIN pool_members pm ON pm.pool_id = ? AND pm.user_id = e.user_id
+		LEFT JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
+		WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	bucket := ResolveBucket(f.Bucket, f.From, f.To)
+	ov := &PoolOverview{
+		Bucket:    bucket,
+		Series:    make([]TimeSeriesPoint, 0),
+		ByMember:  make([]MemberBreakdown, 0),
+		ByHost:    make([]PoolHostBreakdown, 0),
+		ByClient:  make([]ClientBreakdown, 0),
+		ByAccount: make([]PoolAccountBreakdown, 0),
+		ByModel:   make([]ModelBreakdown, 0),
+	}
+
+	seriesMap := map[int64]*TimeSeriesPoint{}
+	memberMap := map[string]*MemberBreakdown{}
+	type hostKey struct{ userID, hostID string }
+	hostMap := map[hostKey]*PoolHostBreakdown{}
+	clientMap := map[string]*ClientBreakdown{}
+	accountMap := map[string]*PoolAccountBreakdown{}
+	modelMap := map[string]*ModelBreakdown{}
+
+	for rows.Next() {
+		var effTS int64
+		var userID, nickname, hostID, hostname, client, accKey, accLabel, provider, kind, modelName string
+		var tok model.Tokens
+		if err := rows.Scan(
+			&effTS, &userID, &nickname,
+			&hostID, &hostname,
+			&client, &accKey, &accLabel, &provider, &kind,
+			&modelName,
+			&tok.Input, &tok.CacheRead, &tok.CacheWrite5m,
+			&tok.CacheWrite1h, &tok.Output, &tok.Reasoning,
+		); err != nil {
+			return nil, err
+		}
+		pr := priceOf(pricer, modelName, effTS, tok, prices)
+		ov.Summary.Add(tok, pr)
+
+		bts := BucketStart(effTS, bucket, f.TZOffsetMin)
+		sp, ok := seriesMap[bts]
+		if !ok {
+			sp = &TimeSeriesPoint{TS: bts}
+			seriesMap[bts] = sp
+		}
+		sp.Add(tok, pr)
+
+		mb, ok := memberMap[userID]
+		if !ok {
+			mb = &MemberBreakdown{UserID: userID, Nickname: nickname}
+			memberMap[userID] = mb
+		}
+		mb.Usage.Add(tok, pr)
+
+		hk := hostKey{userID: userID, hostID: hostID}
+		hb, ok := hostMap[hk]
+		if !ok {
+			hb = &PoolHostBreakdown{UserID: userID, Nickname: nickname, HostID: hostID, Hostname: hostname}
+			hostMap[hk] = hb
+		}
+		hb.Usage.Add(tok, pr)
+
+		cb, ok := clientMap[client]
+		if !ok {
+			cb = &ClientBreakdown{Client: client}
+			clientMap[client] = cb
+		}
+		cb.Usage.Add(tok, pr)
+
+		ab, ok := accountMap[accKey]
+		if !ok {
+			ab = &PoolAccountBreakdown{AccountKey: accKey, Label: accLabel, Provider: provider, Kind: kind}
+			accountMap[accKey] = ab
+		}
+		ab.Usage.Add(tok, pr)
+
+		modb, ok := modelMap[modelName]
+		if !ok {
+			modb = &ModelBreakdown{Model: modelName}
+			modelMap[modelName] = modb
+		}
+		modb.Usage.Add(tok, pr)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, v := range seriesMap {
+		ov.Series = append(ov.Series, *v)
+	}
+	sort.Slice(ov.Series, func(i, j int) bool { return ov.Series[i].TS < ov.Series[j].TS })
+
+	for _, v := range memberMap {
+		ov.ByMember = append(ov.ByMember, *v)
+	}
+	sort.Slice(ov.ByMember, func(i, j int) bool {
+		if ov.ByMember[i].Usage.TotalTokens != ov.ByMember[j].Usage.TotalTokens {
+			return ov.ByMember[i].Usage.TotalTokens > ov.ByMember[j].Usage.TotalTokens
+		}
+		return ov.ByMember[i].Nickname < ov.ByMember[j].Nickname
+	})
+
+	for _, v := range hostMap {
+		ov.ByHost = append(ov.ByHost, *v)
+	}
+	sort.Slice(ov.ByHost, func(i, j int) bool {
+		if ov.ByHost[i].Usage.TotalTokens != ov.ByHost[j].Usage.TotalTokens {
+			return ov.ByHost[i].Usage.TotalTokens > ov.ByHost[j].Usage.TotalTokens
+		}
+		return ov.ByHost[i].HostID < ov.ByHost[j].HostID
+	})
+
+	for _, v := range clientMap {
+		ov.ByClient = append(ov.ByClient, *v)
+	}
+	sort.Slice(ov.ByClient, func(i, j int) bool {
+		if ov.ByClient[i].Usage.TotalTokens != ov.ByClient[j].Usage.TotalTokens {
+			return ov.ByClient[i].Usage.TotalTokens > ov.ByClient[j].Usage.TotalTokens
+		}
+		return ov.ByClient[i].Client < ov.ByClient[j].Client
+	})
+
+	for _, v := range accountMap {
+		ov.ByAccount = append(ov.ByAccount, *v)
+	}
+	sort.Slice(ov.ByAccount, func(i, j int) bool {
+		if ov.ByAccount[i].Usage.TotalTokens != ov.ByAccount[j].Usage.TotalTokens {
+			return ov.ByAccount[i].Usage.TotalTokens > ov.ByAccount[j].Usage.TotalTokens
+		}
+		return ov.ByAccount[i].AccountKey < ov.ByAccount[j].AccountKey
+	})
+
+	for _, v := range modelMap {
+		ov.ByModel = append(ov.ByModel, *v)
+	}
+	sort.Slice(ov.ByModel, func(i, j int) bool {
+		if ov.ByModel[i].Usage.TotalTokens != ov.ByModel[j].Usage.TotalTokens {
+			return ov.ByModel[i].Usage.TotalTokens > ov.ByModel[j].Usage.TotalTokens
+		}
+		return ov.ByModel[i].Model < ov.ByModel[j].Model
+	})
+
+	return ov, nil
+}
+
+// Events 分页返回经 shares 过滤的拼车池事件明细。
+func (r *Reader) Events(ctx context.Context, poolID string, f PoolFilter, pricer Pricer, prices []PriceRule) (*PoolEventsPage, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where, whereArgs := buildEventWhere(poolID, f)
+	var total int64
+	if err := r.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		WHERE `+where, whereArgs...).Scan(&total); err != nil {
+		return nil, err
+	}
+
+	args := make([]any, 0, len(whereArgs)+3)
+	args = append(args, poolID)
+	args = append(args, whereArgs...)
+	args = append(args, limit, offset)
+
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
+			e.user_id, COALESCE(pm.nickname, ''),
+			e.host_id, COALESCE(h.hostname, ''),
+			e.client, e.client_version, e.parser_version,
+			a.account_key, a.label, e.account_confidence,
+			e.model, e.model_inferred, e.session,
+			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		LEFT JOIN pool_members pm ON pm.pool_id = ? AND pm.user_id = e.user_id
+		LEFT JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
+		WHERE `+where+`
+		ORDER BY e.effective_ts DESC, e.id DESC
+		LIMIT ? OFFSET ?
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := make([]PoolEvent, 0)
+	for rows.Next() {
+		var ev PoolEvent
+		var modelInferred int
+		if err := rows.Scan(
+			&ev.EventID, &ev.TS, &ev.EffectiveTS, &ev.ClockOffset,
+			&ev.UserID, &ev.Nickname,
+			&ev.HostID, &ev.Hostname,
+			&ev.Client, &ev.ClientVersion, &ev.ParserVersion,
+			&ev.AccountKey, &ev.AccountLabel, &ev.Confidence,
+			&ev.Model, &modelInferred, &ev.Session,
+			&ev.Input, &ev.CacheRead, &ev.CacheWrite5m,
+			&ev.CacheWrite1h, &ev.Output, &ev.Reasoning,
+		); err != nil {
+			return nil, err
+		}
+		ev.ModelInferred = modelInferred != 0
+		ev.TotalTokens = ev.Tokens.Total()
+		pr := priceOf(pricer, ev.Model, ev.EffectiveTS, ev.Tokens, prices)
+		ev.Priced = pr.Priced
+		if pr.Priced {
+			v := pr.CostUSD
+			ev.CostUSD = &v
+		}
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return &PoolEventsPage{
+		Total:  total,
+		Limit:  limit,
+		Offset: offset,
+		Events: events,
+	}, nil
+}
+
+// Members 返回池成员列表及其经 shares 过滤的用量汇总。
+func (r *Reader) Members(ctx context.Context, poolID string, from, to int64, pricer Pricer, prices []PriceRule) ([]PoolMember, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT pm.user_id, pm.nickname, pm.joined_at, pm.left_at,
+			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = pm.pool_id AND s.user_id = pm.user_id AND s.valid_to IS NULL)
+		FROM pool_members pm
+		WHERE pm.pool_id = ?
+		ORDER BY pm.left_at IS NOT NULL ASC, pm.joined_at ASC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	members := make([]PoolMember, 0)
+	idxByUser := map[string]int{}
+	for rows.Next() {
+		var m PoolMember
+		var leftAt sql.NullInt64
+		if err := rows.Scan(&m.UserID, &m.Nickname, &m.JoinedAt, &leftAt, &m.ActiveShareCount); err != nil {
+			return nil, err
+		}
+		if leftAt.Valid {
+			v := leftAt.Int64
+			m.LeftAt = &v
+		} else {
+			m.Active = true
+		}
+		idxByUser[m.UserID] = len(members)
+		members = append(members, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 经 shares 过滤汇总各成员用量与最后共享事件时间。
+	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to})
+	evRows, err := r.db.QueryContext(ctx, `
+		SELECT e.user_id, e.effective_ts, e.model,
+			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+		FROM events e
+		WHERE `+where, whereArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer evRows.Close()
+	for evRows.Next() {
+		var userID, modelName string
+		var effTS int64
+		var tok model.Tokens
+		if err := evRows.Scan(&userID, &effTS, &modelName,
+			&tok.Input, &tok.CacheRead, &tok.CacheWrite5m,
+			&tok.CacheWrite1h, &tok.Output, &tok.Reasoning); err != nil {
+			return nil, err
+		}
+		idx, ok := idxByUser[userID]
+		if !ok {
+			continue
+		}
+		pr := priceOf(pricer, modelName, effTS, tok, prices)
+		members[idx].Usage.Add(tok, pr)
+		if effTS > members[idx].LastSharedEventAt {
+			members[idx].LastSharedEventAt = effTS
+		}
+	}
+	return members, evRows.Err()
+}
+
+// Hosts 仅返回在该拼车池中产生过至少一条未删除共享事件的主机。
+// last_shared_event_at 仅来自本池共享事件，不暴露未共享活动。
+func (r *Reader) Hosts(ctx context.Context, poolID string, now int64) ([]PoolHost, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT h.user_id, COALESCE(pm.nickname, ''), h.host_id, h.hostname, h.os, h.arch,
+			h.agent_version, h.channel, h.update_status,
+			h.last_heartbeat, h.clock_offset,
+			MAX(e.effective_ts) AS last_shared_event_at
+		FROM events e
+		JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
+		LEFT JOIN pool_members pm ON pm.pool_id = ? AND pm.user_id = e.user_id
+		WHERE `+shareEventFilterSQL+`
+		GROUP BY h.user_id, h.host_id
+		ORDER BY last_shared_event_at DESC, h.host_id ASC
+	`, poolID, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	hosts := make([]PoolHost, 0)
+	hostIDCount := map[string]int{}
+	for rows.Next() {
+		var h PoolHost
+		if err := rows.Scan(
+			&h.UserID, &h.Nickname, &h.HostID, &h.Hostname, &h.OS, &h.Arch,
+			&h.AgentVersion, &h.Channel, &h.UpdateStatus,
+			&h.LastHeartbeat, &h.ClockOffset,
+			&h.LastSharedEventAt,
+		); err != nil {
+			return nil, err
+		}
+		h.OnlineStatus = OnlineStatus(h.LastHeartbeat, now)
+		h.ClockSkewWarning = ClockSkewWarning(h.ClockOffset)
+		hostIDCount[h.HostID]++
+		hosts = append(hosts, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range hosts {
+		if hostIDCount[hosts[i].HostID] > 1 {
+			hosts[i].DuplicateHost = true
+		}
+	}
+	return hosts, nil
+}
+
+// Shares 返回拼车池公开的共享起止记录（只包含该池的 shares）。
+func (r *Reader) Shares(ctx context.Context, poolID string) ([]PoolShare, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT s.id, s.user_id, COALESCE(pm.nickname, ''),
+			a.account_key, a.label, a.provider, a.kind,
+			s.created_at, s.valid_from, s.valid_to, s.start_resolved
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		LEFT JOIN pool_members pm ON pm.pool_id = s.pool_id AND pm.user_id = s.user_id
+		WHERE s.pool_id = ?
+		ORDER BY s.created_at DESC, s.id DESC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PoolShare, 0)
+	for rows.Next() {
+		var ps PoolShare
+		var validTo sql.NullInt64
+		var resolved int
+		if err := rows.Scan(
+			&ps.ID, &ps.UserID, &ps.Nickname,
+			&ps.AccountKey, &ps.AccountLabel, &ps.Provider, &ps.Kind,
+			&ps.CreatedAt, &ps.ValidFrom, &validTo, &resolved,
+		); err != nil {
+			return nil, err
+		}
+		if validTo.Valid {
+			v := validTo.Int64
+			ps.ValidTo = &v
+		} else {
+			ps.Active = true
+		}
+		ps.StartResolved = resolved != 0
+		out = append(out, ps)
+	}
+	return out, rows.Err()
+}
+
+// Accounts 返回池中已共享过的账号（按 account_key 归并）及其共享用量。
+func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pricer Pricer, prices []PriceRule) ([]PoolAccount, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT a.account_key, a.provider, a.kind, a.label, a.plan_tier,
+			s.user_id, COALESCE(pm.nickname, ''), s.valid_to IS NULL AS is_active
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		LEFT JOIN pool_members pm ON pm.pool_id = s.pool_id AND pm.user_id = s.user_id
+		WHERE s.pool_id = ?
+		ORDER BY a.account_key ASC, s.id ASC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	accMap := map[string]*PoolAccount{}
+	sharerSeen := map[string]map[string]bool{}
+	for rows.Next() {
+		var key, provider, kind, label, planTier, userID, nickname string
+		var active int
+		if err := rows.Scan(&key, &provider, &kind, &label, &planTier, &userID, &nickname, &active); err != nil {
+			return nil, err
+		}
+		pa, ok := accMap[key]
+		if !ok {
+			pa = &PoolAccount{
+				AccountKey:     key,
+				Provider:       provider,
+				Kind:           kind,
+				Label:          label,
+				PlanTier:       planTier,
+				QuotaGroupID:   "default:" + key,
+				QuotaGroupName: label,
+				ActiveSharers:  make([]SharerRef, 0),
+			}
+			accMap[key] = pa
+			sharerSeen[key] = map[string]bool{}
+		}
+		if pa.PlanTier == "" && planTier != "" {
+			pa.PlanTier = planTier
+		}
+		if active != 0 && !sharerSeen[key][userID] {
+			sharerSeen[key][userID] = true
+			pa.ActiveSharers = append(pa.ActiveSharers, SharerRef{UserID: userID, Nickname: nickname})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 关联当前有效的手动合并额度组。
+	qgRows, err := r.db.QueryContext(ctx, `
+		SELECT qg.id, qg.name, qga.account_key
+		FROM quota_groups qg
+		JOIN quota_group_accounts qga ON qga.group_id = qg.id
+		WHERE qg.pool_id = ? AND qga.valid_to IS NULL
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer qgRows.Close()
+	for qgRows.Next() {
+		var qgID, qgName, accKey string
+		if err := qgRows.Scan(&qgID, &qgName, &accKey); err != nil {
+			return nil, err
+		}
+		if pa, ok := accMap[accKey]; ok {
+			pa.QuotaGroupID = qgID
+			pa.QuotaGroupName = qgName
+		}
+	}
+	if err := qgRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 经 shares 过滤累加账号用量。
+	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to})
+	evRows, err := r.db.QueryContext(ctx, `
+		SELECT a.account_key, e.effective_ts, e.model,
+			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		WHERE `+where, whereArgs...)
+	if err != nil {
+		return nil, err
+	}
+	defer evRows.Close()
+	for evRows.Next() {
+		var accKey, modelName string
+		var effTS int64
+		var tok model.Tokens
+		if err := evRows.Scan(&accKey, &effTS, &modelName,
+			&tok.Input, &tok.CacheRead, &tok.CacheWrite5m,
+			&tok.CacheWrite1h, &tok.Output, &tok.Reasoning); err != nil {
+			return nil, err
+		}
+		if pa, ok := accMap[accKey]; ok {
+			pa.Usage.Add(tok, priceOf(pricer, modelName, effTS, tok, prices))
+		}
+	}
+	if err := evRows.Err(); err != nil {
+		return nil, err
+	}
+
+	out := make([]PoolAccount, 0, len(accMap))
+	for _, pa := range accMap {
+		out = append(out, *pa)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Usage.TotalTokens != out[j].Usage.TotalTokens {
+			return out[i].Usage.TotalTokens > out[j].Usage.TotalTokens
+		}
+		return out[i].AccountKey < out[j].AccountKey
+	})
+	return out, nil
+}
+
+// QuotaGroups 返回池内的全部额度组（手动合并组 + 未合并账号的默认单账号组）。
+func (r *Reader) QuotaGroups(ctx context.Context, poolID string) ([]QuotaGroup, error) {
+	// 先取出池内已共享过的账号元数据（严格来自 shares）。
+	accMeta := map[string]struct {
+		provider string
+		label    string
+	}{}
+	sRows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT a.account_key, a.provider, a.label
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		WHERE s.pool_id = ?
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer sRows.Close()
+	for sRows.Next() {
+		var key, prov, label string
+		if err := sRows.Scan(&key, &prov, &label); err != nil {
+			return nil, err
+		}
+		accMeta[key] = struct{ provider, label string }{prov, label}
+	}
+	if err := sRows.Err(); err != nil {
+		return nil, err
+	}
+
+	groups := make([]QuotaGroup, 0)
+	groupMap := map[string]*QuotaGroup{}
+	qgRows, err := r.db.QueryContext(ctx, `
+		SELECT id, provider, name
+		FROM quota_groups
+		WHERE pool_id = ?
+		ORDER BY created_at ASC, id ASC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer qgRows.Close()
+	for qgRows.Next() {
+		var g QuotaGroup
+		if err := qgRows.Scan(&g.ID, &g.Provider, &g.Name); err != nil {
+			return nil, err
+		}
+		g.Accounts = make([]QuotaGroupAccount, 0)
+		groups = append(groups, g)
+		groupMap[g.ID] = &groups[len(groups)-1]
+	}
+	if err := qgRows.Err(); err != nil {
+		return nil, err
+	}
+
+	activeInCustom := map[string]bool{}
+	qgaRows, err := r.db.QueryContext(ctx, `
+		SELECT qga.group_id, qga.account_key, qga.valid_from, qga.valid_to
+		FROM quota_group_accounts qga
+		JOIN quota_groups qg ON qg.id = qga.group_id
+		WHERE qg.pool_id = ?
+		ORDER BY qga.id ASC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	defer qgaRows.Close()
+	for qgaRows.Next() {
+		var gid, accKey string
+		var vf int64
+		var vt sql.NullInt64
+		if err := qgaRows.Scan(&gid, &accKey, &vf, &vt); err != nil {
+			return nil, err
+		}
+		g := groupMap[gid]
+		if g == nil {
+			continue
+		}
+		qga := QuotaGroupAccount{
+			AccountKey: accKey,
+			Label:      accMeta[accKey].label,
+			ValidFrom:  vf,
+		}
+		if vt.Valid {
+			v := vt.Int64
+			qga.ValidTo = &v
+		} else {
+			activeInCustom[accKey] = true
+		}
+		g.Accounts = append(g.Accounts, qga)
+	}
+	if err := qgaRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 为未归入任何活跃合并组的已共享账号补充默认单账号额度组。
+	keys := make([]string, 0, len(accMeta))
+	for k := range accMeta {
+		if !activeInCustom[k] {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		m := accMeta[k]
+		groups = append(groups, QuotaGroup{
+			ID:        "default:" + k,
+			Provider:  m.provider,
+			Name:      m.label,
+			IsDefault: true,
+			Accounts: []QuotaGroupAccount{{
+				AccountKey: k,
+				Label:      m.label,
+				ValidFrom:  0,
+			}},
+		})
+	}
+	return groups, nil
+}
+
+// SharedObservations 返回经 shares 过滤的拼车池配额观测（供 cycles 模块使用）。
+func (r *Reader) SharedObservations(ctx context.Context, poolID string, from, to int64) ([]PoolObservation, error) {
+	conds := []string{shareObsFilterSQL}
+	args := []any{poolID}
+	if from > 0 {
+		conds = append(conds, "o.effective_observed_at >= ?")
+		args = append(args, from)
+	}
+	if to > 0 {
+		conds = append(conds, "o.effective_observed_at < ?")
+		args = append(args, to)
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT o.id, o.user_id, o.host_id, a.account_key,
+			o.quota_pool, o.used_fraction, o.reset_at, o.window_minutes,
+			o.observed_at, o.clock_offset, o.effective_observed_at,
+			o.client, o.disabled, o.plan_tier
+		FROM quota_observations o
+		JOIN accounts a ON a.id = o.account_id
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY o.effective_observed_at ASC, o.id ASC
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PoolObservation, 0)
+	for rows.Next() {
+		var ob PoolObservation
+		var disabled int
+		if err := rows.Scan(
+			&ob.ID, &ob.UserID, &ob.HostID, &ob.AccountKey,
+			&ob.QuotaPool, &ob.UsedFraction, &ob.ResetAt, &ob.WindowMinutes,
+			&ob.ObservedAt, &ob.ClockOffset, &ob.EffectiveObservedAt,
+			&ob.Client, &disabled, &ob.PlanTier,
+		); err != nil {
+			return nil, err
+		}
+		ob.Disabled = disabled != 0
+		out = append(out, ob)
+	}
+	return out, rows.Err()
+}
+
+// LoadCycleInput 经由本只读入口一次性装载周期与份额计算所需的全部已过滤数据。
+func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int64, quotaGroupID, quotaPool string, now int64, pricer Pricer, prices []PriceRule) (*CycleInput, error) {
+	members, err := r.Members(ctx, poolID, from, to, pricer, prices)
+	if err != nil {
+		return nil, err
+	}
+	hosts, err := r.Hosts(ctx, poolID, now)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := r.Accounts(ctx, poolID, from, to, pricer, prices)
+	if err != nil {
+		return nil, err
+	}
+	shares, err := r.Shares(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := r.QuotaGroups(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+	obs, err := r.SharedObservations(ctx, poolID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	markers, err := r.incompleteMarkers(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+
+	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to, QuotaGroupID: quotaGroupID})
+	args := make([]any, 0, len(whereArgs)+1)
+	args = append(args, poolID)
+	args = append(args, whereArgs...)
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
+			e.user_id, COALESCE(pm.nickname, ''),
+			e.host_id, COALESCE(h.hostname, ''),
+			e.client, e.client_version, e.parser_version,
+			a.account_key, a.label, e.account_confidence,
+			e.model, e.model_inferred, e.session,
+			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		LEFT JOIN pool_members pm ON pm.pool_id = ? AND pm.user_id = e.user_id
+		LEFT JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
+		WHERE `+where+`
+		ORDER BY e.effective_ts ASC, e.id ASC
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	events := make([]PoolEvent, 0)
+	for rows.Next() {
+		var ev PoolEvent
+		var modelInferred int
+		if err := rows.Scan(
+			&ev.EventID, &ev.TS, &ev.EffectiveTS, &ev.ClockOffset,
+			&ev.UserID, &ev.Nickname,
+			&ev.HostID, &ev.Hostname,
+			&ev.Client, &ev.ClientVersion, &ev.ParserVersion,
+			&ev.AccountKey, &ev.AccountLabel, &ev.Confidence,
+			&ev.Model, &modelInferred, &ev.Session,
+			&ev.Input, &ev.CacheRead, &ev.CacheWrite5m,
+			&ev.CacheWrite1h, &ev.Output, &ev.Reasoning,
+		); err != nil {
+			return nil, err
+		}
+		ev.ModelInferred = modelInferred != 0
+		ev.TotalTokens = ev.Tokens.Total()
+		events = append(events, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &CycleInput{
+		PoolID:            poolID,
+		Members:           members,
+		Hosts:             hosts,
+		Accounts:          accounts,
+		Shares:            shares,
+		QuotaGroups:       groups,
+		Events:            events,
+		Observations:      obs,
+		IncompleteMarkers: markers,
+		Prices:            prices,
+		From:              from,
+		To:                to,
+		QuotaGroupID:      quotaGroupID,
+		QuotaPool:         quotaPool,
+	}, nil
+}
+
+// AffectedPoolsForTimestamp 返回某个人账号在给定时间点命中的全部拼车池 ID，
+// 供 SSE 严格按共享隔离决定是否推送。
+func (r *Reader) AffectedPoolsForTimestamp(ctx context.Context, userID string, accountID int64, ts int64) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT s.pool_id
+		FROM shares s
+		JOIN pools p ON p.id = s.pool_id
+		WHERE s.user_id = ?
+			AND s.account_id = ?
+			AND p.disabled_at IS NULL
+			AND ? >= s.valid_from
+			AND (s.valid_to IS NULL OR ? < s.valid_to)
+	`, userID, accountID, ts, ts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		out = append(out, pid)
+	}
+	return out, rows.Err()
+}
+
+// AffectedPoolsForRange 返回与时间段 [fromTS, toTS) 存在交集的共享拼车池 ID。
+func (r *Reader) AffectedPoolsForRange(ctx context.Context, userID string, accountID int64, fromTS, toTS int64) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT s.pool_id
+		FROM shares s
+		JOIN pools p ON p.id = s.pool_id
+		WHERE s.user_id = ?
+			AND s.account_id = ?
+			AND p.disabled_at IS NULL
+			AND s.valid_from < ?
+			AND (s.valid_to IS NULL OR s.valid_to > ?)
+	`, userID, accountID, toTS, fromTS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		out = append(out, pid)
+	}
+	return out, rows.Err()
+}
