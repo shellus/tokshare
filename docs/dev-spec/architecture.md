@@ -15,7 +15,7 @@
 | --- | --- |
 | `tokshare server` | 服务端，网页以 `embed` 内嵌 |
 | `tokshare agent` | 前台运行采集与上报，由系统服务拉起 |
-| `tokshare install --server URL --key KEY --name 昵称` | 写配置、接入配额、注册自启 |
+| `tokshare install --server URL [--key 个人KEY] [--pool 拼车KEY --name 昵称]` | 写配置、接入配额、注册自启；可同时建个人空间、入池、勾选共享 |
 | `tokshare uninstall` | 还原第三方配置并移除自启 |
 | `tokshare target add/list/remove` | 管理多个目标 |
 | `tokshare status` / `doctor` | 显示采集器、账号、配额来源、各目标上报状态 |
@@ -29,7 +29,7 @@
 
 - 配置 `config.yaml` 含 `host_id`、各目标、各工具数据目录覆盖项；文件权限仅当前用户可读。
 - 本地状态库保存文件游标、账号时间线、事件库和各目标的确认状态。事件与配额观测先入库再发送。
-- 加入目标时记录 `joined_at`，只投递事件时间不早于它的事件；确认状态按目标独立，一个目标故障不影响其他目标。
+- 每个目标都收到全部历史，从新到旧补录，实时数据优先。确认状态按目标独立，一个目标故障不影响其他目标。
 
 ## 补报与对账
 
@@ -42,19 +42,19 @@
 | 鉴权失败或反向代理误返回 4xx | 不永久停止，每 10 分钟重试一次，`status` 显示错误 |
 | 批次中个别事件非法 | 服务端逐条返回接受或拒绝及原因；被拒事件隔离并计数，不阻塞其余事件 |
 | agent 停止期间使用了 AI | 启动后从游标继续读取日志；statusLine hook 独立追加落盘，配额观测不丢 |
-| 本地状态库损坏 | 重建后从 `joined_at` 重扫，去重后合计不变 |
+| 本地状态库损坏 | 重建后全量重扫，去重后合计不变 |
 | 服务端丢数据（如从旧备份恢复） | 对账发现后重发 |
 | 协议版本过旧 | 服务端返回 426；事件留在本地，立即触发升级后补报 |
 
-- 本地事件库保留 30 天。目标中断更久时，从仍存在的源日志重扫补齐；源日志已被工具清理的部分无法恢复（Claude Code 默认清理 30 天前的会话）。
-- 对账：启动、连接恢复后以及每 6 小时，agent 按目标提交最近 30 天每天、每客户端的事件数与 token 合计，服务端返回不一致的日期，agent 重发这些日期的事件。按日期只比较不早于 `joined_at` 的部分。
+- 本地事件库长期保留，因此已采集的事件不受源日志清理影响，中断多久都能补。agent 停止期间产生、启动前又被工具清理的日志无法恢复（Claude Code 默认清理 30 天前的会话）。
+- 对账：启动、连接恢复后以及每 6 小时，agent 按目标提交全部历史每天、每客户端的事件数与 token 合计，服务端返回不一致的日期，agent 重发这些日期的事件。
 - 补报的事件按发生时间计入原周期，服务端重算受影响的份额、缺口与可疑区间，原提示随之撤销。“最后用量”取事件时间，“最后心跳”取接收时间。
 - App 插件的配额观测无法补取；缺失时段靠同组其他观测，不影响用量补报。
-- `uninstall` 默认保留配置与状态，重装沿用 `host_id` 与 `joined_at`，期间用量会补报；`--purge` 才删除。
+- `uninstall` 默认保留配置与状态，重装沿用 `host_id`，期间用量会补报；`--purge` 才删除。
 
 ### 更正
 
-`parser_version` 随事件上报。同一 `event_id`：版本更高的整条覆盖，版本相同的按分量取较大值，更低的忽略。解析规则修复后，新版 agent 重扫最近 30 天仍存在的源日志，与本地事件库比较，发送更正后的事件，并对不应存在的事件发送 `deleted` 标记；源文件已不存在的事件不动。对账合计不含已删除事件。主机页显示更正条数。
+`parser_version` 随事件上报。同一 `event_id`：版本更高的整条覆盖，版本相同的按分量取较大值，更低的忽略。解析规则修复后，新版 agent 重扫全部仍存在的源日志，与本地事件库比较，发送更正后的事件，并对不应存在的事件发送 `deleted` 标记；源文件已不存在的事件不动。对账合计不含已删除事件。主机页显示更正条数。
 
 ## 自动升级（OTA）
 
@@ -86,7 +86,7 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 | `client`、`client_version`、`parser_version` | 客户端与解析规则版本 |
 | `clock_offset` | 采集时的主机时钟偏差；补报时用它校正，不用上报时的偏差 |
 | `deleted` | 更正用的删除标记 |
-| `account_ref`、`account_confidence` | 账号与归属可信度：`exact`/`inferred`/`unknown` |
+| `account_ref`、`account_confidence` | 账号与归属可信度：`exact`/`manual`/`inferred`/`unknown` |
 | `model` | 原始模型 ID |
 | `input`、`cache_read`、`cache_write_5m`、`cache_write_1h`、`output`、`reasoning` | 互斥的 token 分量；`reasoning` 已含于 `output`，仅供展示，不重复计价 |
 | `session` | 会话 ID 的短哈希 |
@@ -100,43 +100,55 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 
 | 表 | 关键字段 |
 | --- | --- |
-| `sets` | id、key_hash、admin_hash、name、created_at、disabled_at |
-| `members` | set_id、name、hidden、merged_into |
-| `hosts` | set_id、host_id、member_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status |
-| `accounts` | set_id、provider、kind、label、account_key |
-| `quota_groups` | set_id、provider、name |
-| `quota_group_accounts` | group_id、account_id、valid_from、valid_to |
-| `events` | 统一事件 + set_id、host_id、received_at；唯一键 `(set_id, event_id)` |
-| `quota_observations` | set_id、account、pool、used_fraction、reset_at、observed_at、host_id |
-| `cycles` | set_id、quota_group、pool、reset_at、starts_at、status |
-| `prices` | model 匹配、生效日期、各分量单价、scope（v1 只有 `site`，预留 `set`） |
+| `users` | id、key_hash、name、created_at、disabled_at |
+| `pools` | id、key_hash、admin_hash、name、created_at、disabled_at |
+| `pool_members` | pool_id、user_id、nickname（池内唯一）、joined_at、left_at |
+| `shares` | pool_id、user_id、account_id、valid_from、valid_to |
+| `hosts` | user_id、host_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status |
+| `accounts` | user_id、provider、kind、label、account_key；池内按 `account_key` 视为同一账号 |
+| `account_assignments` | user_id、host_id、client、from、to、account_id；本人对未知用量的指定 |
+| `quota_groups` | pool_id、provider、name |
+| `quota_group_accounts` | group_id、account_key、valid_from、valid_to |
+| `events` | 统一事件 + user_id、host_id、received_at；唯一键 `(user_id, event_id)` |
+| `quota_observations` | user_id、account、quota_pool、used_fraction、reset_at、observed_at、host_id |
+| `cycles` | pool_id、quota_group、quota_pool、reset_at、starts_at、status |
+| `prices` | model 匹配、生效日期、各分量单价、scope（v1 只有 `site`，预留 `pool`） |
 
-所有查询强制带 `set_id`，数据层不提供跨套查询接口（站点管理员的统计除外）。原始事件保留 180 天，之后合并为每小时汇总长期保留；观测保留 90 天，周期结果长期保留。
+事件与观测只存一份，属于个人空间。数据层只有两种读取方式：
+
+- 个人：`user_id = 本人`。
+- 池：经 `shares` 连接，账号与时间落在有效共享段内。同一事件命中多段共享只计一次。池的所有接口只能走这一个入口，不得直接查事件表。
+
+两种方式都没有跨空间查询接口（站点管理员的统计除外）。事件与观测长期保留，不做汇总删除。
 
 ## 接口
 
 | 接口 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `POST /api/v1/sets` | 无，限流 | 创建套，返回 KEY 与管理码（仅此一次） |
-| `POST /api/v1/ingest` | `Bearer KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，逐条返回接受或拒绝，以及服务器时间、当前客户端版本号 |
-| `POST /api/v1/reconcile` | `Bearer KEY` | 提交按日合计，返回不一致的日期 |
-| `POST /api/v1/session` | KEY | 换取 HttpOnly、SameSite=Lax Cookie，网页使用 |
-| `GET /api/v1/overview`、`/events`、`/cycles`、`/hosts` | Cookie 或 Bearer | 查询，支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
-| `GET /api/v1/stream` | Cookie | SSE，只推送“有变化”，网页据此重新查询 |
-| `/api/v1/set-admin/*` | KEY + 管理码 | 套管理，含额度组命名、合并、拆分 |
-| `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用套、自助创建开关 |
+| `POST /api/v1/users` | 无，限流 | 创建个人空间，返回个人 KEY（仅此一次） |
+| `POST /api/v1/pools` | 无，限流 | 创建池，返回拼车 KEY 与管理码（仅此一次） |
+| `POST /api/v1/ingest` | `Bearer 个人KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，逐条返回接受或拒绝，以及服务器时间、当前客户端版本号 |
+| `POST /api/v1/reconcile` | `Bearer 个人KEY` | 提交按日合计，返回不一致的日期 |
+| `POST /api/v1/session` | 任一 KEY | 换取 HttpOnly、SameSite=Lax Cookie，返回空间类型 |
+| `/api/v1/me/*` | 个人会话 | 本人数据、主机、账号、未知用量指定、轮换与销毁 |
+| `/api/v1/me/pools`、`/api/v1/me/shares` | 个人会话 | 加入（提交拼车 KEY）、退出、共享与停止共享 |
+| `GET /api/v1/pools/{id}/*` | 拼车会话，或已加入的个人会话 | 总览、周期、成员、主机、账号、共享记录；支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
+| `/api/v1/pools/{id}/admin/*` | 管理码 | 额度组合并拆分、移出成员、轮换、销毁 |
+| `GET /api/v1/stream` | 会话 | SSE，只推送“有变化”，网页据此重新查询；池只推送与共享数据有关的变化 |
+| `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用空间、自助创建开关 |
 | `GET /download/*` | 无 | 各平台安装包、签名清单 |
 
 主机时钟偏差由 `sent_at` 与服务器接收时间估算；超过 2 分钟时按各事件采集时的偏差校正事件与观测时间并在主机页提示。
 
 ## 网页
 
-页面：输入 KEY / 创建套、总览、周期、主机与成员、账号、安装指引、套管理、站点管理。遵循筛选进 URL、深浅色、移动端可用。KEY 不进 URL 查询串；分享链接使用 `#key=`，读取后立即从地址栏移除。
+页面：输入或创建 KEY、安装指引、站点管理；个人空间的总览、主机、账号（含未知用量指定）、共享、设置；拼车池的总览、周期、成员与主机、账号与额度组、共享记录、管理。个人空间的周期只显示官方百分比与本人用量，不算份额和缺口。遵循筛选进 URL、深浅色、移动端可用。KEY 不进 URL 查询串；分享链接使用 `#key=`，读取后立即从地址栏移除。
 
 ## 安全
 
 - KEY、管理码只存 SHA-256（随机高熵值，无需慢哈希）；站点管理员密码按 bcrypt 规则存于 `config.yaml`。
-- 鉴权失败按 IP 限流：10 次/分钟；创建套按 IP 5 个/天、全站 200 个/天。反向代理后只信任配置的代理 IP 头。
-- 从未上报的套 7 天后删除，连续 180 天无心跳的套删除；单套每日事件上限 20 万条。
+- 鉴权失败按 IP 限流：10 次/分钟；创建空间或池按 IP 5 个/天、全站 200 个/天。反向代理后只信任配置的代理 IP 头。
+- 从未上报的个人空间、无成员的池 7 天后删除；已有数据的空间不自动删除。单空间每日事件上限 20 万条，超出返回 429 并在次日继续；新主机首次补录另给 200 万条。
 - 写操作校验 Origin；昵称、主机名等自报文本限长 64 并按纯文本渲染。
-- 轮换 KEY 后旧 KEY 立即失效，各客户端需重新配置。
+- 轮换后旧 KEY 立即失效；已加入池的成员不受拼车 KEY 轮换影响。
+- 提供池与个人两个会话的隔离测试：任何池接口都不得返回未共享账号、未共享时段或未贡献共享用量的主机。

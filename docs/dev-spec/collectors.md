@@ -1,6 +1,6 @@
 # 采集器规范
 
-每个采集器实现：发现数据源、从游标增量读取、输出统一事件、可选输出配额观测。轮询文件大小与修改时间；文件变小或被替换时从头重读，靠 `event_id` 去重。只处理以换行结尾的完整行。加入前已存在的文件也要解析，但由 `joined_at` 过滤。
+每个采集器实现：发现数据源、从游标增量读取、输出统一事件、可选输出配额观测。轮询文件大小与修改时间；文件变小或被替换时从头重读，靠 `event_id` 去重。只处理以换行结尾的完整行。安装前已存在的文件全部解析，作为历史补录。
 
 字段“已验证”指在 2026-12-01 用 Windows 实机数据核对过；其余是实施时必须验证的假设。
 
@@ -24,7 +24,7 @@
 
 CLI：使用官方 [statusLine](https://antigravity.google/docs/cli/statusline/)。stdin JSON 含 `quota.<池>.remaining_fraction`、`reset_time`、`disabled`、`email`、`conversation_id`、`transcript_path`、`plan_tier`。除文档示例外，部分字段并非每次出现，缺失时沿用规则见“账号归属”。池名视为不透明字符串。
 
-statusLine 的限制：仅交互式会话触发，`agy -p` 不触发。同账号任一主机的观测都可用于全套，因此可接受。
+statusLine 的限制：仅交互式会话触发，`agy -p` 不触发。同一额度组任一主机的观测都可用于整个拼车池，因此可接受。
 
 App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`，请求本机 `GetUserStatus`，取各模型 `quotaInfo`。需验证：App 是否持续拉起插件进程、响应是否含邮箱、5h 与 7d 是否都有。该接口未在公开文档中声明，失败时只丢观测，不影响 token 采集。
 
@@ -61,8 +61,8 @@ App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRES
 1. 同会话的 statusLine 观测（按事件时间取之前最近一次；没有则取之后第一次，且其间该客户端无切换）：`exact`。
 2. 该客户端的账号时间线。agent 每 10 秒检查账号来源并记录切换时刻，取事件时刻有效的账号：`inferred`。
 3. Antigravity CLI 日志的 `applyAuthResult` 行（邮箱 + 时间，已验证存在，格式可能变化）：`inferred`。
-4. 该主机的该客户端至今只出现过一个账号：取该账号，`inferred`。
-5. 以上都没有：`unknown`，单列显示，不猜。成员合计仍包含它，但不进入任何周期，周期页按成员显示未归属金额。
+4. 安装之后，该主机的该客户端只出现过一个账号：取该账号，`inferred`。不适用于安装前的历史，因为当时可能是别的账号。
+5. 以上都没有：`unknown`，单列显示，不猜。只在个人空间可见，不进入任何拼车池；本人可按主机、客户端、时间段指定账号（`manual`），只作用于 `unknown`。
 
 ### 中途换账号
 
@@ -74,4 +74,4 @@ App：安装插件，由插件进程读取官方注入的 `ANTIGRAVITY_LS_ADDRES
 - agent 停止期间：前后账号相同，视为未切换；不同则先用 Antigravity CLI 日志确定时刻，没有日志的客户端把这段记为 `unknown`。中途换走又换回无法发现，接受此误差。
 - 10 秒检查间隔内的切换误差接受。
 
-账号稍后才确定时，agent 可用同一 `event_id` 更新归属，只允许 `unknown → inferred → exact` 提升。
+账号稍后才确定时，agent 可用同一 `event_id` 更新归属，只允许 `unknown → inferred → exact` 提升；采集到更可靠的归属时覆盖 `manual`。
