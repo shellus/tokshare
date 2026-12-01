@@ -109,6 +109,28 @@ func ReplaceBinary(newSrc, dst string) error {
 	return nil
 }
 
+var (
+	// ErrPrevMismatch 表示 .prev 文件缺失或哈希与 Pending.OldSHA256 不一致，拒绝回退。
+	ErrPrevMismatch = errors.New("旧版本文件缺失或哈希与升级前不符，拒绝回退")
+)
+
+// RollbackBinaryVerified 先校验 <dst>.prev 的 SHA-256 与 expectedPrevSHA256 严格一致，再把 .prev 换回 <dst>。
+// 防止回退到更早一次升级残留的无关 .prev 文件。
+func RollbackBinaryVerified(dst, expectedPrevSHA256 string) error {
+	if expectedPrevSHA256 == "" {
+		return fmt.Errorf("%w: 缺少升级前二进制哈希记录", ErrPrevMismatch)
+	}
+	prev := dst + ".prev"
+	prevHash, _, err := fileSHA256AndSize(prev)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPrevMismatch, err)
+	}
+	if !stringsEqualFoldASCII(prevHash, expectedPrevSHA256) {
+		return fmt.Errorf("%w: .prev=%s 期望=%s", ErrPrevMismatch, prevHash, expectedPrevSHA256)
+	}
+	return RollbackBinary(dst)
+}
+
 // RollbackBinary 把 <dst>.prev 换回 <dst>。
 func RollbackBinary(dst string) error {
 	prev := dst + ".prev"
@@ -130,10 +152,39 @@ func RollbackBinary(dst string) error {
 	return nil
 }
 
-// ApplyUpgrade 备份状态库、记录 PendingUpgrade、清除旧健康标记并用改名法替换 bin/tokshare（及 launcher）。
+// ApplyUpgrade 按崩溃安全顺序执行升级：
+// 1. 计算旧/新二进制 SHA-256
+// 2. 备份 state.db 到 state.db.bak
+// 3. 清除旧健康标记并先持久化 PendingUpgrade（含 OldSHA256/NewSHA256）
+// 4. 用改名法替换 bin/tokshare（及可选 launcher）
+// 任意步骤中断后，launcher 启动均可通过比对当前文件哈希准确判断“已替换”或“未替换”。
 func ApplyUpgrade(layout config.Layout, dl *DownloadedRelease, currentVersion string) error {
 	if dl == nil || dl.Manifest == nil || dl.TokshareBin == "" {
 		return errors.New("无效的下载结果")
+	}
+
+	tokDst := filepath.Join(layout.Bin(), BinaryName("tokshare", runtime.GOOS))
+	launcherDst := filepath.Join(layout.Bin(), BinaryName("tokshare-launcher", runtime.GOOS))
+
+	newHash, _, err := fileSHA256AndSize(dl.TokshareBin)
+	if err != nil {
+		return fmt.Errorf("计算新版哈希失败: %w", err)
+	}
+	var oldHash string
+	if h, _, err := fileSHA256AndSize(tokDst); err == nil {
+		oldHash = h
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("计算旧版哈希失败: %w", err)
+	}
+
+	var oldLauncherHash, newLauncherHash string
+	if dl.LauncherBin != "" {
+		if h, _, err := fileSHA256AndSize(dl.LauncherBin); err == nil {
+			newLauncherHash = h
+		}
+		if h, _, err := fileSHA256AndSize(launcherDst); err == nil {
+			oldLauncherHash = h
+		}
 	}
 
 	hadDB, err := BackupStateDB(layout)
@@ -141,42 +192,69 @@ func ApplyUpgrade(layout config.Layout, dl *DownloadedRelease, currentVersion st
 		return fmt.Errorf("升级前备份状态库失败: %w", err)
 	}
 
-	tokDst := filepath.Join(layout.Bin(), BinaryName("tokshare", runtime.GOOS))
-	if err := ReplaceBinary(dl.TokshareBin, tokDst); err != nil {
-		return err
-	}
-
-	launcherUpdated := false
-	if dl.LauncherBin != "" {
-		launcherDst := filepath.Join(layout.Bin(), BinaryName("tokshare-launcher", runtime.GOOS))
-		if err := ReplaceBinary(dl.LauncherBin, launcherDst); err == nil {
-			launcherUpdated = true
-		}
-	}
-
-	// 清除旧版本的健康标记，迫使新版本在 2 分钟内重新写健康标记。
+	// 清除旧版本健康标记，并先于二进制替换写入 PendingUpgrade，避免替换后断电丢失回退保护。
 	_ = os.Remove(HealthPath(layout))
 
 	st, err := LoadState(layout)
 	if err != nil {
 		st = &UpdateState{}
 	}
+	now := time.Now().UTC().UnixMilli()
 	st.Pending = &PendingUpgrade{
-		Version:         dl.Manifest.Version,
-		PrevVersion:     currentVersion,
-		StartedAt:       time.Now().UTC().UnixMilli(),
-		CrashCount:      0,
-		StateBackupPath: layout.StateBak(),
-		HadStateDB:      hadDB,
-		LauncherUpdated: launcherUpdated,
+		Version:           dl.Manifest.Version,
+		PrevVersion:       currentVersion,
+		OldSHA256:         oldHash,
+		NewSHA256:         newHash,
+		OldLauncherSHA256: oldLauncherHash,
+		NewLauncherSHA256: newLauncherHash,
+		StartedAt:         now,
+		CrashCount:        0,
+		StateBackupPath:   layout.StateBak(),
+		HadStateDB:        hadDB,
 	}
 	st.AvailableVer = ""
 	st.LastStatus = "applying:" + dl.Manifest.Version
-	st.LastCheckAt = time.Now().UTC().UnixMilli()
+	st.LastCheckAt = now
 	if err := SaveState(layout, st); err != nil {
+		return fmt.Errorf("写入升级待确认状态失败: %w", err)
+	}
+
+	if err := ReplaceBinary(dl.TokshareBin, tokDst); err != nil {
+		// 替换失败且旧二进制仍在原位时清理 Pending，不污染黑名单也不触碰状态库。
+		if curHash, _, hErr := fileSHA256AndSize(tokDst); hErr == nil && oldHash != "" && stringsEqualFoldASCII(curHash, oldHash) {
+			st.Pending = nil
+			st.LastStatus = "aborted:" + dl.Manifest.Version
+			_ = SaveState(layout, st)
+		}
 		return err
 	}
+
+	if dl.LauncherBin != "" {
+		if err := ReplaceBinary(dl.LauncherBin, launcherDst); err == nil {
+			st.Pending.LauncherUpdated = true
+			_ = SaveState(layout, st)
+		}
+	}
 	return nil
+}
+
+func stringsEqualFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckAndApply 执行一次完整的“检查 -> 下载验签 -> 自检 -> 替换”流程。

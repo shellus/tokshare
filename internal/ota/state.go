@@ -27,15 +27,20 @@ type UpdateState struct {
 	AvailableVer string          `json:"available_version,omitempty"`
 }
 
-// PendingUpgrade 记录一次刚替换尚未通过健康确认的升级。
+// PendingUpgrade 记录一次正在应用或尚未通过健康确认的升级。
+// OldSHA256 与 NewSHA256 用于在任意步骤中断后判定“已替换/未替换”，并确保回退只能回到 PrevVersion 对应的那份文件。
 type PendingUpgrade struct {
-	Version         string `json:"version"`
-	PrevVersion     string `json:"prev_version"`
-	StartedAt       int64  `json:"started_at"`
-	CrashCount      int    `json:"crash_count"`
-	StateBackupPath string `json:"state_backup_path,omitempty"`
-	HadStateDB      bool   `json:"had_state_db"`
-	LauncherUpdated bool   `json:"launcher_updated,omitempty"`
+	Version           string `json:"version"`
+	PrevVersion       string `json:"prev_version"`
+	OldSHA256         string `json:"old_sha256,omitempty"`
+	NewSHA256         string `json:"new_sha256,omitempty"`
+	OldLauncherSHA256 string `json:"old_launcher_sha256,omitempty"`
+	NewLauncherSHA256 string `json:"new_launcher_sha256,omitempty"`
+	StartedAt         int64  `json:"started_at"`
+	CrashCount        int    `json:"crash_count"`
+	StateBackupPath   string `json:"state_backup_path,omitempty"`
+	HadStateDB        bool   `json:"had_state_db"`
+	LauncherUpdated   bool   `json:"launcher_updated,omitempty"`
 }
 
 // BlacklistItem 记录启动失败/崩溃回退后的版本黑名单。

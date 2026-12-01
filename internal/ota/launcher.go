@@ -24,11 +24,12 @@ type LauncherOptions struct {
 	PollInterval  time.Duration // 默认 500ms
 	CrashBackoff  time.Duration // 默认 1s
 	NormalBackoff time.Duration // 默认 2s
-	Stdout        io.Writer
-	Stderr        io.Writer
-	Logf          func(format string, args ...any)
-	OnHealthy     func(version string)
-	OnRollback    func(failedVersion, reason string)
+	Stdout           io.Writer
+	Stderr           io.Writer
+	Logf             func(format string, args ...any)
+	OnHealthy        func(version string)
+	OnRollback       func(failedVersion, reason string)
+	OnRollbackFailed func(failedVersion, reason string, err error)
 }
 
 // Launcher 持续拉起 bin/tokshare agent，负责升级后的健康确认与失败自动回退。
@@ -71,13 +72,20 @@ func (l *Launcher) Run(ctx context.Context) error {
 			return nil
 		}
 
-		// 若尚未启动就已超过崩溃阈值，先回退再拉起。
+		// 先校验 Pending 状态与磁盘实际二进制是否一致（处理任意步骤中断）。
 		st, err := LoadState(l.opts.Layout)
 		if err != nil {
 			st = &UpdateState{}
 		}
+		l.reconcilePending(st, tokPath)
 		if st.Pending != nil && st.Pending.CrashCount >= l.opts.MaxCrashes {
-			l.rollback(st, fmt.Sprintf("crash_loop_%d", l.opts.MaxCrashes))
+			if l.rollback(st, fmt.Sprintf("crash_loop_%d", l.opts.MaxCrashes)) {
+				continue
+			}
+			// 回退失败时不得清 Pending 或装作成功，退避等待人工介入或下轮重试。
+			if !sleepCtx(ctx, backoff) {
+				return nil
+			}
 			continue
 		}
 
@@ -102,6 +110,7 @@ func (l *Launcher) Run(ctx context.Context) error {
 		if err != nil {
 			st = &UpdateState{}
 		}
+		l.reconcilePending(st, tokPath)
 
 		if st.Pending != nil {
 			if l.tryConfirmHealth(st) {
@@ -109,8 +118,13 @@ func (l *Launcher) Run(ctx context.Context) error {
 				continue
 			}
 			if timedOut {
-				l.rollback(st, "health_timeout")
-				backoff = l.opts.NormalBackoff
+				if l.rollback(st, "health_timeout") {
+					backoff = l.opts.NormalBackoff
+					continue
+				}
+				if !sleepCtx(ctx, backoff) {
+					return nil
+				}
 				continue
 			}
 			st.Pending.CrashCount++
@@ -120,8 +134,13 @@ func (l *Launcher) Run(ctx context.Context) error {
 				st.Pending.Version, exitCode, st.Pending.CrashCount, l.opts.MaxCrashes)
 
 			if st.Pending.CrashCount >= l.opts.MaxCrashes {
-				l.rollback(st, fmt.Sprintf("crash_loop_%d", l.opts.MaxCrashes))
-				backoff = l.opts.NormalBackoff
+				if l.rollback(st, fmt.Sprintf("crash_loop_%d", l.opts.MaxCrashes)) {
+					backoff = l.opts.NormalBackoff
+					continue
+				}
+				if !sleepCtx(ctx, backoff) {
+					return nil
+				}
 				continue
 			}
 			if !sleepCtx(ctx, l.opts.CrashBackoff) {
@@ -249,18 +268,85 @@ func (l *Launcher) tryConfirmHealth(st *UpdateState) bool {
 	return true
 }
 
-func (l *Launcher) rollback(st *UpdateState, reason string) {
+// reconcilePending 根据磁盘上 bin/tokshare 的实际哈希判定“已替换/未替换”：
+//   - 未替换（当前仍为 OldSHA256，或替换中途断电导致主程序缺失但 .prev == OldSHA256）：
+//     恢复旧主程序（若缺失）、清理 .new、清除 Pending（不进黑名单、不动状态库），继续旧版。
+//   - 已替换（当前 == NewSHA256）：保留 Pending，照常健康确认与回退。
+//   - 外部替换（既非 OldSHA256 也非 NewSHA256）：清除 Pending，不覆盖外部文件也不动状态库。
+func (l *Launcher) reconcilePending(st *UpdateState, tokPath string) {
 	if st == nil || st.Pending == nil {
 		return
 	}
 	p := st.Pending
-	tokDst := filepath.Join(l.opts.Layout.Bin(), BinaryName("tokshare", runtime.GOOS))
-	if err := RollbackBinary(tokDst); err != nil {
-		l.opts.Logf("launcher: 回退主程序失败: %v", err)
+	if p.NewSHA256 == "" && p.OldSHA256 == "" {
+		return
 	}
-	if p.LauncherUpdated {
+
+	curHash, curErr := fileSHA256Only(tokPath)
+	if curErr == nil {
+		if p.NewSHA256 != "" && stringsEqualFoldASCII(curHash, p.NewSHA256) {
+			return // 已替换为新版，继续正常健康确认/回退流程
+		}
+		if p.OldSHA256 != "" && stringsEqualFoldASCII(curHash, p.OldSHA256) {
+			// 未发生替换：清除 Pending，不进黑名单、不动状态库、不动旧 .prev。
+			_ = os.Remove(tokPath + ".new")
+			abortedVer := p.Version
+			st.Pending = nil
+			st.LastStatus = "aborted:" + abortedVer
+			_ = SaveState(l.opts.Layout, st)
+			l.opts.Logf("launcher: 检测到升级 %s 未完成替换（当前仍为旧版），已清除 Pending 继续运行旧版", abortedVer)
+			return
+		}
+		// 磁盘上的程序既不是旧版也不是待确认的新版（例如被外部手动替换）。
+		abortedVer := p.Version
+		st.Pending = nil
+		st.LastStatus = "aborted_external:" + abortedVer
+		_ = SaveState(l.opts.Layout, st)
+		l.opts.Logf("launcher: 二进制与 Pending(%s) 均不匹配，已清除 Pending", abortedVer)
+		return
+	}
+
+	// 主程序缺失：检查是否在 tokshare -> tokshare.prev 之后、tokshare.new -> tokshare 之前中断。
+	if errors.Is(curErr, os.ErrNotExist) && p.OldSHA256 != "" {
+		prevPath := tokPath + ".prev"
+		if prevHash, err := fileSHA256Only(prevPath); err == nil && stringsEqualFoldASCII(prevHash, p.OldSHA256) {
+			if err := os.Rename(prevPath, tokPath); err == nil {
+				_ = os.Remove(tokPath + ".new")
+				abortedVer := p.Version
+				st.Pending = nil
+				st.LastStatus = "aborted:" + abortedVer
+				_ = SaveState(l.opts.Layout, st)
+				l.opts.Logf("launcher: 检测到升级 %s 在切换中途中断，已恢复原二进制并清除 Pending", abortedVer)
+				return
+			}
+		}
+	}
+}
+
+func fileSHA256Only(path string) (string, error) {
+	h, _, err := fileSHA256AndSize(path)
+	return h, err
+}
+
+func (l *Launcher) rollback(st *UpdateState, reason string) bool {
+	if st == nil || st.Pending == nil {
+		return false
+	}
+	p := st.Pending
+	tokDst := filepath.Join(l.opts.Layout.Bin(), BinaryName("tokshare", runtime.GOOS))
+	if err := RollbackBinaryVerified(tokDst, p.OldSHA256); err != nil {
+		// 严格规则：RollbackBinary 失败时不得恢复旧状态库、不得清 Pending 装作成功。
+		st.LastStatus = fmt.Sprintf("rollback_failed:%s:%v", p.Version, err)
+		_ = SaveState(l.opts.Layout, st)
+		l.opts.Logf("launcher: 回退主程序失败（保留 Pending 且不恢复状态库）: %v", err)
+		if l.opts.OnRollbackFailed != nil {
+			l.opts.OnRollbackFailed(p.Version, reason, err)
+		}
+		return false
+	}
+	if p.LauncherUpdated && p.OldLauncherSHA256 != "" {
 		launcherDst := filepath.Join(l.opts.Layout.Bin(), BinaryName("tokshare-launcher", runtime.GOOS))
-		_ = RollbackBinary(launcherDst)
+		_ = RollbackBinaryVerified(launcherDst, p.OldLauncherSHA256)
 	}
 	if err := RestoreStateDB(l.opts.Layout, p.StateBackupPath, p.HadStateDB); err != nil {
 		l.opts.Logf("launcher: 恢复状态库失败: %v", err)
@@ -276,6 +362,7 @@ func (l *Launcher) rollback(st *UpdateState, reason string) {
 	if l.opts.OnRollback != nil {
 		l.opts.OnRollback(p.Version, reason)
 	}
+	return true
 }
 
 func terminateProcess(cmd *exec.Cmd) {
