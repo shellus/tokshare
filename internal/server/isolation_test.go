@@ -25,7 +25,7 @@ func TestPoolHandlersStructuralIsolationGuard(t *testing.T) {
 		t.Fatalf("read pool_handlers.go: %v", err)
 	}
 	src := string(b)
-	forbidden := regexp.MustCompile(`(?i)\b(FROM|JOIN)\s+(events|quota_observations|hosts)\b`)
+	forbidden := regexp.MustCompile(`(?i)\b(FROM|JOIN)\s+(events|quota_observations|hosts|rejected_events)\b`)
 	if loc := forbidden.FindString(src); loc != "" {
 		t.Fatalf("pool_handlers.go directly queries restricted table (%q); must use poolread.Reader", loc)
 	}

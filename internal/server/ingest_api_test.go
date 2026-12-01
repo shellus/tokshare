@@ -447,19 +447,19 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 	}
 }
 
-func TestCyclesReturns501WhenUnwired(t *testing.T) {
+func TestCyclesDefaultWiredAndSPAPlaceholder(t *testing.T) {
 	srv, _ := newTestServer(t)
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "Pool501", "198.51.100.2")
+	pid, pkey, _ := createPoolHelper(t, srv, "PoolWired", "198.51.100.2")
 	pCookies := loginSessionHelper(t, srv, pkey)
 
 	rec := doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, pCookies)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 when cycles unwired, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when cycles wired by default, got %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/cycles", nil, map[string]string{"Authorization": "Bearer " + ukey}, nil)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 for /api/v1/me/cycles when unwired, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/v1/me/cycles when wired, got %d %s", rec.Code, rec.Body.String())
 	}
 	// 默认嵌入只有 .gitkeep 占位时返回占位 HTML。
 	rec = doReq(t, srv, http.MethodGet, "/any/spa/path", nil, nil, nil)
