@@ -1,0 +1,412 @@
+// Package hook 负责解析 CLI/Claude statusLine stdin 载荷和 App 插件响应，
+// 并以仅含配额、账号、会话 ID 的脱敏格式写入和消费本地 spool。
+package hook
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"tokshare/internal/collect"
+	"tokshare/internal/model"
+)
+
+const defaultAnthropicBaseURL = "https://api.anthropic.com"
+
+// Record 是落入本地 spool 的脱敏记录。
+// 隐私约束：绝不保留工作目录、会话标题、文件路径、对话内容或完整 API KEY。
+type Record struct {
+	Client       model.Client        `json:"client"`
+	At           int64               `json:"at"`
+	SessionID    string              `json:"session_id,omitempty"`
+	Account      *model.Account      `json:"account,omitempty"`
+	Observations []model.Observation `json:"observations,omitempty"`
+}
+
+// ToBatch 将一组 spool 记录转换为 agent 消费的 collect.Batch。
+func ToBatch(recs []*Record, parseErrors int) collect.Batch {
+	batch := collect.Batch{ParseErrors: parseErrors}
+	for _, r := range recs {
+		if r == nil {
+			continue
+		}
+		if r.Account != nil && r.SessionID != "" {
+			batch.Sessions = append(batch.Sessions, collect.SessionAccount{
+				Client:    r.Client,
+				SessionID: r.SessionID,
+				At:        r.At,
+				Account:   *r.Account,
+			})
+		}
+		for _, obs := range r.Observations {
+			var accCopy *model.Account
+			if r.Account != nil {
+				c := *r.Account
+				accCopy = &c
+				if obs.AccountRef == "" {
+					obs.AccountRef = c.Key
+				}
+			}
+			batch.Observations = append(batch.Observations, collect.RawObservation{
+				Obs:       obs,
+				SessionID: r.SessionID,
+				Account:   accCopy,
+			})
+		}
+	}
+	return batch
+}
+
+// ParseStatusLine 按客户端类型解析 statusLine stdin JSON；client 为空时根据载荷自动识别。
+func ParseStatusLine(client model.Client, stdin []byte, getenv func(string) string, now int64) (*Record, error) {
+	if client == "" {
+		var probe struct {
+			Product string          `json:"product"`
+			Quota   json.RawMessage `json:"quota"`
+		}
+		if err := json.Unmarshal(stdin, &probe); err != nil {
+			return nil, err
+		}
+		if strings.EqualFold(probe.Product, "antigravity") || len(probe.Quota) > 0 {
+			client = model.ClientAntigravityCLI
+		} else {
+			client = model.ClientClaudeCode
+		}
+	}
+	switch client {
+	case model.ClientAntigravityCLI:
+		return ParseAntigravityStatusLine(stdin, now)
+	case model.ClientClaudeCode:
+		return ParseClaudeStatusLine(stdin, getenv, now)
+	default:
+		return nil, fmt.Errorf("不支持的 statusLine 客户端: %s", client)
+	}
+}
+
+type agyStatusLinePayload struct {
+	ConversationID string                      `json:"conversation_id"`
+	SessionID      string                      `json:"session_id"`
+	Email          string                      `json:"email"`
+	PlanTier       string                      `json:"plan_tier"`
+	Quota          map[string]agyQuotaPoolInfo `json:"quota"`
+}
+
+type agyQuotaPoolInfo struct {
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time"`
+	ResetInSeconds    int64    `json:"reset_in_seconds"`
+	Disabled          bool     `json:"disabled"`
+}
+
+// ParseAntigravityStatusLine 解析 Antigravity CLI statusLine stdin JSON。
+// 载荷不含账号也不含有效配额时返回 (nil, nil)（如启动 authenticating 阶段）。
+func ParseAntigravityStatusLine(stdin []byte, now int64) (*Record, error) {
+	var p agyStatusLinePayload
+	if err := json.Unmarshal(stdin, &p); err != nil {
+		return nil, err
+	}
+	sid := strings.TrimSpace(p.ConversationID)
+	if sid == "" {
+		sid = strings.TrimSpace(p.SessionID)
+	}
+	planTier := strings.TrimSpace(p.PlanTier)
+
+	var acc *model.Account
+	if email := strings.TrimSpace(p.Email); email != "" {
+		a := model.LoginAccount(model.ProviderGoogle, email, "")
+		a.PlanTier = planTier
+		acc = &a
+	}
+
+	var obs []model.Observation
+	if len(p.Quota) > 0 {
+		pools := make([]string, 0, len(p.Quota))
+		for k := range p.Quota {
+			pools = append(pools, k)
+		}
+		sort.Strings(pools)
+		accKey := ""
+		if acc != nil {
+			accKey = acc.Key
+		}
+		for _, pool := range pools {
+			q := p.Quota[pool]
+			if q.RemainingFraction == nil {
+				continue
+			}
+			resetAt := parseRFC3339Millis(q.ResetTime)
+			if resetAt == 0 && q.ResetInSeconds > 0 {
+				resetAt = now + q.ResetInSeconds*1000
+			}
+			used := clampTinyNoise(1.0 - *q.RemainingFraction)
+			obs = append(obs, model.Observation{
+				AccountRef:   accKey,
+				QuotaPool:    pool,
+				UsedFraction: used,
+				ResetAt:      resetAt,
+				ObservedAt:   now,
+				Client:       model.ClientAntigravityCLI,
+				Disabled:     q.Disabled,
+				PlanTier:     planTier,
+			})
+		}
+	}
+
+	if acc == nil && len(obs) == 0 {
+		return nil, nil
+	}
+	return &Record{
+		Client:       model.ClientAntigravityCLI,
+		At:           now,
+		SessionID:    sid,
+		Account:      acc,
+		Observations: obs,
+	}, nil
+}
+
+type claudeStatusLinePayload struct {
+	SessionID  string            `json:"session_id"`
+	RateLimits *claudeRateLimits `json:"rate_limits"`
+}
+
+type claudeRateLimits struct {
+	FiveHour *claudeWindow `json:"five_hour"`
+	SevenDay *claudeWindow `json:"seven_day"`
+}
+
+type claudeWindow struct {
+	UsedPercentage *float64 `json:"used_percentage"`
+	ResetsAt       int64    `json:"resets_at"`
+}
+
+// ClaudeAPIAccountFromEnv 从环境变量就地生成脱敏后的 Anthropic API 账号；非 API 模式返回 nil。
+func ClaudeAPIAccountFromEnv(getenv func(string) string) *model.Account {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	rawKey := firstNonEmpty(getenv("ANTHROPIC_API_KEY"), getenv("ANTHROPIC_AUTH_TOKEN"))
+	rawBase := strings.TrimSpace(getenv("ANTHROPIC_BASE_URL"))
+	if rawKey == "" && rawBase == "" {
+		return nil
+	}
+	base := model.NormalizeBaseURL(rawBase)
+	if base == "" {
+		if rawKey == "" {
+			return nil
+		}
+		base = defaultAnthropicBaseURL
+	}
+	a := model.APIAccount(model.ProviderAnthropic, base, rawKey)
+	return &a
+}
+
+// ParseClaudeStatusLine 解析 Claude Code statusLine stdin JSON，并按当前进程环境变量就地计算 API 脱敏账号。
+func ParseClaudeStatusLine(stdin []byte, getenv func(string) string, now int64) (*Record, error) {
+	var p claudeStatusLinePayload
+	if err := json.Unmarshal(stdin, &p); err != nil {
+		return nil, err
+	}
+	sid := strings.TrimSpace(p.SessionID)
+	acc := ClaudeAPIAccountFromEnv(getenv)
+	accKey := ""
+	if acc != nil {
+		accKey = acc.Key
+	}
+
+	var obs []model.Observation
+	if p.RateLimits != nil {
+		if w := p.RateLimits.FiveHour; w != nil && w.UsedPercentage != nil {
+			obs = append(obs, model.Observation{
+				AccountRef:   accKey,
+				QuotaPool:    "five_hour",
+				UsedFraction: *w.UsedPercentage / 100.0,
+				ResetAt:      epochToMillis(w.ResetsAt),
+				WindowMin:    300,
+				ObservedAt:   now,
+				Client:       model.ClientClaudeCode,
+			})
+		}
+		if w := p.RateLimits.SevenDay; w != nil && w.UsedPercentage != nil {
+			obs = append(obs, model.Observation{
+				AccountRef:   accKey,
+				QuotaPool:    "seven_day",
+				UsedFraction: *w.UsedPercentage / 100.0,
+				ResetAt:      epochToMillis(w.ResetsAt),
+				WindowMin:    10080,
+				ObservedAt:   now,
+				Client:       model.ClientClaudeCode,
+			})
+		}
+	}
+
+	if acc == nil && len(obs) == 0 {
+		return nil, nil
+	}
+	return &Record{
+		Client:       model.ClientClaudeCode,
+		At:           now,
+		SessionID:    sid,
+		Account:      acc,
+		Observations: obs,
+	}, nil
+}
+
+type appPluginPayload struct {
+	Email      string `json:"email"`
+	UserStatus *struct {
+		Email    string `json:"email"`
+		PlanInfo *struct {
+			PlanName  string `json:"planName"`
+			TeamsTier string `json:"teamsTier"`
+		} `json:"planInfo"`
+		CascadeModelConfigData *struct {
+			ClientModelConfigs []struct {
+				Label     string `json:"label"`
+				Model     string `json:"model"`
+				QuotaInfo *struct {
+					RemainingFraction *float64 `json:"remainingFraction"`
+					ResetTime         string   `json:"resetTime"`
+				} `json:"quotaInfo"`
+			} `json:"clientModelConfigs"`
+		} `json:"cascadeModelConfigData"`
+	} `json:"userStatus"`
+	Groups []struct {
+		BucketID          string   `json:"bucketId"`
+		Window            string   `json:"window"`
+		RemainingFraction *float64 `json:"remainingFraction"`
+		ResetTime         string   `json:"resetTime"`
+	} `json:"groups"`
+}
+
+// ParseAppPluginResponse 解析 Antigravity App 插件从本机 GetUserStatus 或 RetrieveUserQuotaSummary 得到的响应。
+// 未实测（按未公开接口文档结构实现）；解析失败或无数据时调用方应静默丢弃观测。
+func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
+	var p appPluginPayload
+	if err := json.Unmarshal(body, &p); err != nil {
+		return nil, err
+	}
+	email := strings.TrimSpace(p.Email)
+	planTier := ""
+	if p.UserStatus != nil {
+		if email == "" {
+			email = strings.TrimSpace(p.UserStatus.Email)
+		}
+		if p.UserStatus.PlanInfo != nil {
+			planTier = firstNonEmpty(p.UserStatus.PlanInfo.PlanName, p.UserStatus.PlanInfo.TeamsTier)
+		}
+	}
+	var acc *model.Account
+	accKey := ""
+	if email != "" {
+		a := model.LoginAccount(model.ProviderGoogle, email, "")
+		a.PlanTier = planTier
+		acc = &a
+		accKey = a.Key
+	}
+
+	var obs []model.Observation
+	if p.UserStatus != nil && p.UserStatus.CascadeModelConfigData != nil {
+		for _, cfg := range p.UserStatus.CascadeModelConfigData.ClientModelConfigs {
+			if cfg.QuotaInfo == nil || cfg.QuotaInfo.RemainingFraction == nil {
+				continue
+			}
+			pool := firstNonEmpty(cfg.Model, cfg.Label)
+			if pool == "" {
+				continue
+			}
+			obs = append(obs, model.Observation{
+				AccountRef:   accKey,
+				QuotaPool:    pool,
+				UsedFraction: clampTinyNoise(1.0 - *cfg.QuotaInfo.RemainingFraction),
+				ResetAt:      parseRFC3339Millis(cfg.QuotaInfo.ResetTime),
+				ObservedAt:   now,
+				Client:       model.ClientAntigravityApp,
+				PlanTier:     planTier,
+			})
+		}
+	}
+	for _, g := range p.Groups {
+		if g.RemainingFraction == nil {
+			continue
+		}
+		pool := strings.TrimSpace(g.BucketID)
+		if pool == "" {
+			continue
+		}
+		obs = append(obs, model.Observation{
+			AccountRef:   accKey,
+			QuotaPool:    pool,
+			UsedFraction: clampTinyNoise(1.0 - *g.RemainingFraction),
+			ResetAt:      parseRFC3339Millis(g.ResetTime),
+			WindowMin:    parseWindowLabel(g.Window),
+			ObservedAt:   now,
+			Client:       model.ClientAntigravityApp,
+			PlanTier:     planTier,
+		})
+	}
+
+	if acc == nil && len(obs) == 0 {
+		return nil, nil
+	}
+	return &Record{
+		Client:       model.ClientAntigravityApp,
+		At:           now,
+		Account:      acc,
+		Observations: obs,
+	}, nil
+}
+
+func parseRFC3339Millis(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return 0
+	}
+	return t.UTC().UnixMilli()
+}
+
+func epochToMillis(v int64) int64 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 1_000_000_000_000 {
+		return v
+	}
+	return v * 1000
+}
+
+func parseWindowLabel(w string) int {
+	switch strings.ToLower(strings.TrimSpace(w)) {
+	case "5h", "five_hour", "5_hour":
+		return 300
+	case "7d", "weekly", "seven_day", "7_day":
+		return 10080
+	default:
+		return 0
+	}
+}
+
+func clampTinyNoise(v float64) float64 {
+	if v < 0 && v > -1e-9 {
+		return 0
+	}
+	if v > 1 && v < 1+1e-9 {
+		return 1
+	}
+	return v
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
