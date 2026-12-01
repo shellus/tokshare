@@ -18,6 +18,9 @@ import (
 // - 周期接口缓存命中 < 50ms
 // 同时在日志输出实测延迟数字供交付核验。
 func TestPerformance100kEventsConcurrentIngestAndCyclesCache(t *testing.T) {
+	if raceEnabled {
+		t.Skip("竞态检测构建不校验性能阈值，由非竞态构建把关")
+	}
 	if testing.Short() {
 		t.Skip("skipping 100k performance test in short mode")
 	}

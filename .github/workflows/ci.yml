@@ -54,7 +54,7 @@ jobs:
 
       - name: Go test (Linux/macOS with race detector, including OTA process tests)
         if: matrix.os != 'windows-latest'
-        run: go test -race -v ./internal/ota/... && go test -race ./...
+        run: go test -race -v ./internal/ota/... && go test -race ./... && go test -run TestPerformance ./internal/server
 
       - name: Go test (Windows, including OTA process tests)
         if: matrix.os == 'windows-latest'
