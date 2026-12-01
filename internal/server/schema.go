@@ -221,4 +221,23 @@ CREATE TABLE pool_incomplete_markers (
 );
 CREATE INDEX idx_pool_incomplete_pool ON pool_incomplete_markers(pool_id);
 `,
+	`
+CREATE TABLE rejected_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	host_id TEXT NOT NULL,
+	event_id TEXT NOT NULL,
+	account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+	account_key TEXT NOT NULL DEFAULT '',
+	event_ts INTEGER NOT NULL,
+	reason TEXT NOT NULL,
+	rejected_at INTEGER NOT NULL,
+	UNIQUE(user_id, host_id, event_id)
+);
+CREATE INDEX idx_rejected_events_lookup ON rejected_events(user_id, host_id, event_ts);
+CREATE INDEX idx_rejected_events_event ON rejected_events(user_id, event_id);
+
+ALTER TABLE prices ADD COLUMN provider TEXT NOT NULL DEFAULT '';
+ALTER TABLE prices ADD COLUMN note TEXT NOT NULL DEFAULT '';
+`,
 }

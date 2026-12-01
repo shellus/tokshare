@@ -258,7 +258,8 @@ func (r *Resolver) ResolveEvent(raw collect.RawEvent) (string, model.Confidence)
 }
 
 // ResolveObservation 判定配额观测的归属：
-// 自带账号照常使用；无自带账号且来自切换前已开始的会话在切换后一律丢弃。
+// 自带账号照常使用；不跟随切换的客户端（如 Codex）无自带账号且来自切换前已开始会话的观测在切换后一律丢弃；
+// 跟随切换的客户端（如 Claude Code）切换后旧会话立即使用新账号，观测按观测时刻归属新账号而不丢弃。
 func (r *Resolver) ResolveObservation(raw collect.RawObservation) (string, ObsDecision) {
 	if raw.Account != nil && raw.Account.Key != "" {
 		return raw.Account.Key, ObsResolved
@@ -267,14 +268,16 @@ func (r *Resolver) ResolveObservation(raw collect.RawObservation) (string, ObsDe
 	client := raw.Obs.Client
 	obsTS := raw.Obs.ObservedAt
 
-	if raw.SessionStart > 0 {
-		if r.hasSwitchInOpenClosed(client, raw.SessionStart, obsTS) {
-			return "", ObsDiscard
-		}
-	} else {
-		// 会话开始时间未知时，若此前已发生过切换，无法排除其来自旧会话，保守丢弃。
-		if r.hasAnySwitchAtOrBefore(client, obsTS) {
-			return "", ObsDiscard
+	if !r.followsSwitch[client] {
+		if raw.SessionStart > 0 {
+			if r.hasSwitchInOpenClosed(client, raw.SessionStart, obsTS) {
+				return "", ObsDiscard
+			}
+		} else {
+			// 会话开始时间未知时，若此前已发生过切换，无法排除其来自旧会话，保守丢弃。
+			if r.hasAnySwitchAtOrBefore(client, obsTS) {
+				return "", ObsDiscard
+			}
 		}
 	}
 

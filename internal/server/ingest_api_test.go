@@ -80,7 +80,7 @@ func TestIngestSemanticsMergeCorrectionPromotionAndReconcile(t *testing.T) {
 		t.Fatalf("unexpected accept/reject: %+v", res1)
 	}
 
-	// 3. 幂等重发 + 同 parser_version 分量取较大值 + 归属提升 (unknown -> inferred -> exact, 不降级)。
+	// 3. 幂等重发 + 同 parser_version 整条取舍（Total 较大者胜，不逐分量拼接）+ 归属提升 (unknown -> inferred -> exact, 不降级)。
 	ingestHelper(t, srv, ukey, protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    t0 + 1000,
@@ -88,10 +88,18 @@ func TestIngestSemanticsMergeCorrectionPromotionAndReconcile(t *testing.T) {
 		Events: []model.Event{{
 			EventID: "e1", TS: t0, Client: model.ClientClaudeCode, ParserVersion: 1,
 			AccountRef: accA.Key, Confidence: model.ConfidenceInferred, Model: "claude-sonnet-4-5",
-			Tokens: model.Tokens{Input: 80, CacheRead: 200, Output: 30}, // Input 保留 100, CacheRead 升至 200, Output 升至 30
+			Tokens: model.Tokens{Input: 80, CacheRead: 200, Output: 30}, // Total=310 > 原 170，整条取新值（Input 为 80 而非 100）
 		}},
 	})
-	// 再提升至 exact (accB)，并随后尝试降级回 inferred (accA) 应被忽略！
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/events", nil, auth, nil)
+	evCheck := mustDecode[struct {
+		Total  int64           `json:"total"`
+		Events []PersonalEvent `json:"events"`
+	}](t, rec)
+	if evCheck.Total != 1 || evCheck.Events[0].Input != 80 || evCheck.Events[0].CacheRead != 200 || evCheck.Events[0].Output != 30 {
+		t.Fatalf("whole-record merge should keep Input=80 (not 100): %+v", evCheck.Events)
+	}
+	// 再提升至 exact (accB)，并随后尝试降级回 inferred (accA) 与更小 Total 应被忽略！
 	ingestHelper(t, srv, ukey, protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    t0 + 2000,
@@ -447,19 +455,19 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 	}
 }
 
-func TestCyclesReturns501WhenUnwired(t *testing.T) {
+func TestCyclesDefaultWiredAndSPAPlaceholder(t *testing.T) {
 	srv, _ := newTestServer(t)
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "Pool501", "198.51.100.2")
+	pid, pkey, _ := createPoolHelper(t, srv, "PoolWired", "198.51.100.2")
 	pCookies := loginSessionHelper(t, srv, pkey)
 
 	rec := doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, pCookies)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 when cycles unwired, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 when cycles wired by default, got %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/cycles", nil, map[string]string{"Authorization": "Bearer " + ukey}, nil)
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("expected 501 for /api/v1/me/cycles when unwired, got %d", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/v1/me/cycles when wired, got %d %s", rec.Code, rec.Body.String())
 	}
 	// 默认嵌入只有 .gitkeep 占位时返回占位 HTML。
 	rec = doReq(t, srv, http.MethodGet, "/any/spa/path", nil, nil, nil)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,6 +64,7 @@ func fastOptions(nowFn func() time.Time) Options {
 		BackfillBatchDelay: 10 * time.Millisecond,
 		InitialBackoff:     15 * time.Millisecond,
 		MaxBackoff:         60 * time.Millisecond,
+		MaxRateLimitWait:   80 * time.Millisecond,
 		AuthRetryInterval:  40 * time.Millisecond,
 		ReconcileInterval:  200 * time.Millisecond,
 		DowntimeThreshold:  60 * time.Second,
@@ -1405,6 +1407,308 @@ func TestDynamicConfigReloadAddsNewTarget(t *testing.T) {
 		cnt, toks := srv2.ActiveEventTotals()
 		return cnt == 1 && toks == 150
 	}, "动态新增的目标 2 应自动收到全部历史")
+
+	cancel()
+	<-done
+}
+
+// 返工 1：服务端从旧备份恢复丢失事件与配额观测 -> 对账发现不一致日期时，事件与该日配额观测一并重发，服务端按唯一键去重。
+func TestReconcile_ResendsLostObservationsAndDeduplicates(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	srv.RejectObsPool("bad-pool", "invalid_pool")
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	day1 := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC).UnixMilli()
+	day2 := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC).UnixMilli()
+	day3 := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+
+	codexCol := newFakeCollector(model.ClientCodex, 1)
+	codexCol.SetSource(&fakeSourceData{
+		path:    "/synth/codex/hist.jsonl",
+		modTime: day3,
+		events: []collect.RawEvent{
+			makeRawEvent("obs-rec-d1", model.ClientCodex, day1, 100, 10, "s1", day1, "/synth/codex/hist.jsonl"),
+			makeRawEvent("obs-rec-d2", model.ClientCodex, day2, 200, 20, "s2", day2, "/synth/codex/hist.jsonl"),
+			makeRawEvent("obs-rec-d3", model.ClientCodex, day3, 300, 30, "s3", day3, "/synth/codex/hist.jsonl"),
+		},
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.25, ResetAt: day1 + 3600_000, ObservedAt: day1}, Account: &testAccA},
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.65, ResetAt: day2 + 3600_000, ObservedAt: day2}, Account: &testAccA},
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "bad-pool", UsedFraction: 0.90, ResetAt: day2 + 3600_000, ObservedAt: day2 + 500}, Account: &testAccA},
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.85, ResetAt: day3 + 3600_000, ObservedAt: day3}, Account: &testAccA},
+		},
+	})
+	// 另一客户端（如 CLI）在同一天也贡献了配额观测，回滚丢失后应随不一致日期一并重发。
+	cliCol := newFakeCollector(model.ClientAntigravityCLI, 1)
+	cliCol.SetSource(&fakeSourceData{
+		path:    "/synth/cli/obs.jsonl",
+		modTime: day2,
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientAntigravityCLI, QuotaPool: "gemini-5h", UsedFraction: 0.72, ResetAt: day2 + 3600_000, ObservedAt: day2 + 1000}, Account: &testCLI1},
+		},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{Collectors: []collect.Collector{codexCol, cliCol}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 初始：3 条事件 + 4 条有效观测（bad-pool 被隔离）。
+	if cnt, _ := srv.ActiveEventTotals(); cnt != 3 {
+		t.Fatalf("初始事件应为 3，got %d", cnt)
+	}
+	if srv.ObsCount() != 4 {
+		t.Fatalf("初始有效观测应为 4，got %d", srv.ObsCount())
+	}
+
+	// 模拟服务端从旧备份恢复：2026-11-09 的事件与全部观测丢失（含 codex 和 cli 观测）。
+	if delEv := srv.DeleteEventsOnDay("2026-11-09"); delEv != 1 {
+		t.Fatalf("应删除 1 条事件，got %d", delEv)
+	}
+	if delObs := srv.DeleteObservationsOnDay("2026-11-09"); delObs != 2 {
+		t.Fatalf("应删除 2 条观测，got %d", delObs)
+	}
+	if srv.ObsCount() != 2 {
+		t.Fatalf("回滚后剩余观测应为 2，got %d", srv.ObsCount())
+	}
+
+	// 执行对账：应发现 2026-11-09 不一致，同时重置该日事件与非拒绝观测的 ack（永久拒绝的 bad-pool 仍隔离）。
+	mismatched, err := ag.ReconcileTargetOnce(ctx, target)
+	if err != nil || mismatched != 1 {
+		t.Fatalf("对账应发现 1 个不一致日期，got mismatched=%d err=%v", mismatched, err)
+	}
+	pendingEv, pendingObs, _, err := store.PendingBreakdownForTarget(ctx, TargetID(target.Server, target.Key))
+	if err != nil || pendingEv != 1 || pendingObs != 2 {
+		t.Fatalf("重置后应有 1 条事件与 2 条观测待重发（不含被拒的 bad-pool），got ev=%d obs=%d err=%v", pendingEv, pendingObs, err)
+	}
+
+	// 重发后服务端恢复全部事件与观测，且不重复。
+	if _, err := ag.SyncTargetOnce(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	if cnt, toks := srv.ActiveEventTotals(); cnt != 3 || toks != 660 {
+		t.Fatalf("补发后事件合计应为 3 / 660，got %d / %d", cnt, toks)
+	}
+	if srv.ObsCount() != 4 {
+		t.Fatalf("补发后观测应完整恢复为 4 条（去重后不增不少），got %d", srv.ObsCount())
+	}
+}
+
+// 返工 2：429 的 Retry-After 超过上限（如“次日”86400s 或次日 HTTP-Date）时必须截断到 MaxRateLimitWait；
+// 且限流期间心跳与配额观测照常发送，主机保持在线，配额恢复后事件继续补发。
+func TestRateLimit429_CappedWait_HeartbeatAndObsContinue(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/rl.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("rl-e1", model.ClientCodex, nowMS, 100, 50, "s1", nowMS, "/synth/codex/rl.jsonl"),
+		},
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.4, ResetAt: nowMS + 3600_000, ObservedAt: nowMS}, Account: &testAccA},
+		},
+	})
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+
+	// 1. 先验证默认配置下 Retry-After: 86400 与次日 HTTP-Date 均被截断为 DefaultMaxRateLimitWait (10m)。
+	agDefault, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := agDefault.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.SetMode(modeRateLimit429EventsOnly)
+	srv.SetRetryAfter("86400") // 24 小时
+	res, err := agDefault.SyncTargetOnce(ctx, target)
+	if err == nil || res.StatusCode != 429 || res.RetryAfter != DefaultMaxRateLimitWait {
+		t.Fatalf("Retry-After=86400 应被截断为 %v，got res=%+v err=%v", DefaultMaxRateLimitWait, res, err)
+	}
+
+	tomorrow := time.Now().UTC().Add(20 * time.Hour).Format(http.TimeFormat)
+	srv.SetRetryAfter(tomorrow)
+	res, err = agDefault.SyncTargetOnce(ctx, target)
+	if err == nil || res.StatusCode != 429 || res.RetryAfter != DefaultMaxRateLimitWait {
+		t.Fatalf("次日 HTTP-Date 应被截断为 %v，got res=%+v err=%v", DefaultMaxRateLimitWait, res, err)
+	}
+
+	// 2. 启动后台循环：服务端对带事件批次持续返回 429 (Retry-After: 86400)，纯心跳与观测放行。
+	srv.SetRetryAfter("86400")
+	opts := fastOptions(nil)
+	opts.MaxRateLimitWait = 120 * time.Millisecond
+	opts.HeartbeatInterval = 30 * time.Millisecond
+	ag, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(runCtx) }()
+
+	// 在事件被 429 暂停期间：观测必须送达，且心跳必须持续发送（>=2 次纯心跳/观测请求），主机不离线！
+	waitUntil(t, 2*time.Second, func() bool {
+		return srv.ObsCount() == 1 && srv.HeartbeatOnlyCount() >= 2
+	}, "429 事件限流期间，配额观测与心跳必须照常送达")
+
+	// 再追加一条新的配额观测，限流期间仍应照常送达。
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/rl2.jsonl",
+		modTime: nowMS + 10_000,
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.55, ResetAt: nowMS + 3600_000, ObservedAt: nowMS + 10_000}, Account: &testAccA},
+		},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		return srv.ObsCount() == 2
+	}, "限流期间新产生的配额观测也应照常送达")
+
+	// 此时事件仍未丢失、留在本地等待限流解除。
+	if cnt, _ := srv.ActiveEventTotals(); cnt != 0 {
+		t.Fatalf("限流未解除前服务端事件应为 0，got %d", cnt)
+	}
+
+	// 解除限流：因等待被截断到 MaxRateLimitWait (120ms)，很快自动恢复并送达事件（不必等到 86400s）。
+	srv.SetMode(modeNormal)
+	waitUntil(t, 2*time.Second, func() bool {
+		cnt, toks := srv.ActiveEventTotals()
+		return cnt == 1 && toks == 150
+	}, "限流解除后事件应在上限等待到期后自动补发")
+
+	cancel()
+	<-done
+}
+
+// 返工 3：服务端部分收下 + 超额事件返回 Reject{Retryable: true}：
+// 已收下的确认、永久拒绝的隔离、可重试拒绝的不隔离且不计入 rejected_count，
+// 限流期间心跳与观测照常，配额恢复后暂拒事件成功补发。
+func TestPartialAccept_RetryableRejectNotIsolated(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+	// 1 条永久非法事件 + 每日配额仅剩 2 条 -> 5 条事件中：2 条收下，1 条永久拒绝，2 条 Retryable=true 暂时拒绝。
+	srv.RejectEvent("p-perm-bad", "missing model")
+	srv.SetPartialEventQuota(true, 2)
+	srv.SetRetryAfter("86400") // 同时验证 200 响应携带超大 Retry-After 也会被截断到 MaxRateLimitWait
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	nowMS := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC).UnixMilli()
+	col := newFakeCollector(model.ClientCodex, 1)
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/partial.jsonl",
+		modTime: nowMS,
+		events: []collect.RawEvent{
+			makeRawEvent("p-1", model.ClientCodex, nowMS+5000, 100, 10, "s1", nowMS, "/synth/codex/partial.jsonl"),
+			makeRawEvent("p-perm-bad", model.ClientCodex, nowMS+4000, 100, 10, "s1", nowMS, "/synth/codex/partial.jsonl"),
+			makeRawEvent("p-2", model.ClientCodex, nowMS+3000, 100, 20, "s1", nowMS, "/synth/codex/partial.jsonl"),
+			makeRawEvent("p-3", model.ClientCodex, nowMS+2000, 100, 30, "s1", nowMS, "/synth/codex/partial.jsonl"),
+			makeRawEvent("p-4", model.ClientCodex, nowMS+1000, 100, 40, "s1", nowMS, "/synth/codex/partial.jsonl"),
+		},
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.5, ResetAt: nowMS + 3600_000, ObservedAt: nowMS}, Account: &testAccA},
+		},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	cfg := newTestConfig(target)
+	opts := fastOptions(nil)
+	opts.MaxRateLimitWait = 120 * time.Millisecond
+	opts.HeartbeatInterval = 30 * time.Millisecond
+	ag, err := New(cfg, store, Deps{Collectors: []collect.Collector{col}}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := ag.ScanOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 单次上报验证精确分类。
+	res, err := ag.SyncTargetOnce(ctx, target)
+	if err != nil {
+		t.Fatalf("部分收下应返回 200 OK，err=%v", err)
+	}
+	if res.Accepted != 3 || res.Rejected != 1 || res.RetryableEventRejects != 2 {
+		t.Fatalf("期望 Accepted=3(2事件+1观测) Rejected=1(永久) RetryableEventRejects=2，got %+v", res)
+	}
+	if res.RetryAfter != opts.MaxRateLimitWait {
+		t.Fatalf("200 响应中的超大 Retry-After 应被截断为 %v，got %v", opts.MaxRateLimitWait, res.RetryAfter)
+	}
+
+	// 验证本地状态：2 条可重试事件保持 pending，仅 1 条永久拒绝计入 rejected_count。
+	pendingEv, pendingObs, _, err := store.PendingBreakdownForTarget(ctx, TargetID(target.Server, target.Key))
+	if err != nil || pendingEv != 2 || pendingObs != 0 {
+		t.Fatalf("期望 pendingEv=2 pendingObs=0，got ev=%d obs=%d err=%v", pendingEv, pendingObs, err)
+	}
+	rep, err := store.LocalReport(ctx, cfg.Targets)
+	if err != nil || rep.Targets[0].Rejected != 1 {
+		t.Fatalf("暂时拒绝不得计入 rejected_count，期望 1，got %+v err=%v", rep.Targets, err)
+	}
+
+	// 启动后台循环：配额仍为 0 时心跳与新观测照常送达；配额恢复后 2 条暂拒事件自动送达，永久拒绝项保持隔离。
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- ag.Run(runCtx) }()
+
+	// 配额为 0 期间追加一条新观测，应立即通过纯心跳/观测通道送达。
+	col.SetSource(&fakeSourceData{
+		path:    "/synth/codex/partial-obs.jsonl",
+		modTime: nowMS + 20_000,
+		observations: []collect.RawObservation{
+			{Obs: model.Observation{Client: model.ClientCodex, QuotaPool: "5h", UsedFraction: 0.62, ResetAt: nowMS + 3600_000, ObservedAt: nowMS + 20_000}, Account: &testAccA},
+		},
+	})
+	waitUntil(t, 2*time.Second, func() bool {
+		return srv.ObsCount() == 2 && srv.HeartbeatOnlyCount() >= 1
+	}, "配额耗尽期间心跳与新观测应照常送达")
+
+	// 配额恢复（如次日重置）：2 条之前暂时拒绝的事件应自动重发并被收下，永久拒绝的 p-perm-bad 仍被隔离。
+	srv.SetPartialEventQuota(false, 0)
+	waitUntil(t, 2*time.Second, func() bool {
+		cnt, toks := srv.ActiveEventTotals()
+		return cnt == 4 && toks == 500
+	}, "配额恢复后 2 条可重试拒绝事件应自动补发（总计 4 条 / 500 tokens）")
+
+	// 服务端先落库、agent 后写确认，须等待确认完成。
+	waitUntil(t, 2*time.Second, func() bool {
+		n, _, _, err := store.PendingBreakdownForTarget(ctx, TargetID(target.Server, target.Key))
+		return err == nil && n == 0
+	}, "补发完成后 pendingEv 应为 0")
+	if _, exists := srv.GetEvent("p-perm-bad"); exists {
+		t.Fatal("永久拒绝事件 p-perm-bad 不应被服务端收下")
+	}
 
 	cancel()
 	<-done

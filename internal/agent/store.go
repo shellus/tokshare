@@ -900,7 +900,7 @@ WHERE event_id = ?`,
 		return dataChanged, dataChanged, err
 	}
 
-	// parser_version 相同：按分量取较大值，归属只允许严格提升。
+	// parser_version 相同：按 model.Tokens.Max 整条取舍，归属只允许严格提升。
 	mergedTok := oldTok.Max(ev.Tokens)
 	accRef, conf := oldAccRef, oldConf
 	if attribution.CanUpgrade(oldAccRef, oldConf, ev.AccountRef, ev.Confidence) {
@@ -1208,36 +1208,44 @@ LIMIT ?`, targetID, maxObs)
 	return events, obs, nil
 }
 
-// PendingCountForTarget 返回该目标当前未确认的事件与观测总数，以及是否包含安装前历史待补录。
-func (s *Store) PendingCountForTarget(ctx context.Context, targetID string) (pending int64, hasPreInstall bool, err error) {
-	var evCnt, obsCnt int64
+// PendingBreakdownForTarget 分别返回该目标当前未确认的事件数、观测数，以及是否包含安装前历史待补录。
+func (s *Store) PendingBreakdownForTarget(ctx context.Context, targetID string) (pendingEvents, pendingObs int64, hasPreInstall bool, err error) {
 	if err = s.db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM events e
 LEFT JOIN target_event_acks a ON a.target_id = ? AND a.event_id = e.event_id
-WHERE a.event_id IS NULL OR a.acked_rev < e.rev`, targetID).Scan(&evCnt); err != nil {
-		return 0, false, err
+WHERE a.event_id IS NULL OR a.acked_rev < e.rev`, targetID).Scan(&pendingEvents); err != nil {
+		return 0, 0, false, err
 	}
 	if err = s.db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM observations o
 LEFT JOIN target_obs_acks a ON a.target_id = ? AND a.obs_id = o.id
-WHERE o.account_ref != '' AND (a.obs_id IS NULL OR a.acked_rev < o.rev)`, targetID).Scan(&obsCnt); err != nil {
-		return 0, false, err
+WHERE o.account_ref != '' AND (a.obs_id IS NULL OR a.acked_rev < o.rev)`, targetID).Scan(&pendingObs); err != nil {
+		return 0, 0, false, err
 	}
 	installedAt, _, err := s.GetMetaInt64(ctx, "installed_at")
 	if err != nil {
-		return 0, false, err
+		return 0, 0, false, err
 	}
-	if installedAt > 0 && evCnt > 0 {
+	if installedAt > 0 && pendingEvents > 0 {
 		var oldCnt int64
 		if err = s.db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM events e
 LEFT JOIN target_event_acks a ON a.target_id = ? AND a.event_id = e.event_id
 WHERE (a.event_id IS NULL OR a.acked_rev < e.rev) AND e.ts < ?`, targetID, installedAt).Scan(&oldCnt); err != nil {
-			return 0, false, err
+			return 0, 0, false, err
 		}
 		hasPreInstall = oldCnt > 0
 	}
-	return evCnt + obsCnt, hasPreInstall, nil
+	return pendingEvents, pendingObs, hasPreInstall, nil
+}
+
+// PendingCountForTarget 返回该目标当前未确认的事件与观测总数，以及是否包含安装前历史待补录。
+func (s *Store) PendingCountForTarget(ctx context.Context, targetID string) (pending int64, hasPreInstall bool, err error) {
+	evCnt, obsCnt, pre, err := s.PendingBreakdownForTarget(ctx, targetID)
+	if err != nil {
+		return 0, false, err
+	}
+	return evCnt + obsCnt, pre, nil
 }
 
 // LoadAccountsByKeys 按 key 批量加载账号元数据，供 IngestRequest.Accounts 使用。
@@ -1273,7 +1281,8 @@ func (s *Store) LoadAccountsByKeys(ctx context.Context, keys []string) ([]model.
 	return out, rows.Err()
 }
 
-// RecordIngestResult 记录一次成功响应（200 OK）的逐条确认与逐条拒绝隔离。
+// RecordIngestResult 记录一次成功响应（200 OK）的逐条确认、永久拒绝隔离与可重试拒绝保留。
+// Retryable=true 的拒绝项不写入 ack 表，保持未确认状态等待后续重试，且不计入 rejected_count。
 func (s *Store) RecordIngestResult(
 	ctx context.Context,
 	targetID, server string,
@@ -1286,16 +1295,26 @@ func (s *Store) RecordIngestResult(
 	backfilling bool,
 ) error {
 	evReject := make(map[int]string)
+	evRetryable := make(map[int]bool)
 	obsReject := make(map[int]string)
+	obsRetryable := make(map[int]bool)
 	for _, r := range rejected {
 		switch r.Kind {
 		case "event":
 			if r.Index >= 0 && r.Index < len(sentEvents) {
-				evReject[r.Index] = r.Reason
+				if r.Retryable {
+					evRetryable[r.Index] = true
+				} else {
+					evReject[r.Index] = r.Reason
+				}
 			}
 		case "observation":
 			if r.Index >= 0 && r.Index < len(sentObs) {
-				obsReject[r.Index] = r.Reason
+				if r.Retryable {
+					obsRetryable[r.Index] = true
+				} else {
+					obsReject[r.Index] = r.Reason
+				}
 			}
 		}
 	}
@@ -1307,6 +1326,9 @@ func (s *Store) RecordIngestResult(
 	defer tx.Rollback()
 
 	for i, pe := range sentEvents {
+		if evRetryable[i] {
+			continue
+		}
 		reason, isRej := evReject[i]
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO target_event_acks(target_id, event_id, acked_rev, rejected, reject_reason, acked_at)
@@ -1322,6 +1344,9 @@ ON CONFLICT(target_id, event_id) DO UPDATE SET
 		}
 	}
 	for i, po := range sentObs {
+		if obsRetryable[i] {
+			continue
+		}
 		reason, isRej := obsReject[i]
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO target_obs_acks(target_id, obs_id, acked_rev, rejected, reject_reason, acked_at)
@@ -1421,7 +1446,8 @@ ORDER BY e.utc_day DESC, e.client ASC`, targetID)
 	return out, rows.Err()
 }
 
-// ResetAcksForDays 清除指定目标在若干 (day, client) 上的非拒绝确认记录，以便立即重发。
+// ResetAcksForDays 清除指定目标在若干 (day, client) 上的非拒绝事件确认记录，
+// 同时清除这些 UTC 日期内的非拒绝配额观测确认记录，确保服务端回滚丢失的观测也能一并重发（服务端按唯一键去重）。
 func (s *Store) ResetAcksForDays(ctx context.Context, targetID string, days []protocol.DayClient) (int64, error) {
 	if len(days) == 0 {
 		return 0, nil
@@ -1433,7 +1459,9 @@ func (s *Store) ResetAcksForDays(ctx context.Context, targetID string, days []pr
 	defer tx.Rollback()
 
 	var total int64
+	uniqueDays := make(map[string]struct{}, len(days))
 	for _, dc := range days {
+		uniqueDays[dc.Day] = struct{}{}
 		res, err := tx.ExecContext(ctx, `
 DELETE FROM target_event_acks
 WHERE target_id = ? AND rejected = 0
@@ -1446,6 +1474,28 @@ WHERE target_id = ? AND rejected = 0
 		n, _ := res.RowsAffected()
 		total += n
 	}
+
+	// 同日期的配额观测也重置确认状态，避免服务端从旧备份恢复后历史周期官方已用百分比永久偏低。
+	for day := range uniqueDays {
+		t, err := time.Parse("2006-01-02", day)
+		if err != nil {
+			continue
+		}
+		startMS := t.UTC().UnixMilli()
+		endMS := t.UTC().Add(24 * time.Hour).UnixMilli()
+		res, err := tx.ExecContext(ctx, `
+DELETE FROM target_obs_acks
+WHERE target_id = ? AND rejected = 0
+  AND obs_id IN (SELECT id FROM observations WHERE observed_at >= ? AND observed_at < ?)`,
+			targetID, startMS, endMS,
+		)
+		if err != nil {
+			return 0, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+	}
+
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}

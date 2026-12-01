@@ -2,6 +2,7 @@
 package model
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -127,13 +128,35 @@ func (t Tokens) Total() int64 {
 	return t.Input + t.CacheRead + t.CacheWrite5m + t.CacheWrite1h + t.Output
 }
 
-// Max 按分量取较大值，用于同 event_id、同 parser_version 的合并。
+// Max 在两条同 event_id、同 parser_version 的记录间整条取舍，与到达顺序无关：
+// 优先取 Total 较大的一条；相等取 Output 较大的一条；仍相等按固定字段次序比较。
 func (t Tokens) Max(o Tokens) Tokens {
-	return Tokens{
-		Input: max(t.Input, o.Input), CacheRead: max(t.CacheRead, o.CacheRead),
-		CacheWrite5m: max(t.CacheWrite5m, o.CacheWrite5m), CacheWrite1h: max(t.CacheWrite1h, o.CacheWrite1h),
-		Output: max(t.Output, o.Output), Reasoning: max(t.Reasoning, o.Reasoning),
+	if compareTokens(o, t) > 0 {
+		return o
 	}
+	return t
+}
+
+func compareTokens(a, b Tokens) int {
+	if d := cmp.Compare(a.Total(), b.Total()); d != 0 {
+		return d
+	}
+	if d := cmp.Compare(a.Output, b.Output); d != 0 {
+		return d
+	}
+	if d := cmp.Compare(a.CacheRead, b.CacheRead); d != 0 {
+		return d
+	}
+	if d := cmp.Compare(a.CacheWrite1h, b.CacheWrite1h); d != 0 {
+		return d
+	}
+	if d := cmp.Compare(a.CacheWrite5m, b.CacheWrite5m); d != 0 {
+		return d
+	}
+	if d := cmp.Compare(a.Input, b.Input); d != 0 {
+		return d
+	}
+	return cmp.Compare(a.Reasoning, b.Reasoning)
 }
 
 // Event 是统一用量事件。时间为 UTC 毫秒。

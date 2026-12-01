@@ -42,7 +42,6 @@
 | 413 | `payload_too_large` | ingest 请求体压缩前或解压后超过 1 MiB |
 | 426 | `upgrade_required` | 上报协议版本过旧，客户端须先升级 |
 | 429 | `rate_limited` | 触发 IP 鉴权失败限流或创建配额限流（附 `Retry-After` 头） |
-| 429 | `daily_quota_exceeded` | 个人空间当日事件配额与新主机补录配额均已耗尽 |
 | 501 | `not_implemented` | 周期计算模块尚未装配 |
 
 ### 鉴权与 Cookie
@@ -79,7 +78,7 @@
 
 ### `GET /api/v1/prices`
 
-无需鉴权。返回当前站点生效的价格规则列表。
+无需鉴权。返回合并后的完整价格表（内置官方列表价 + 站点覆盖），字段与 `internal/pricing.Entry` 的 JSON tag 完全一致，并附带站点管理员的覆盖规则列表（含数据库 `id`）。
 
 响应 `200`：
 
@@ -87,8 +86,36 @@
 {
   "prices": [
     {
+      "model": "claude-sonnet-4-5",
+      "provider": "anthropic",
+      "scope": "builtin",
+      "effective_from": 1735689600000,
+      "rates": {
+        "input": 3.0,
+        "cache_read": 0.3,
+        "cache_write_5m": 3.75,
+        "cache_write_1h": 6.0,
+        "output": 15.0
+      },
+      "long_context": {
+        "threshold_tokens": 200000,
+        "rates": {
+          "input": 6.0,
+          "cache_read": 0.6,
+          "cache_write_5m": 7.5,
+          "cache_write_1h": 12.0,
+          "output": 22.5
+        }
+      },
+      "source_url": "https://example.invalid/pricing",
+      "note": "官方列表价"
+    }
+  ],
+  "overrides": [
+    {
       "id": 1,
       "model_pattern": "claude-sonnet-4-5",
+      "provider": "anthropic",
       "effective_from": 1735689600000,
       "input_per_mtok": 3.0,
       "cache_read_per_mtok": 0.3,
@@ -102,6 +129,7 @@
       "long_cache_write_1h_per_mtok": 12.0,
       "long_output_per_mtok": 22.5,
       "source_url": "https://example.invalid/pricing",
+      "note": "站点覆盖",
       "scope": "site",
       "updated_at": 1764576000000
     }
@@ -244,17 +272,20 @@
 请求体与响应体严格对应 `internal/protocol` 的 `IngestRequest` 与 `IngestResponse`：
 
 - `protocol < 1` 返回 `426`（`upgrade_required`）。
-- 逐条校验事件与观测；合法条目入库，非法条目记录至 `rejected` 并累加主机 `rejected_count`，不阻塞同批其余条目。
+- 逐条校验事件与观测；合法条目入库。非法事件返回 `rejected`（`retryable: false`）并写入带时间戳的 `rejected_events`（同一 `event_id` 后续被接受时自动清除）；非法观测仅在 `rejected` 中返回，不记入 `rejected_events` 与主机 `rejected_count`。
+- 空模型事件（`model` 为 `""`，例如整会话未记录模型名）：合法接收并入库，不按错误拒绝；计价与周期中按未定价、未匹配模型处理（`cost_usd: null`、`priced: false`，进入 `unmatched_models`/`unpriced_models`）；接口原样返回 `model: ""`，网页展示为“未知模型”。
+- 每日事件配额（单空间 20 万条/UTC 日 + 新主机首次补录 200 万条）：心跳、账号与配额观测始终落库，配额内事件正常入库；超出配额的新事件不入库、不写入 `rejected_events` 也不计入 `rejected_count`，而在 HTTP `200` 响应的 `rejected` 中逐条返回 `retryable: true`、`reason: "daily_quota_exceeded"`，同时响应头携带 `Retry-After`（距次日 UTC 零点秒数），客户端据此确认已收下条目并仅暂停事件重试、持续保持心跳在线。
 - 同一 `(user_id, event_id)` 合并规则：
+  - 重装后 `host_id` 变化且重报既有 `event_id` 时，将该事件的归属主机迁至当前 `host_id`（不重复计数），确保对账收敛且合计不变。
   - `parser_version` 更高：整条覆盖，累加主机 `corrected_count`。
-  - `parser_version` 相同：token 按分量取较大值；`deleted=true` 标记删除；账号归属仅按 `unknown < manual < inferred < exact` 提升，不降级。
-  - `parser_version` 更低：忽略（计入 `accepted`）。
+  - `parser_version` 相同：token 整条取舍（优先取 `Total` 较大者，与到达顺序无关）；`deleted=true` 标记删除；账号归属仅按 `unknown < manual < inferred < exact` 提升，不降级。
+  - `parser_version` 更低：忽略解析值变更（计入 `accepted`）。
 - 时钟偏差：`clock_offset = sent_at - server_time`；事件或观测的 `|clock_offset| > 120000`（2 分钟）时，查询与共享过滤使用校正时间 `ts - clock_offset`。
-- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到包含共享时刻的 7d 观测时自动将 `valid_from` 前移至 `reset_at - window`。
+- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时自动将 `valid_from` 前移至 `reset_at - window`。
 
 ### `POST /api/v1/reconcile`
 
-请求体与响应体严格对应 `internal/protocol` 的 `ReconcileRequest` 与 `ReconcileResponse`。按主机与客户端对未删除事件按**原始 `ts` 的 UTC 自然日**聚合计数与 `Tokens.Total()` 之和，返回服务端与客户端不一致的 `(day, client)` 列表（包括服务端缺失、客户端缺失或数量/合计不一致的日期）。
+支持 `Content-Encoding: gzip`。请求体与响应体严格对应 `internal/protocol` 的 `ReconcileRequest` 与 `ReconcileResponse`。按主机与客户端对未删除事件按**原始 `ts` 的 UTC 自然日**聚合计数与 `Tokens.Total()` 之和，返回服务端与客户端不一致的 `(day, client)` 列表（包括服务端缺失、客户端缺失或数量/合计不一致的日期）。
 
 ---
 
@@ -437,6 +468,8 @@
 
 返回个人空间全部主机及在线状态（`online`：3 分钟内；`delayed`：3～10 分钟；`offline`：超过 10 分钟）。
 
+- `rejected_count`：该主机当前仍处于永久拒绝状态的事件条数（与服务端 `rejected_events` 表实时一致；同一 `event_id` 后续被接受后自动减少，不含配额临时拒绝 `retryable: true` 与被拒配额观测）。
+
 响应 `200`：
 
 ```json
@@ -529,7 +562,17 @@
 
 ### `GET /api/v1/me/cycles`
 
-个人空间官方周期查询。周期计算模块装配前返回 `501`（`not_implemented`）。
+个人空间官方周期查询（`ModePersonal`：只展示官方已用百分比与本人用量，不计算份额、K 校准、缺口与可疑区间）。响应结构直接对应 `internal/cycles.Result`（详见 `GET /api/v1/pools/{id}/cycles`）。
+
+查询参数（均可选）：
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `from` | int64 | 按周期区间 `[starts_at, ends_at)` 与 `[from, to)` 有交集筛选 |
+| `to` | int64 | 结束时间（UTC 毫秒） |
+| `account_key` | string | 按账号 `account_key` 筛选 |
+| `quota_pool` | string | 按额度池名精确筛选 |
+| `tz_offset` | int | 浏览器时区相对 UTC 的分钟偏移，用于无观测时自然窗口 `today` 的起点，默认 `0` |
 
 ### `GET /api/v1/me/assignments`
 
@@ -776,11 +819,14 @@
       "agent_version": "0.1.0",
       "channel": "stable",
       "update_status": "ok",
+      "first_seen": 1764500000000,
       "last_heartbeat": 1764575990000,
       "last_shared_event_at": 1764575980000,
       "online_status": "online",
       "clock_offset": 120,
       "clock_skew_warning": false,
+      "pending": 0,
+      "backfilling": false,
       "duplicate_host": false
     }
   ]
@@ -869,7 +915,169 @@
 
 ### `GET /api/v1/pools/{id}/cycles`
 
-查询池内周期与份额。可选参数：`from`、`to`、`quota_group_id`、`quota_pool`。周期计算模块装配前返回 `501`（`not_implemented`）。
+查询池内官方周期、成员份额、K 校准、未上报缺口、可疑区间、覆盖完整性与无观测时的自然窗口。所有输入数据严格经 `poolread.Reader` 按 `shares` 过滤，结果按空间缓存，数据变更时立即失效，并按短 TTL 及最近周期结束/主机离线边界自动过期刷新；筛选在完整 K 校准计算后应用，确保历史校准样本完整。
+
+查询参数（均可选）：
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `from` | int64 | 筛选与 `[from, to)` 有交集的周期（UTC 毫秒） |
+| `to` | int64 | 结束时间（UTC 毫秒） |
+| `quota_group_id` | string | 按额度组 ID 筛选（兼容 `default:<account_key>` 与 `<account_key>`） |
+| `quota_pool` | string | 按额度池名精确筛选 |
+| `tz_offset` | int | 浏览器时区相对 UTC 的分钟偏移，用于自然窗口 `today` 边界，默认 `0` |
+
+响应 `200`（字段名与 `internal/cycles.Result` 的 JSON tag 完全一致）：
+
+```json
+{
+  "generated_at": 1764576000000,
+  "cycles": [
+    {
+      "id": "qg_0123456789abcdef|seven_day|1764000000000|1764604800000",
+      "quota_group_id": "qg_0123456789abcdef",
+      "quota_group_name": "家庭组 A",
+      "provider": "anthropic",
+      "quota_pool": "seven_day",
+      "plan_tier": "pro",
+      "window_minutes": 10080,
+      "unknown_window": false,
+      "starts_at": 1764000000000,
+      "ends_at": 1764604800000,
+      "reset_at": 1764604800000,
+      "status": "active",
+      "early_reset": false,
+      "conflict": false,
+      "used_fraction": 0.62,
+      "used_percent": 62.0,
+      "observation_count": 48,
+      "last_observed_at": 1764575980000,
+      "reported_usd": 28.9,
+      "tokens": {
+        "input": 500000,
+        "cache_read": 2000000,
+        "cache_write_5m": 100000,
+        "cache_write_1h": 0,
+        "output": 300000,
+        "reasoning": 50000
+      },
+      "event_count": 120,
+      "before_earliest_price": false,
+      "members": [
+        {
+          "user_id": "usr_0123456789abcdef",
+          "nickname": "Alice",
+          "tokens": {
+            "input": 300000,
+            "cache_read": 1200000,
+            "cache_write_5m": 60000,
+            "cache_write_1h": 0,
+            "output": 180000,
+            "reasoning": 30000
+          },
+          "usd": 18.2,
+          "share": 0.5098,
+          "event_count": 72,
+          "unpriced_count": 0,
+          "accounts": [
+            {
+              "account_key": "login|anthropic|user@example.invalid|org-1",
+              "tokens": {
+                "input": 300000,
+                "cache_read": 1200000,
+                "cache_write_5m": 60000,
+                "cache_write_1h": 0,
+                "output": 180000,
+                "reasoning": 30000
+              },
+              "usd": 18.2,
+              "event_count": 72
+            }
+          ]
+        }
+      ],
+      "k_status": "calibrated",
+      "k": 0.5758,
+      "k_sample_count": 12,
+      "expected_usd": 35.6996,
+      "gap_usd": 6.7996,
+      "raw_gap_usd": 6.7996,
+      "gap_noise_suppressed": false,
+      "gap_share": 0.1905,
+      "complete": true,
+      "incomplete_reasons": [],
+      "post_exhaustion": {
+        "from": 1764590000000,
+        "to": 1764604800000,
+        "tokens": { "input": 1000, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "output": 500, "reasoning": 0 },
+        "usd": 0.01,
+        "event_count": 1,
+        "members": []
+      },
+      "suspicious_intervals": [
+        {
+          "from": 1764500000000,
+          "to": 1764503600000,
+          "window_from": 1764499100000,
+          "window_to": 1764503720000,
+          "from_used": 0.30,
+          "to_used": 0.35,
+          "delta_used": 0.05,
+          "offline_hosts": [
+            {
+              "host_id": "host-2",
+              "hostname": "bob-laptop",
+              "user_id": "usr_fedcba9876543210",
+              "nickname": "Bob",
+              "last_heartbeat": 1764490000000
+            }
+          ]
+        }
+      ],
+      "unpriced_models": [],
+      "unmatched_models": []
+    }
+  ],
+  "natural_windows": [
+    {
+      "kind": "today",
+      "label": "今天",
+      "unofficial": true,
+      "unofficial_label": "非官方周期",
+      "quota_group_id": "login|anthropic|user@example.invalid|org-1",
+      "quota_group_name": "user@example.invalid",
+      "starts_at": 1764547200000,
+      "ends_at": 1764576000000,
+      "reported_usd": 4.2,
+      "tokens": { "input": 100000, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0, "output": 20000, "reasoning": 0 },
+      "event_count": 10,
+      "members": [],
+      "unpriced_models": []
+    }
+  ],
+  "unmatched_models": [],
+  "calibrations": [
+    {
+      "quota_group_id": "qg_0123456789abcdef",
+      "quota_pool": "seven_day",
+      "plan_tier": "pro",
+      "status": "calibrated",
+      "k": 0.5758,
+      "sample_count": 12,
+      "window_size": 12
+    }
+  ],
+  "caveats": [
+    "若有人从始至终漏报固定比例，K 会被同比压低，未上报缺口 G 无法发现。"
+  ]
+}
+```
+
+字段枚举说明：
+- `status`：`active`、`ended`、`early_reset`、`conflict`（冲突时返回 `conflict_hint` 与 `conflict_observations`）。
+- `k_status`：`calibrated`、`insufficient_samples`、`unavailable`。
+- `incomplete_reasons`：`member_joined`、`share_started`、`share_stopped`、`quota_group_changed`、`rejected_events`、`unpriced_model`、`host_offline_unbackfilled`、`member_destroyed`、`conflict`。
+- 标注 `omitempty` 的可选字段在零值或为空时可能省略。
 
 ---
 
@@ -1049,17 +1257,18 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 
 ### `GET /api/v1/site-admin/prices`
 
-列出全部价格规则（含已配置与历史生效规则）。
+列出站点管理员自定义的覆盖价格规则列表（`prices`，含数据库 `id`，用于编辑/删除）以及内置官方列表价只读副本（`builtin`，结构同 `internal/pricing.Entry`）。
 
 ### `POST /api/v1/site-admin/prices`
 
-新增站点价格规则。`scope` 固定为 `"site"`。
+新增站点价格覆盖规则。`scope` 固定为 `"site"`；`provider` 与 `note` 为可选字段。
 
 请求：
 
 ```json
 {
   "model_pattern": "claude-sonnet-4-5",
+  "provider": "anthropic",
   "effective_from": 1735689600000,
   "input_per_mtok": 3.0,
   "cache_read_per_mtok": 0.3,
@@ -1072,7 +1281,8 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
   "long_cache_write_5m_per_mtok": 7.5,
   "long_cache_write_1h_per_mtok": 12.0,
   "long_output_per_mtok": 22.5,
-  "source_url": "https://example.invalid/pricing"
+  "source_url": "https://example.invalid/pricing",
+  "note": "站点自定义覆盖"
 }
 ```
 

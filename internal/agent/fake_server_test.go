@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,7 @@ const (
 	modeProxy403
 	modeUpgrade426
 	modeRateLimit429
+	modeRateLimit429EventsOnly // 仅对带事件的批次返回 429，纯心跳与观测放行（与真实服务端一致）
 	modeDropAfterWrite
 )
 
@@ -42,24 +44,29 @@ type fakeServer struct {
 	rejectEvents  map[string]string // event_id -> reason
 	rejectObsPool map[string]string // quota_pool -> reason
 
+	useEventQuota       bool // 启用部分接收配额模式：超额事件返回 Reject{Retryable: true}
+	eventQuotaRemaining int
+
 	events       map[string]model.Event
-	observations []model.Observation
+	observations map[string]model.Observation // 按唯一键去重，模拟服务端 INSERT OR IGNORE
 	accounts     map[string]model.Account
 
-	ingestCalls    int
-	reconcileCalls int
-	batches        []protocol.IngestRequest
-	rawBodies      [][]byte
-	lastHeartbeat  protocol.Heartbeat
-	maxRawBytes    int
-	maxGzipBytes   int
-	maxBatchItems  int
+	ingestCalls        int
+	heartbeatOnlyCalls int
+	reconcileCalls     int
+	batches            []protocol.IngestRequest
+	rawBodies          [][]byte
+	lastHeartbeat      protocol.Heartbeat
+	maxRawBytes        int
+	maxGzipBytes       int
+	maxBatchItems      int
 }
 
 func newFakeServer(expectedKey string) *fakeServer {
 	fs := &fakeServer{
 		expectedKey:   expectedKey,
 		events:        make(map[string]model.Event),
+		observations:  make(map[string]model.Observation),
 		accounts:      make(map[string]model.Account),
 		rejectEvents:  make(map[string]string),
 		rejectObsPool: make(map[string]string),
@@ -121,6 +128,38 @@ func (fs *fakeServer) RejectObsPool(pool, reason string) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	fs.rejectObsPool[pool] = reason
+}
+
+// SetPartialEventQuota 启用/关闭“配额内部分收下，超额返回 Retryable=true”模式。
+func (fs *fakeServer) SetPartialEventQuota(enabled bool, remaining int) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	fs.useEventQuota = enabled
+	fs.eventQuotaRemaining = remaining
+}
+
+// DeleteObservationsOnDay 模拟服务端回滚到旧备份丢失某日配额观测。
+func (fs *fakeServer) DeleteObservationsOnDay(utcDay string) int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	n := 0
+	for k, ob := range fs.observations {
+		if time.UnixMilli(ob.ObservedAt).UTC().Format("2006-01-02") == utcDay {
+			delete(fs.observations, k)
+			n++
+		}
+	}
+	return n
+}
+
+func (fs *fakeServer) HeartbeatOnlyCount() int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	return fs.heartbeatOnlyCalls
+}
+
+func obsUniqueKey(ob model.Observation) string {
+	return fmt.Sprintf("%s|%s|%d|%s", ob.AccountRef, ob.QuotaPool, ob.ObservedAt, ob.Client)
 }
 
 // DeleteEventsOnDay 模拟服务端回滚到旧备份丢失某日数据。
@@ -244,6 +283,16 @@ func (fs *fakeServer) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 模拟真实服务端：modeRateLimit429EventsOnly 仅对携带事件的批次返回 429，纯心跳与观测放行。
+	if mode == modeRateLimit429EventsOnly && len(req.Events) > 0 {
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(protocol.Error{Code: "daily_quota_exceeded", Message: "已达单空间每日事件上限，请次日继续上报"})
+		return
+	}
+
 	var rejected []protocol.Reject
 	accepted := 0
 
@@ -257,6 +306,9 @@ func (fs *fakeServer) handleIngest(w http.ResponseWriter, r *http.Request) {
 	if n := len(req.Events) + len(req.Observations); n > fs.maxBatchItems {
 		fs.maxBatchItems = n
 	}
+	if len(req.Events) == 0 {
+		fs.heartbeatOnlyCalls++
+	}
 	fs.batches = append(fs.batches, req)
 	fs.rawBodies = append(fs.rawBodies, raw)
 	fs.lastHeartbeat = req.Heartbeat
@@ -268,6 +320,20 @@ func (fs *fakeServer) handleIngest(w http.ResponseWriter, r *http.Request) {
 			rejected = append(rejected, protocol.Reject{Kind: "event", Index: i, Reason: reason})
 			continue
 		}
+		if fs.useEventQuota {
+			if _, already := fs.events[ev.EventID]; !already {
+				if fs.eventQuotaRemaining <= 0 {
+					rejected = append(rejected, protocol.Reject{
+						Kind:      "event",
+						Index:     i,
+						Reason:    "daily_quota_exceeded",
+						Retryable: true,
+					})
+					continue
+				}
+				fs.eventQuotaRemaining--
+			}
+		}
 		fs.applyEventLocked(ev)
 		accepted++
 	}
@@ -276,13 +342,17 @@ func (fs *fakeServer) handleIngest(w http.ResponseWriter, r *http.Request) {
 			rejected = append(rejected, protocol.Reject{Kind: "observation", Index: i, Reason: reason})
 			continue
 		}
-		fs.observations = append(fs.observations, obs)
+		k := obsUniqueKey(obs)
+		if _, exists := fs.observations[k]; !exists {
+			fs.observations[k] = obs
+		}
 		accepted++
 	}
 	if mode == modeDropAfterWrite && dropOnce {
 		fs.mode = modeNormal
 		fs.dropOnce = false
 	}
+	sendRetryAfter := retryAfter != "" && fs.useEventQuota
 	fs.mu.Unlock()
 
 	if mode == modeDropAfterWrite {
@@ -297,6 +367,9 @@ func (fs *fakeServer) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if sendRetryAfter {
+		w.Header().Set("Retry-After", retryAfter)
+	}
 	resp := protocol.IngestResponse{
 		ServerTime:    time.Now().UnixMilli() + clockSkew,
 		LatestVersion: latestVer,
@@ -320,7 +393,7 @@ func (fs *fakeServer) applyEventLocked(in model.Event) {
 		fs.events[in.EventID] = in
 		return
 	}
-	// 同 parser_version：按分量取较大值，归属只提升。
+	// 同 parser_version：按 model.Tokens.Max 整条取舍，归属只提升。
 	old.Tokens = old.Tokens.Max(in.Tokens)
 	if in.AccountRef != "" && (old.AccountRef == "" || in.Confidence.Rank() > old.Confidence.Rank()) {
 		old.AccountRef = in.AccountRef
@@ -349,14 +422,18 @@ func (fs *fakeServer) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	gr, err := gzip.NewReader(r.Body)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
+	var body io.Reader = r.Body
+	if r.Header.Get("Content-Encoding") == "gzip" {
+		gr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		defer gr.Close()
+		body = gr
 	}
-	defer gr.Close()
 	var req protocol.ReconcileRequest
-	if err := json.NewDecoder(gr).Decode(&req); err != nil {
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

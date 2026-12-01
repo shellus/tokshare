@@ -50,6 +50,7 @@ type PersonalObservation struct {
 	ResetAt             int64        `json:"reset_at"`
 	WindowMinutes       int          `json:"window_minutes"`
 	ObservedAt          int64        `json:"observed_at"`
+	ClockOffset         int64        `json:"clock_offset,omitempty"`
 	EffectiveObservedAt int64        `json:"effective_observed_at"`
 	Disabled            bool         `json:"disabled"`
 	PlanTier            string       `json:"plan_tier"`
@@ -340,7 +341,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	var id, name string
 	var createdAt int64
 	var hostCount, poolCount, unsharedCount, unknownCount int
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT u.id, u.name, u.created_at,
 			(SELECT COUNT(*) FROM hosts h WHERE h.user_id = u.id),
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.user_id = u.id AND pm.left_at IS NULL),
@@ -520,10 +521,12 @@ func (s *Server) handleDeleteMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cycleCache.Invalidate("user", userID)
 	if viaCookie {
 		clearSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookieSession)
 	}
 	for pid := range notifyPools {
+		s.cycleCache.Invalidate("pool", pid)
 		s.sse.Publish(SSEEvent{Scope: "pool", ID: pid, Reason: "member", TS: now})
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -563,26 +566,19 @@ func (s *Server) buildPersonalWhere(userID string, r *http.Request) (string, []a
 	return strings.Join(conds, " AND "), args
 }
 
-func (s *Server) priceEvent(modelName string, ts int64, tok model.Tokens, prices []PriceRule) PriceResult {
-	if s.pricer == nil {
-		return PriceResult{}
-	}
-	return s.pricer.PriceEvent(modelName, ts, tok, prices)
-}
-
 func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 	userID, _, ok := s.authPersonal(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	prices, err := s.loadSitePrices(ctx)
+	pricer, prices, err := s.activePricer(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
 	where, args := s.buildPersonalWhere(userID, r)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT e.effective_ts, e.host_id, COALESCE(h.hostname, ''),
 			e.client, e.account_id, COALESCE(a.account_key, ''), COALESCE(a.label, 'unknown'),
 			COALESCE(a.provider, ''), COALESCE(a.kind, ''),
@@ -638,7 +634,7 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描总览失败")
 			return
 		}
-		pr := s.priceEvent(mod, effTS, tok, prices)
+		pr := pricer.PriceEvent(mod, effTS, tok, prices)
 		summary.Add(tok, pr)
 
 		bts := poolread.BucketStart(effTS, bucket, tzOffset)
@@ -737,7 +733,7 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	prices, err := s.loadSitePrices(ctx)
+	pricer, prices, err := s.activePricer(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
@@ -756,13 +752,13 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 
 	where, args := s.buildPersonalWhere(userID, r)
 	var total int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events e WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM events e WHERE `+where, args...).Scan(&total); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "统计事件总数失败")
 		return
 	}
 
 	qArgs := append(append([]any(nil), args...), limit, offset)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
 			e.host_id, COALESCE(h.hostname, ''),
 			e.client, e.client_version, e.parser_version,
@@ -806,7 +802,7 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		ev.ModelInferred = modelInf != 0
 		ev.TotalTokens = ev.Tokens.Total()
-		pr := s.priceEvent(ev.Model, ev.EffectiveTS, ev.Tokens, prices)
+		pr := pricer.PriceEvent(ev.Model, ev.EffectiveTS, ev.Tokens, prices)
 		ev.Priced = pr.Priced
 		if pr.Priced {
 			v := pr.CostUSD
@@ -828,7 +824,7 @@ func (s *Server) handleMeHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now().UnixMilli()
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT host_id, hostname, os, arch, agent_version, channel,
 			first_seen, last_heartbeat, last_event_at, clock_offset,
 			rejected_count, corrected_count, update_status, parse_errors_json,
@@ -893,7 +889,7 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT a.id, a.account_key, a.provider, a.kind, a.label, a.plan_tier, a.first_seen, a.last_seen,
 			EXISTS(SELECT 1 FROM shares s WHERE s.account_id = a.id) AS ever_shared
 		FROM accounts a
@@ -944,7 +940,7 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sRows, err := s.db.QueryContext(ctx, `
+	sRows, err := s.readDB.QueryContext(ctx, `
 		SELECT s.id, s.account_id, s.pool_id, p.name, s.valid_from, s.start_resolved
 		FROM shares s
 		JOIN pools p ON p.id = s.pool_id
@@ -1004,10 +1000,10 @@ func (s *Server) handleMeObservations(w http.ResponseWriter, r *http.Request) {
 	}
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT o.id, o.account_id, a.account_key, o.host_id, o.client,
 			o.quota_pool, o.used_fraction, o.reset_at, o.window_minutes,
-			o.observed_at, o.effective_observed_at, o.disabled, o.plan_tier
+			o.observed_at, o.clock_offset, o.effective_observed_at, o.disabled, o.plan_tier
 		FROM quota_observations o
 		JOIN accounts a ON a.id = o.account_id
 		WHERE `+strings.Join(conds, " AND ")+`
@@ -1026,7 +1022,7 @@ func (s *Server) handleMeObservations(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(
 			&ob.ID, &ob.AccountID, &ob.AccountKey, &ob.HostID, &ob.Client,
 			&ob.QuotaPool, &ob.UsedFraction, &ob.ResetAt, &ob.WindowMinutes,
-			&ob.ObservedAt, &ob.EffectiveObservedAt, &dis, &ob.PlanTier,
+			&ob.ObservedAt, &ob.ClockOffset, &ob.EffectiveObservedAt, &dis, &ob.PlanTier,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描配额观测失败")
 			return
@@ -1035,6 +1031,160 @@ func (s *Server) handleMeObservations(w http.ResponseWriter, r *http.Request) {
 		out = append(out, ob)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"observations": out})
+}
+
+func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from, to int64, prices []PriceRule) (*PersonalCycleInput, error) {
+	var userName string
+	_ = s.readDB.QueryRowContext(ctx, `SELECT name FROM users WHERE id = ?`, userID).Scan(&userName)
+
+	// 1. 主机状态（含 FirstSeen / Pending / Backfilling）。
+	hRows, err := s.readDB.QueryContext(ctx, `
+		SELECT host_id, hostname, os, agent_version, first_seen, last_heartbeat, last_event_at,
+			clock_offset, pending, backfilling
+		FROM hosts
+		WHERE user_id = ?
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer hRows.Close()
+	hosts := make([]PersonalHostMeta, 0)
+	for hRows.Next() {
+		var h PersonalHostMeta
+		var bf int
+		if err := hRows.Scan(&h.HostID, &h.Hostname, &h.OS, &h.AgentVersion,
+			&h.FirstSeen, &h.LastHeartbeat, &h.LastEventAt, &h.ClockOffset, &h.Pending, &bf); err != nil {
+			return nil, err
+		}
+		h.Backfilling = bf != 0
+		hosts = append(hosts, h)
+	}
+	if err := hRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 2. 账号元数据。
+	aRows, err := s.readDB.QueryContext(ctx, `SELECT account_key, provider, label FROM accounts WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer aRows.Close()
+	accounts := make([]PersonalAccountMeta, 0)
+	for aRows.Next() {
+		var a PersonalAccountMeta
+		if err := aRows.Scan(&a.Key, &a.Provider, &a.Label); err != nil {
+			return nil, err
+		}
+		accounts = append(accounts, a)
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 3. 个人全部未删除已归属事件。
+	eRows, err := s.readDB.QueryContext(ctx, `
+		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
+			e.host_id, e.client, e.client_version, e.parser_version,
+			a.account_key, e.account_confidence, e.model, e.model_inferred, e.session,
+			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		WHERE e.user_id = ? AND e.deleted = 0 AND e.account_id IS NOT NULL
+		ORDER BY e.effective_ts ASC, e.id ASC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer eRows.Close()
+	events := make([]PersonalEvent, 0)
+	for eRows.Next() {
+		var ev PersonalEvent
+		var modInf int
+		if err := eRows.Scan(
+			&ev.EventID, &ev.TS, &ev.EffectiveTS, &ev.ClockOffset,
+			&ev.HostID, &ev.Client, &ev.ClientVersion, &ev.ParserVersion,
+			&ev.AccountKey, &ev.Confidence, &ev.Model, &modInf, &ev.Session,
+			&ev.Input, &ev.CacheRead, &ev.CacheWrite5m,
+			&ev.CacheWrite1h, &ev.Output, &ev.Reasoning,
+		); err != nil {
+			return nil, err
+		}
+		ev.ModelInferred = modInf != 0
+		ev.TotalTokens = ev.Tokens.Total()
+		events = append(events, ev)
+	}
+	if err := eRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 4. 个人全部配额观测。
+	oRows, err := s.readDB.QueryContext(ctx, `
+		SELECT o.id, o.account_id, a.account_key, o.host_id, o.client,
+			o.quota_pool, o.used_fraction, o.reset_at, o.window_minutes,
+			o.observed_at, o.clock_offset, o.effective_observed_at, o.disabled, o.plan_tier
+		FROM quota_observations o
+		JOIN accounts a ON a.id = o.account_id
+		WHERE o.user_id = ?
+		ORDER BY o.effective_observed_at ASC, o.id ASC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer oRows.Close()
+	obs := make([]PersonalObservation, 0)
+	for oRows.Next() {
+		var ob PersonalObservation
+		var dis int
+		if err := oRows.Scan(
+			&ob.ID, &ob.AccountID, &ob.AccountKey, &ob.HostID, &ob.Client,
+			&ob.QuotaPool, &ob.UsedFraction, &ob.ResetAt, &ob.WindowMinutes,
+			&ob.ObservedAt, &ob.ClockOffset, &ob.EffectiveObservedAt, &dis, &ob.PlanTier,
+		); err != nil {
+			return nil, err
+		}
+		ob.Disabled = dis != 0
+		obs = append(obs, ob)
+	}
+	if err := oRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 5. 带时间戳的被拒事件。
+	rRows, err := s.readDB.QueryContext(ctx, `
+		SELECT host_id, user_id, account_key, event_ts
+		FROM rejected_events
+		WHERE user_id = ?
+		ORDER BY event_ts ASC, id ASC
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rRows.Close()
+	rejected := make([]poolread.RejectedEvent, 0)
+	for rRows.Next() {
+		var rej poolread.RejectedEvent
+		if err := rRows.Scan(&rej.HostID, &rej.UserID, &rej.AccountKey, &rej.At); err != nil {
+			return nil, err
+		}
+		rejected = append(rejected, rej)
+	}
+	if err := rRows.Err(); err != nil {
+		return nil, err
+	}
+
+	return &PersonalCycleInput{
+		UserID:         userID,
+		UserName:       userName,
+		Hosts:          hosts,
+		Accounts:       accounts,
+		Events:         events,
+		Observations:   obs,
+		RejectedEvents: rejected,
+		Prices:         prices,
+		From:           from,
+		To:             to,
+	}, nil
 }
 
 func (s *Server) handleMeCycles(w http.ResponseWriter, r *http.Request) {
@@ -1049,17 +1199,49 @@ func (s *Server) handleMeCycles(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	from := parseInt64Query(r, "from")
 	to := parseInt64Query(r, "to")
-	prices, err := s.loadSitePrices(ctx)
+	accKey := strings.TrimSpace(r.URL.Query().Get("account_key"))
+	qPool := strings.TrimSpace(r.URL.Query().Get("quota_pool"))
+	tzOffset := parseIntQuery(r, "tz_offset")
+
+	if bc, isBuiltin := s.cycles.(builtinCycleCalculator); isBuiltin {
+		now := s.now().UnixMilli()
+		if cached, gen, hit := s.cycleCache.Get("user", userID, tzOffset, now); hit {
+			writeJSON(w, http.StatusOK, filterCyclesResult(cached, from, to, accKey, qPool))
+			return
+		} else {
+			cat, overrides, err := s.pricingCatalog(ctx)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
+				return
+			}
+			in, err := s.loadPersonalCycleInput(ctx, userID, 0, 0, overrides)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "装载个人周期数据失败")
+				return
+			}
+			full := bc.computePersonalCyclesWithCatalog(*in, cat, now, tzOffset)
+			hbs := make([]int64, len(in.Hosts))
+			for i, h := range in.Hosts {
+				hbs[i] = h.LastHeartbeat
+			}
+			exp := s.cycleCache.ComputeExpiry(now, full, hbs)
+			s.cycleCache.Set("user", userID, tzOffset, gen, exp, full)
+			writeJSON(w, http.StatusOK, filterCyclesResult(full, from, to, accKey, qPool))
+			return
+		}
+	}
+
+	_, overrides, err := s.pricingCatalog(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
-	res, err := s.cycles.ComputePersonalCycles(ctx, PersonalCycleInput{
-		UserID: userID,
-		Prices: prices,
-		From:   from,
-		To:     to,
-	})
+	in, err := s.loadPersonalCycleInput(ctx, userID, from, to, overrides)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "装载个人周期数据失败")
+		return
+	}
+	res, err := s.cycles.ComputePersonalCycles(ctx, *in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "计算个人周期失败")
 		return
@@ -1072,7 +1254,7 @@ func (s *Server) handleListAssignments(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT aa.id, aa.host_id, aa.client, aa.valid_from, aa.valid_to,
 			aa.account_id, a.label, aa.created_at
 		FROM account_assignments aa
@@ -1178,10 +1360,12 @@ func (s *Server) handleCreateAssignment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	s.cycleCache.Invalidate("user", userID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "assignment", TS: now})
 	if updatedEvents > 0 {
 		if pids, err := s.poolRead.AffectedPoolsForRange(ctx, userID, req.AccountID, req.ValidFrom, req.ValidTo); err == nil {
 			for _, pid := range pids {
+				s.cycleCache.Invalidate("pool", pid)
 				s.sse.Publish(SSEEvent{Scope: "pool", ID: pid, Reason: "assignment", TS: now})
 			}
 		}
@@ -1267,9 +1451,11 @@ func (s *Server) handleDeleteAssignment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	s.cycleCache.Invalidate("user", userID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "assignment", TS: now})
 	if pids, err := s.poolRead.AffectedPoolsForRange(ctx, userID, accID, vf, vt); err == nil {
 		for _, pid := range pids {
+			s.cycleCache.Invalidate("pool", pid)
 			s.sse.Publish(SSEEvent{Scope: "pool", ID: pid, Reason: "assignment", TS: now})
 		}
 	}
@@ -1281,7 +1467,7 @@ func (s *Server) handleListMePools(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT pm.pool_id, p.name, pm.nickname, pm.joined_at, pm.left_at,
 			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = pm.pool_id AND s.user_id = pm.user_id AND s.valid_to IS NULL)
 		FROM pool_members pm
@@ -1426,6 +1612,7 @@ func (s *Server) handleJoinPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cycleCache.Invalidate("pool", poolID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "member", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "member", TS: now})
 
@@ -1464,6 +1651,7 @@ func (s *Server) leaveOrRemoveMember(ctx context.Context, poolID, userID string)
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	s.cycleCache.Invalidate("pool", poolID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "member", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "member", TS: now})
 	return true, nil
@@ -1506,7 +1694,7 @@ func (s *Server) handleListMeShares(w http.ResponseWriter, r *http.Request) {
 		conds = append(conds, "s.valid_to IS NULL")
 	}
 
-	rows, err := s.db.QueryContext(r.Context(), `
+	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT s.id, s.pool_id, p.name, s.account_id, a.account_key, a.label,
 			s.created_at, s.valid_from, s.valid_to, s.start_resolved
 		FROM shares s
@@ -1664,6 +1852,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cycleCache.Invalidate("pool", req.PoolID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "share", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: req.PoolID, Reason: "share", TS: now})
 
@@ -1683,10 +1872,11 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 }
 
 func findCurrent7dStartTx(ctx context.Context, tx *sql.Tx, userID string, accountID, now int64) (int64, bool, error) {
+	// 排除 used_fraction <= 0 的滑动 reset 观测，防止把共享起点算早、多共享历史数据。
 	rows, err := tx.QueryContext(ctx, `
 		SELECT quota_pool, reset_at, window_minutes, effective_observed_at
 		FROM quota_observations
-		WHERE user_id = ? AND account_id = ? AND disabled = 0 AND reset_at > ?
+		WHERE user_id = ? AND account_id = ? AND disabled = 0 AND used_fraction > 0 AND reset_at > ?
 	`, userID, accountID, now)
 	if err != nil {
 		return 0, false, err
@@ -1705,7 +1895,7 @@ func findCurrent7dStartTx(ctx context.Context, tx *sql.Tx, userID string, accoun
 		if resetAt <= effObs {
 			continue
 		}
-		winMs, is7d := detect7dWindowMs(winMin, qpool)
+		winMs, is7d := is7dWindow(winMin, qpool)
 		if !is7d {
 			continue
 		}
@@ -1762,6 +1952,7 @@ func (s *Server) handleStopShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.cycleCache.Invalidate("pool", poolID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "share", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "share", TS: now})
 

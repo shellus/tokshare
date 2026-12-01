@@ -20,6 +20,9 @@ const (
 	OnlineThresholdMs  int64 = 3 * 60 * 1000
 	DelayedThresholdMs int64 = 10 * 60 * 1000
 
+	// RetiredHostThresholdMs 是长期退役主机阈值（cycles.md：最后心跳早于周期起点 7 天以上不计入“离线后尚未补报”）。
+	RetiredHostThresholdMs int64 = 7 * 24 * 60 * 60 * 1000
+
 	// 归并容差（cycles.md：5h 池 5 分钟，7d 池 30 分钟）。
 	Tolerance5hMs int64 = 5 * 60 * 1000
 	Tolerance7dMs int64 = 30 * 60 * 1000
@@ -174,10 +177,11 @@ type RejectedEvent struct {
 
 // PoolRule 定义“模型 -> 额度池”的可配置映射规则（支持 * 通配，大小写不敏感）。
 type PoolRule struct {
-	Provider     model.Provider `json:"provider,omitempty"`
-	Client       model.Client   `json:"client,omitempty"`
-	ModelPattern string         `json:"model_pattern"`
-	PoolPattern  string         `json:"pool_pattern"`
+	Provider            model.Provider `json:"provider,omitempty"`
+	Client              model.Client   `json:"client,omitempty"`
+	ModelPattern        string         `json:"model_pattern"`
+	ExcludeModelPattern string         `json:"exclude_model_pattern,omitempty"`
+	PoolPattern         string         `json:"pool_pattern"`
 }
 
 // Input 是 Compute 的完整入参；所有时间均为 UTC 毫秒。
@@ -439,9 +443,13 @@ func resetToleranceMs(windowDur time.Duration) int64 {
 // DefaultPoolRules 返回默认的“模型 -> 额度池”映射规则。
 func DefaultPoolRules() []PoolRule {
 	return []PoolRule{
-		// Google / Antigravity Gemini 池
+		// Google / Antigravity Gemini 池（gemini-5h / gemini-weekly）
 		{ModelPattern: "gemini-*", PoolPattern: "*gemini*"},
-		// Anthropic / Antigravity 分模型池与通用 Claude 池
+		// Antigravity 第三方模型池（3p-5h / 3p-weekly）：仅对 Antigravity 客户端的非 Gemini 模型生效，
+		// 不得把 Claude Code、Codex 的同名模型算入 3p 池。
+		{Client: model.ClientAntigravityCLI, ModelPattern: "*", ExcludeModelPattern: "gemini*", PoolPattern: "3p-*"},
+		{Client: model.ClientAntigravityApp, ModelPattern: "*", ExcludeModelPattern: "gemini*", PoolPattern: "3p-*"},
+		// Anthropic / Antigravity 分模型池与通用 Claude 池（five_hour / seven_day）
 		{ModelPattern: "claude-opus-*", PoolPattern: "*opus*"},
 		{ModelPattern: "claude-sonnet-*", PoolPattern: "*sonnet*"},
 		{ModelPattern: "claude-haiku-*", PoolPattern: "*haiku*"},
@@ -451,7 +459,7 @@ func DefaultPoolRules() []PoolRule {
 		{ModelPattern: "claude-*", PoolPattern: "5h"},
 		{ModelPattern: "claude-*", PoolPattern: "7d"},
 		{ModelPattern: "claude-*", PoolPattern: "weekly"},
-		// OpenAI / Codex / Antigravity GPT 池
+		// OpenAI / Codex / Antigravity GPT 池（codex-5h / codex-weekly）
 		{ModelPattern: "gpt-*", PoolPattern: "*gpt*"},
 		{ModelPattern: "gpt-*", PoolPattern: "*codex*"},
 		{ModelPattern: "gpt-*", PoolPattern: "*openai*"},
@@ -466,9 +474,14 @@ func DefaultPoolRules() []PoolRule {
 		{ModelPattern: "o4*", PoolPattern: "*codex*"},
 		{ModelPattern: "o4*", PoolPattern: "primary"},
 		{ModelPattern: "o4*", PoolPattern: "secondary"},
-		{Client: model.ClientCodex, ModelPattern: "gpt-*", PoolPattern: "*"},
-		{Client: model.ClientCodex, ModelPattern: "o*", PoolPattern: "*"},
-		{Client: model.ClientCodex, ModelPattern: "codex-*", PoolPattern: "*"},
+		{Client: model.ClientCodex, ModelPattern: "o*", PoolPattern: "*codex*"},
+		{Client: model.ClientCodex, ModelPattern: "o*", PoolPattern: "*openai*"},
+		{Client: model.ClientCodex, ModelPattern: "o*", PoolPattern: "primary"},
+		{Client: model.ClientCodex, ModelPattern: "o*", PoolPattern: "secondary"},
+		{Client: model.ClientCodex, ModelPattern: "codex-*", PoolPattern: "*codex*"},
+		{Client: model.ClientCodex, ModelPattern: "codex-*", PoolPattern: "*openai*"},
+		{Client: model.ClientCodex, ModelPattern: "codex-*", PoolPattern: "primary"},
+		{Client: model.ClientCodex, ModelPattern: "codex-*", PoolPattern: "secondary"},
 	}
 }
 
@@ -484,7 +497,7 @@ func MatchModelToPool(rules []PoolRule, provider model.Provider, client model.Cl
 		if r.Provider != "" && provider != "" && r.Provider != provider {
 			continue
 		}
-		if r.Client != "" && client != "" && r.Client != client {
+		if r.Client != "" && r.Client != client {
 			continue
 		}
 		mp := strings.ToLower(strings.TrimSpace(r.ModelPattern))
@@ -494,6 +507,11 @@ func MatchModelToPool(rules []PoolRule, provider model.Provider, client model.Cl
 		}
 		if !wildcardMatch(pp, poolLower) {
 			continue
+		}
+		if ex := strings.ToLower(strings.TrimSpace(r.ExcludeModelPattern)); ex != "" {
+			if wildcardMatch(ex, norm) || wildcardMatch(ex, rawLower) {
+				continue
+			}
 		}
 		if wildcardMatch(mp, norm) || wildcardMatch(mp, rawLower) {
 			return true
