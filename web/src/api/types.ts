@@ -1,0 +1,652 @@
+// Strict TypeScript definitions aligned with docs/dev-spec/api.md,
+// internal/server/*, internal/cycles/types.go, and internal/pricing/pricing.go.
+
+export type ClientType = 'antigravity-cli' | 'antigravity-app' | 'codex' | 'claude-code';
+export type ProviderType = 'google' | 'openai' | 'anthropic' | '';
+export type AccountKind = 'login' | 'api';
+export type ConfidenceType = 'unknown' | 'manual' | 'inferred' | 'exact';
+export type OnlineStatus = 'online' | 'delayed' | 'offline';
+
+export interface ApiErrorBody {
+  code: string;
+  message: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  server_time: number;
+  self_register: boolean;
+}
+
+export interface UserSummary {
+  id: string;
+  name: string;
+  created_at: number;
+}
+
+export interface PoolSummary {
+  id: string;
+  name: string;
+  created_at: number;
+}
+
+export interface CreateUserResponse extends UserSummary {
+  key: string;
+  key_formatted: string;
+}
+
+export interface CreatePoolResponse extends PoolSummary {
+  key: string;
+  key_formatted: string;
+  admin_code: string;
+  admin_code_formatted: string;
+}
+
+export interface SessionResponse {
+  type: 'none' | 'user' | 'pool';
+  user?: UserSummary;
+  pool?: PoolSummary;
+  site_admin?: boolean;
+}
+
+export interface MeProfile {
+  id: string;
+  name: string;
+  created_at: number;
+  host_count: number;
+  pool_count: number;
+  unshared_new_accounts_count: number;
+  unknown_events_count: number;
+}
+
+export interface RotateKeyResponse {
+  key: string;
+  key_formatted: string;
+}
+
+export interface RotateAdminCodeResponse {
+  admin_code: string;
+  admin_code_formatted: string;
+}
+
+export interface UsageSummary {
+  events: number;
+  input: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  output: number;
+  reasoning: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  unpriced_events: number;
+  unpriced_tokens: number;
+}
+
+export interface TimeSeriesPoint extends UsageSummary {
+  ts: number;
+}
+
+export interface PersonalHostBreakdown {
+  host_id: string;
+  hostname: string;
+  usage: UsageSummary;
+}
+
+export interface ClientBreakdown {
+  client: string;
+  usage: UsageSummary;
+}
+
+export interface PersonalAccountBreakdown {
+  account_id: number | null;
+  account_key: string;
+  label: string;
+  provider: string;
+  kind: string;
+  usage: UsageSummary;
+}
+
+export interface ModelBreakdown {
+  model: string;
+  usage: UsageSummary;
+}
+
+export interface PersonalOverviewResponse {
+  bucket: 'hour' | 'day';
+  summary: UsageSummary;
+  series: TimeSeriesPoint[];
+  by_host: PersonalHostBreakdown[];
+  by_client: ClientBreakdown[];
+  by_account: PersonalAccountBreakdown[];
+  by_model: ModelBreakdown[];
+}
+
+export interface PersonalEvent {
+  event_id: string;
+  ts: number;
+  effective_ts: number;
+  clock_offset: number;
+  host_id: string;
+  hostname: string;
+  client: ClientType;
+  client_version?: string;
+  parser_version: number;
+  account_id: number | null;
+  account_key: string;
+  account_label: string;
+  account_confidence: ConfidenceType;
+  model: string;
+  model_inferred: boolean;
+  session?: string;
+  input: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  output: number;
+  reasoning: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  priced: boolean;
+}
+
+export interface PersonalEventsResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  events: PersonalEvent[];
+}
+
+export interface PersonalHost {
+  host_id: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  agent_version: string;
+  channel: string;
+  first_seen: number;
+  last_heartbeat: number;
+  last_event_at: number;
+  online_status: OnlineStatus;
+  clock_offset: number;
+  clock_skew_warning: boolean;
+  rejected_count: number;
+  corrected_count: number;
+  update_status: string;
+  parse_errors: Record<string, number>;
+  pending: number;
+  backfilling: boolean;
+}
+
+export interface ActiveShareRef {
+  share_id: number;
+  pool_id: string;
+  pool_name: string;
+  valid_from: number;
+  start_resolved: boolean;
+}
+
+export interface PersonalAccount {
+  id: number;
+  key: string;
+  provider: string;
+  kind: AccountKind;
+  label: string;
+  plan_tier: string;
+  first_seen: number;
+  last_seen: number;
+  ever_shared: boolean;
+  active_shares: ActiveShareRef[];
+}
+
+export interface PersonalObservation {
+  id: number;
+  account_id: number;
+  account_key: string;
+  host_id: string;
+  client: ClientType;
+  quota_pool: string;
+  used_fraction: number;
+  reset_at: number;
+  window_minutes: number;
+  observed_at: number;
+  effective_observed_at: number;
+  disabled: boolean;
+  plan_tier: string;
+}
+
+export interface AccountAssignment {
+  id: number;
+  host_id: string;
+  client: ClientType;
+  valid_from: number;
+  valid_to: number;
+  account_id: number;
+  account_label: string;
+  created_at: number;
+}
+
+export interface CreateAssignmentResponse {
+  assignment: AccountAssignment;
+  updated_events: number;
+}
+
+export interface MePoolMembership {
+  pool_id: string;
+  pool_name: string;
+  nickname: string;
+  joined_at: number;
+  left_at: number | null;
+  active: boolean;
+  active_share_count: number;
+}
+
+export interface JoinPoolResponse {
+  pool_id: string;
+  pool_name: string;
+  nickname: string;
+  joined_at: number;
+}
+
+export interface MeShare {
+  id: number;
+  pool_id: string;
+  pool_name: string;
+  account_id: number;
+  account_key: string;
+  account_label: string;
+  created_at: number;
+  valid_from: number;
+  valid_to: number | null;
+  active: boolean;
+  start_resolved: boolean;
+}
+
+// --- Pool Read APIs ---
+
+export interface IncompleteMarker {
+  id: number;
+  reason: string;
+  min_ts: number;
+  max_ts: number;
+  recorded_at: number;
+}
+
+export interface PoolInfo {
+  id: string;
+  name: string;
+  created_at: number;
+  member_count: number;
+  active_share_count: number;
+  has_incomplete_markers: boolean;
+  incomplete_markers: IncompleteMarker[];
+}
+
+export interface MemberBreakdown {
+  user_id: string;
+  nickname: string;
+  usage: UsageSummary;
+}
+
+export interface PoolHostBreakdown {
+  user_id: string;
+  nickname: string;
+  host_id: string;
+  hostname: string;
+  usage: UsageSummary;
+}
+
+export interface PoolAccountBreakdown {
+  account_key: string;
+  label: string;
+  provider: string;
+  kind: string;
+  usage: UsageSummary;
+}
+
+export interface PoolOverviewResponse {
+  bucket: 'hour' | 'day';
+  summary: UsageSummary;
+  series: TimeSeriesPoint[];
+  by_member: MemberBreakdown[];
+  by_host: PoolHostBreakdown[];
+  by_client: ClientBreakdown[];
+  by_account: PoolAccountBreakdown[];
+  by_model: ModelBreakdown[];
+}
+
+export interface PoolEvent {
+  event_id: string;
+  ts: number;
+  effective_ts: number;
+  clock_offset: number;
+  user_id: string;
+  nickname: string;
+  host_id: string;
+  hostname: string;
+  client: ClientType;
+  client_version?: string;
+  parser_version: number;
+  account_key: string;
+  account_label: string;
+  account_confidence: ConfidenceType;
+  model: string;
+  model_inferred: boolean;
+  session?: string;
+  input: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  output: number;
+  reasoning: number;
+  total_tokens: number;
+  cost_usd: number | null;
+  priced: boolean;
+}
+
+export interface PoolEventsResponse {
+  total: number;
+  limit: number;
+  offset: number;
+  events: PoolEvent[];
+}
+
+export interface PoolMember {
+  user_id: string;
+  nickname: string;
+  joined_at: number;
+  left_at: number | null;
+  active: boolean;
+  active_share_count: number;
+  last_shared_event_at: number;
+  usage: UsageSummary;
+}
+
+export interface PoolHost {
+  user_id: string;
+  nickname: string;
+  host_id: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  agent_version: string;
+  channel: string;
+  update_status: string;
+  last_heartbeat: number;
+  last_shared_event_at: number;
+  online_status: OnlineStatus;
+  clock_offset: number;
+  clock_skew_warning: boolean;
+  duplicate_host: boolean;
+}
+
+export interface SharerRef {
+  user_id: string;
+  nickname: string;
+}
+
+export interface PoolAccount {
+  account_key: string;
+  provider: string;
+  kind: AccountKind;
+  label: string;
+  plan_tier: string;
+  quota_group_id: string;
+  quota_group_name: string;
+  active_sharers: SharerRef[];
+  usage: UsageSummary;
+}
+
+export interface PoolShare {
+  id: number;
+  user_id: string;
+  nickname: string;
+  account_key: string;
+  account_label: string;
+  provider: string;
+  kind: string;
+  created_at: number;
+  valid_from: number;
+  valid_to: number | null;
+  active: boolean;
+  start_resolved: boolean;
+}
+
+export interface QuotaGroupAccount {
+  account_key: string;
+  label: string;
+  valid_from: number;
+  valid_to: number | null;
+}
+
+export interface QuotaGroup {
+  id: string;
+  provider: string;
+  name: string;
+  is_default: boolean;
+  accounts: QuotaGroupAccount[];
+}
+
+// --- Cycles Types (exact match to internal/cycles/types.go JSON tags) ---
+
+export type CycleStatus = 'active' | 'ended' | 'early_reset' | 'conflict';
+export type KStatus = 'calibrated' | 'insufficient_samples' | 'unavailable';
+export type IncompleteReason =
+  | 'member_joined'
+  | 'share_started'
+  | 'share_stopped'
+  | 'quota_group_changed'
+  | 'rejected_events'
+  | 'unpriced_model'
+  | 'host_offline_unbackfilled'
+  | 'member_destroyed'
+  | 'conflict';
+
+export interface TokensBreakdown {
+  input: number;
+  cache_read: number;
+  cache_write_5m: number;
+  cache_write_1h: number;
+  output: number;
+  reasoning: number;
+}
+
+export interface CycleAccountUsage {
+  account_key: string;
+  tokens: TokensBreakdown;
+  usd: number;
+  event_count: number;
+  unpriced_count?: number;
+}
+
+export interface CycleMemberUsage {
+  user_id: string;
+  nickname: string;
+  tokens: TokensBreakdown;
+  usd: number;
+  share: number;
+  event_count: number;
+  unpriced_count?: number;
+  accounts?: CycleAccountUsage[];
+}
+
+export interface CycleModelUsage {
+  model: string;
+  normalized_model: string;
+  quota_group_id?: string;
+  tokens: TokensBreakdown;
+  usd?: number;
+  event_count: number;
+}
+
+export interface PostExhaustionUsage {
+  from: number;
+  to: number;
+  tokens: TokensBreakdown;
+  usd: number;
+  event_count: number;
+  members?: CycleMemberUsage[];
+}
+
+export interface ConflictObservation {
+  account_key: string;
+  host_id: string;
+  user_id?: string;
+  reset_at: number;
+  used_fraction: number;
+  observed_at: number;
+}
+
+export interface OfflineHostSummary {
+  host_id: string;
+  hostname: string;
+  user_id: string;
+  nickname?: string;
+  last_heartbeat: number;
+}
+
+export interface SuspiciousInterval {
+  from: number;
+  to: number;
+  window_from: number;
+  window_to: number;
+  from_used: number;
+  to_used: number;
+  delta_used: number;
+  offline_hosts?: OfflineHostSummary[];
+}
+
+export interface KCalibration {
+  quota_group_id: string;
+  quota_pool: string;
+  plan_tier?: string;
+  status: KStatus;
+  k?: number;
+  sample_count: number;
+  window_size: number;
+}
+
+export interface Cycle {
+  id: string;
+  quota_group_id: string;
+  quota_group_name: string;
+  provider?: string;
+  quota_pool: string;
+  plan_tier?: string;
+  window_minutes?: number;
+  unknown_window?: boolean;
+  unknown_window_label?: string;
+  starts_at: number;
+  ends_at: number;
+  reset_at: number;
+  status: CycleStatus;
+  early_reset?: boolean;
+  early_reset_at?: number;
+  conflict?: boolean;
+  conflict_hint?: string;
+  conflict_observations?: ConflictObservation[];
+  used_fraction: number;
+  used_percent: number;
+  exhausted_at?: number;
+  observation_count: number;
+  last_observed_at?: number;
+
+  reported_usd: number;
+  tokens: TokensBreakdown;
+  event_count: number;
+  before_earliest_price?: boolean;
+  members?: CycleMemberUsage[];
+
+  k_status: KStatus;
+  k?: number;
+  k_sample_count: number;
+  expected_usd?: number;
+  gap_usd: number;
+  raw_gap_usd?: number;
+  gap_noise_suppressed?: boolean;
+  gap_share: number;
+
+  complete: boolean;
+  incomplete_reasons?: IncompleteReason[];
+
+  post_exhaustion?: PostExhaustionUsage;
+  suspicious_intervals?: SuspiciousInterval[];
+  unpriced_models?: CycleModelUsage[];
+  unmatched_models?: CycleModelUsage[];
+}
+
+export interface NaturalWindow {
+  kind: 'today' | 'last_5h' | 'last_7d' | string;
+  label: string;
+  unofficial: boolean;
+  unofficial_label: string;
+  quota_group_id?: string;
+  quota_group_name?: string;
+  starts_at: number;
+  ends_at: number;
+  reported_usd: number;
+  tokens: TokensBreakdown;
+  event_count: number;
+  members?: CycleMemberUsage[];
+  unpriced_models?: CycleModelUsage[];
+}
+
+export interface CyclesResult {
+  generated_at: number;
+  cycles: Cycle[];
+  natural_windows?: NaturalWindow[];
+  unmatched_models?: CycleModelUsage[];
+  calibrations?: KCalibration[];
+  caveats?: string[];
+}
+
+// --- Pricing & Site Admin ---
+
+export interface PriceRule {
+  id: number;
+  model_pattern: string;
+  effective_from: number;
+  input_per_mtok: number;
+  cache_read_per_mtok: number;
+  cache_write_5m_per_mtok: number;
+  cache_write_1h_per_mtok: number;
+  output_per_mtok: number;
+  long_context_threshold: number;
+  long_input_per_mtok: number;
+  long_cache_read_per_mtok: number;
+  long_cache_write_5m_per_mtok: number;
+  long_cache_write_1h_per_mtok: number;
+  long_output_per_mtok: number;
+  source_url: string;
+  scope: string;
+  updated_at: number;
+}
+
+export type PriceRulePayload = Omit<PriceRule, 'id' | 'scope' | 'updated_at'>;
+
+export interface SiteAdminOverview {
+  users_total: number;
+  users_disabled: number;
+  pools_total: number;
+  pools_disabled: number;
+  hosts_total: number;
+  events_total: number;
+  self_register: boolean;
+}
+
+export interface SiteAdminUser {
+  id: string;
+  name: string;
+  created_at: number;
+  disabled_at: number | null;
+  host_count: number;
+  event_count: number;
+}
+
+export interface SiteAdminPool {
+  id: string;
+  name: string;
+  created_at: number;
+  disabled_at: number | null;
+  member_count: number;
+}
