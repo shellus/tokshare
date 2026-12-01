@@ -417,13 +417,30 @@ ORDER BY at DESC, id DESC LIMIT 1`,
 	return key, true, nil
 }
 
-// AddManualRule 记录一条本机 manual 规则（例如安装时“最近 7 天是否一直用当前账号”确认）。
+// AddManualRule 记录一条本机 manual 规则（幂等去重，例如安装时“最近 7 天是否一直用当前账号”确认）。
 func (s *Store) AddManualRule(ctx context.Context, rule attribution.ManualRule) error {
-	_, err := s.db.ExecContext(ctx,
+	_, err := s.AddManualRuleIfAbsent(ctx, rule)
+	return err
+}
+
+// AddManualRuleIfAbsent 仅在不存在完全相同的 (client, from_ts, to_ts, account_key) 时写入，返回是否新增。
+func (s *Store) AddManualRuleIfAbsent(ctx context.Context, rule attribution.ManualRule) (bool, error) {
+	var exists int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM manual_rules WHERE client = ? AND from_ts = ? AND to_ts = ? AND account_key = ? LIMIT 1`,
+		string(rule.Client), rule.FromTS, rule.ToTS, rule.AccountKey,
+	).Scan(&exists)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO manual_rules(client, from_ts, to_ts, account_key) VALUES(?, ?, ?, ?)`,
 		string(rule.Client), rule.FromTS, rule.ToTS, rule.AccountKey,
 	)
-	return err
+	return err == nil, err
 }
 
 // LoadAttributionState 加载当前归属解析所需的完整快照。

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -57,20 +58,21 @@ type Deps struct {
 
 // Options 控制 agent 运行参数，测试可覆盖间隔、时钟与 HTTP 客户端。
 type Options struct {
-	ScanInterval       time.Duration
-	UploadMinInterval  time.Duration
-	HeartbeatInterval  time.Duration
-	BackfillBatchDelay time.Duration
-	InitialBackoff     time.Duration
-	MaxBackoff         time.Duration
-	MaxRateLimitWait   time.Duration // 429 / 配额限流等待上限（事件暂停上限），默认 10m
-	AuthRetryInterval  time.Duration
-	ReconcileInterval  time.Duration
-	DowntimeThreshold  time.Duration
-	HTTPClient         *http.Client
-	Now                func() time.Time
-	Logger             *slog.Logger
-	ConfigPath         string // 非空时，每轮扫描检测 config.yaml 变更并动态增删目标
+	ScanInterval           time.Duration
+	UploadMinInterval      time.Duration
+	HeartbeatInterval      time.Duration
+	BackfillBatchDelay     time.Duration
+	InitialBackoff         time.Duration
+	MaxBackoff             time.Duration
+	MaxRateLimitWait       time.Duration // 429 / 配额限流等待上限（事件暂停上限），默认 10m
+	AuthRetryInterval      time.Duration
+	ReconcileInterval      time.Duration
+	DowntimeThreshold      time.Duration
+	HTTPClient             *http.Client
+	Now                    func() time.Time
+	Logger                 *slog.Logger
+	ConfigPath             string // 非空时，每轮扫描检测 config.yaml 变更并动态增删目标与更新 OTA 配置
+	InitialAssignmentsPath string // 非空时，自动导入安装期“最近 7 天”确认的本地 manual 规则
 }
 
 func (o *Options) withDefaults() Options {
@@ -136,6 +138,9 @@ type Agent struct {
 	cfgMu      sync.RWMutex
 	cfg        *config.Config
 	cfgModTime time.Time
+
+	assignMu      sync.Mutex
+	assignModTime time.Time
 
 	hostname    string
 	clockOffset atomic.Int64
@@ -218,6 +223,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	// 启动全部已配置目标的独立上报协程。
 	a.syncWorkers()
 
+	// 若 OTA 触发器实现了 Run(ctx)，启动其 6 小时自查与异步升级循环。
+	if runner, ok := a.deps.Updater.(interface{ Run(context.Context) }); ok {
+		a.workersWG.Add(1)
+		go func() {
+			defer a.workersWG.Done()
+			runner.Run(ctx)
+		}()
+	}
+
 	ticker := time.NewTicker(a.opts.ScanInterval)
 	defer ticker.Stop()
 
@@ -272,6 +286,17 @@ func (a *Agent) ScanOnce(ctx context.Context) (ScanSummary, error) {
 		return sum, err
 	}
 	sum.TimelineAdded = timelineChanged
+
+	// 1.2 导入安装期确认的“最近 7 天”本地 manual 规则（幂等，若新增则触发重算）。
+	if importedClients, ierr := a.importInitialAssignments(ctx); ierr != nil {
+		if ctx.Err() == nil {
+			a.opts.Logger.Warn("导入安装期 7 天归属规则失败", "err", ierr)
+		}
+	} else {
+		for _, c := range importedClients {
+			changedClients[c] = true
+		}
+	}
 
 	// 构建归属解析器快照。
 	st, err := a.store.LoadAttributionState(ctx, a.deps.FollowsSwitch)
@@ -682,6 +707,77 @@ func (a *Agent) maybeReloadConfig() {
 	a.cfgModTime = fi.ModTime()
 	a.cfgMu.Unlock()
 	a.syncWorkers()
+	if syncer, ok := a.deps.Updater.(interface{ OnConfigChanged(*config.Config) }); ok {
+		syncer.OnConfigChanged(cloneConfig(newCfg))
+	}
+}
+
+type initialAssignmentRecord struct {
+	HostID  string        `json:"host_id"`
+	Client  model.Client  `json:"client"`
+	From    int64         `json:"from"`
+	To      int64         `json:"to"`
+	Account model.Account `json:"account"`
+}
+
+func (a *Agent) importInitialAssignments(ctx context.Context) ([]model.Client, error) {
+	path := a.opts.InitialAssignmentsPath
+	if path == "" {
+		return nil, nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	a.assignMu.Lock()
+	unchanged := !a.assignModTime.IsZero() && fi.ModTime().Equal(a.assignModTime)
+	a.assignMu.Unlock()
+	if unchanged {
+		return nil, nil
+	}
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var items []initialAssignmentRecord
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil, err
+	}
+	hostID := a.currentConfig().HostID
+	var addedClients []model.Client
+	seen := make(map[model.Client]bool)
+	for _, item := range items {
+		if item.Client == "" || item.Account.Key == "" || item.To <= item.From {
+			continue
+		}
+		if item.HostID != "" && hostID != "" && item.HostID != hostID {
+			continue
+		}
+		if err := a.store.UpsertAccount(ctx, item.Account); err != nil {
+			return addedClients, err
+		}
+		added, err := a.store.AddManualRuleIfAbsent(ctx, attribution.ManualRule{
+			Client:     item.Client,
+			FromTS:     item.From,
+			ToTS:       item.To,
+			AccountKey: item.Account.Key,
+		})
+		if err != nil {
+			return addedClients, err
+		}
+		if added && !seen[item.Client] {
+			seen[item.Client] = true
+			addedClients = append(addedClients, item.Client)
+		}
+	}
+	a.assignMu.Lock()
+	a.assignModTime = fi.ModTime()
+	a.assignMu.Unlock()
+	return addedClients, nil
 }
 
 func (a *Agent) syncWorkers() {

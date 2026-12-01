@@ -479,7 +479,8 @@ func (r *Resolver) resolveManualOrUnknown(client model.Client, eventTS int64) (s
 	rules := r.manualRules[client]
 	for i := len(rules) - 1; i >= 0; i-- {
 		mr := rules[i]
-		if eventTS >= mr.FromTS && eventTS <= mr.ToTS {
+		// 与服务端 account_assignments 保持同一半开区间口径 [valid_from, valid_to)。
+		if eventTS >= mr.FromTS && eventTS < mr.ToTS {
 			return mr.AccountKey, model.ConfidenceManual
 		}
 	}
