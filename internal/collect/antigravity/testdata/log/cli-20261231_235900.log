@@ -1,0 +1,5 @@
+I1231 23:59:50.100000 100 server_oauth.go:221] applyAuthResult: email=alice@example.com, authMethod=consumer, quotaProject=
+I1231 23:59:55.200000 100 server_oauth.go:221] applyAuthResult: email=alice@example.com, authMethod=consumer, quotaProject=
+I0101 00:00:10.300000 100 server_oauth.go:221] applyAuthResult: email=bob@example.com, authMethod=consumer, quotaProject=
+I0101 00:05:00.000000 100 server_oauth.go:221] applyAuthResult: email=, authMethod=none, quotaProject=
+I0101 00:06:00.000000 100 server_oauth.go:221] applyAuthResult: email=carol@example.com, authMethod=consumer, quotaProject=
