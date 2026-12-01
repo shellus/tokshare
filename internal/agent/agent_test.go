@@ -1701,10 +1701,11 @@ func TestPartialAccept_RetryableRejectNotIsolated(t *testing.T) {
 		return cnt == 4 && toks == 500
 	}, "配额恢复后 2 条可重试拒绝事件应自动补发（总计 4 条 / 500 tokens）")
 
-	pendingEv, _, _, _ = store.PendingBreakdownForTarget(ctx, TargetID(target.Server, target.Key))
-	if pendingEv != 0 {
-		t.Fatalf("补发完成后 pendingEv 应为 0，got %d", pendingEv)
-	}
+	// 服务端先落库、agent 后写确认，须等待确认完成。
+	waitUntil(t, 2*time.Second, func() bool {
+		n, _, _, err := store.PendingBreakdownForTarget(ctx, TargetID(target.Server, target.Key))
+		return err == nil && n == 0
+	}, "补发完成后 pendingEv 应为 0")
 	if _, exists := srv.GetEvent("p-perm-bad"); exists {
 		t.Fatal("永久拒绝事件 p-perm-bad 不应被服务端收下")
 	}
