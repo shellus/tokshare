@@ -35,18 +35,21 @@ func TestHelperStatusLineCmd(t *testing.T) {
 	os.Exit(code)
 }
 
-func helperCmdLine(t *testing.T, extraArgs string) string {
+func helperCmdLine(t *testing.T, client model.Client, extraArgs string) string {
 	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && client != model.ClientClaudeCode {
 		cmd := fmt.Sprintf(`"%s" -test.run=^TestHelperStatusLineCmd$`, exe)
 		if extraArgs != "" {
 			cmd += " " + extraArgs
 		}
 		return cmd
+	}
+	if runtime.GOOS == "windows" {
+		exe = filepath.ToSlash(exe)
 	}
 	escaped := "'" + strings.ReplaceAll(exe, "'", `'\''`) + "'"
 	cmd := escaped + " -test.run='^TestHelperStatusLineCmd$'"
@@ -69,7 +72,7 @@ func TestRunStatusLine_PreservesStdoutStderrExitCodeAndStdin(t *testing.T) {
 		{name: "exit_code_7_no_newline", prefix: "", stderrMsg: "err", exitCode: 7},
 	}
 
-	origCmd := helperCmdLine(t, "")
+	origCmd := helperCmdLine(t, model.ClientAntigravityCLI, "")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			env := append(os.Environ(),
@@ -80,7 +83,7 @@ func TestRunStatusLine_PreservesStdoutStderrExitCodeAndStdin(t *testing.T) {
 			)
 
 			// 直接运行原命令作为基准。
-			directCmd := shellCommand(context.Background(), origCmd)
+			directCmd := shellCommand(context.Background(), model.ClientAntigravityCLI, origCmd, env)
 			directCmd.Stdin = strings.NewReader(payload)
 			directCmd.Env = env
 			var directOut, directErr bytes.Buffer
@@ -130,7 +133,7 @@ func TestRunStatusLine_PreservesStdoutStderrExitCodeAndStdin(t *testing.T) {
 
 func TestRunStatusLine_SpoolErrorPanicAndTimeoutDoNotAffectOriginal(t *testing.T) {
 	payload := `{"rate_limits":{"five_hour":{"used_percentage":15}}}`
-	origCmd := helperCmdLine(t, "")
+	origCmd := helperCmdLine(t, model.ClientClaudeCode, "")
 	env := append(os.Environ(),
 		"TOKSHARE_HOOK_TEST_HELPER=1",
 		"TOKSHARE_HOOK_TEST_PREFIX=OK|",
@@ -243,5 +246,72 @@ func TestSavedStatusLine_RoundTripAndDisabled(t *testing.T) {
 	st.OriginalEnabled = &tr
 	if st.ActiveOriginalCommand() != "echo hi" {
 		t.Fatalf("enabled original command = %q, want %q", st.ActiveOriginalCommand(), "echo hi")
+	}
+}
+
+func TestRunStatusLine_ClientSpecificShellSyntax(t *testing.T) {
+	// 1. Claude Code 原命令支持 POSIX/Bash 语法（~/.claude/statusline.sh、$HOME、管道、反引号）
+	t.Run("claude_bash_home_tilde_and_pipe", func(t *testing.T) {
+		if runtime.GOOS == "windows" && FindGitBash(os.Environ()) == "" {
+			t.Skip("Git Bash not available on this Windows host")
+		}
+		fakeHome := t.TempDir()
+		claudeDir := filepath.Join(fakeHome, ".claude")
+		if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := filepath.Join(claudeDir, "statusline.sh")
+		if err := os.WriteFile(script, []byte("#!/usr/bin/env sh\nread line\nprintf 'SH:%s:%s' \"$TOK_TAG\" \"$line\"\nexit 5\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		homeForShell := fakeHome
+		if runtime.GOOS == "windows" {
+			homeForShell = filepath.ToSlash(fakeHome)
+		}
+		env := append(os.Environ(), "HOME="+homeForShell, "TOK_TAG=BASH_OK")
+
+		var out, errBuf bytes.Buffer
+		code := RunStatusLine(context.Background(), StatusLineOptions{
+			Client:          model.ClientClaudeCode,
+			OriginalCommand: `sh ~/.claude/statusline.sh`,
+			Stdin:           strings.NewReader("PAYLOAD\n"),
+			Stdout:          &out,
+			Stderr:          &errBuf,
+			Env:             env,
+		})
+		if code != 5 || out.String() != "SH:BASH_OK:PAYLOAD" {
+			t.Fatalf("claude bash script failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+		}
+
+		// 验证 $HOME 与管道（Git Bash/MSYS2 会把 %TEMP% 映射为 /tmp，按目录尾段校验）
+		var out2 bytes.Buffer
+		code2 := RunStatusLine(context.Background(), StatusLineOptions{
+			Client:          model.ClientClaudeCode,
+			OriginalCommand: `printf '%s' "$HOME" | cat`,
+			Stdout:          &out2,
+			Env:             env,
+		})
+		tail := filepath.Base(filepath.Dir(fakeHome)) + "/" + filepath.Base(fakeHome)
+		if code2 != 0 || !strings.HasSuffix(filepath.ToSlash(out2.String()), tail) {
+			t.Fatalf("claude $HOME pipe failed: code=%d out=%q want suffix %q", code2, out2.String(), tail)
+		}
+	})
+
+	// 2. Antigravity CLI 在 Windows 上按实测走 cmd.exe（支持 %ENV% 变量与带空格路径）
+	if runtime.GOOS == "windows" {
+		t.Run("antigravity_cli_windows_cmd_env", func(t *testing.T) {
+			env := append(os.Environ(), "TOKSHARE_CMD_VAR=AGY_CMD_OK")
+			var out bytes.Buffer
+			code := RunStatusLine(context.Background(), StatusLineOptions{
+				Client:          model.ClientAntigravityCLI,
+				OriginalCommand: `echo %TOKSHARE_CMD_VAR%`,
+				Stdout:          &out,
+				Env:             env,
+			})
+			if code != 0 || strings.TrimSpace(out.String()) != "AGY_CMD_OK" {
+				t.Fatalf("agy cmd failed: code=%d out=%q", code, out.String())
+			}
+		})
 	}
 }

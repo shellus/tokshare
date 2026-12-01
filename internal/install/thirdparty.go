@@ -129,27 +129,68 @@ func (m *BackupManifest) upsert(e BackupEntry) {
 }
 
 // HookStatusLineCommand 构造写入第三方 settings.json 的 hook statusline 命令。
+// 规则按各客户端实测 shell 确定：
+//   - Windows + Antigravity CLI：agy 使用 Go exec.Command("cmd", "/c", command)，双引号会被 EscapeArg 转义为 \" 导致 cmd 失败；
+//     无空格/特殊字符时直接输出无引号路径；含空格/特殊字符时由 prepareStatusLineCommand 生成 bin/hook-agy.cmd 并返回 ^ 转义路径。
+//   - Windows + Claude Code：实测默认由 Git Bash (bash.exe -c) 执行，无 Git Bash 时回退 PowerShell；
+//     统一使用正斜杠路径，无空格时无引号（两者皆可执行），含空格时按本机是否装有 Git Bash 分别生成单引号或 PowerShell `& '...'`。
+//   - Linux / macOS：POSIX sh / bash 单引号转义。
 func HookStatusLineCommand(tokshareBin string, client model.Client, goos string) string {
-	return quoteCommandForClient(tokshareBin, client, goos) + " hook statusline --client " + string(client)
+	return hookStatusLineCommandWithBash(tokshareBin, client, goos, hook.FindGitBash(os.Environ()) != "")
 }
 
-// quoteCommandForClient 按各客户端实际执行 statusLine 的 shell 规则转义可执行文件路径。
-//   - Windows + Claude Code：默认由 Git Bash（无则 PowerShell）执行；正斜杠路径在 Git Bash、PowerShell、cmd 的部分调用下表现不同，
-//     在 Windows 上对 Claude Code 使用单引号正斜杠或双引号反斜杠？注意：双引号内正斜杠 "C:/Users/Name With Space/.tokshare/bin/tokshare.exe"
-//     在 Git Bash、PowerShell（& 可不需要，直接双引号字符串？错，PowerShell 需 &，而 Git Bash 直接执行）不同，
-//     具体规则将在第 4 项实测后最终校准；默认先按各平台安全引用。
-func quoteCommandForClient(exe string, client model.Client, goos string) string {
+func hookStatusLineCommandWithBash(tokshareBin string, client model.Client, goos string, hasGitBash bool) string {
+	args := " hook statusline --client " + string(client)
 	if goos == "windows" {
 		if client == model.ClientClaudeCode {
-			// 在 Git Bash 下，反斜杠在双引号里会触发转义（如 \t、\"、\$）；转换为正斜杠后双引号包裹在 Git Bash 中稳妥支持含空格路径。
-			return `"` + filepath.ToSlash(exe) + `"`
+			slash := filepath.ToSlash(tokshareBin)
+			if !strings.ContainsAny(slash, " \t'\"\\$`!#&*()[]{}<>|;?") {
+				return slash + args
+			}
+			if hasGitBash {
+				return "'" + strings.ReplaceAll(slash, "'", `'\''`) + "'" + args
+			}
+			return "& '" + strings.ReplaceAll(slash, "'", "''") + "'" + args
 		}
-		return `"` + exe + `"`
+		// Antigravity CLI on Windows (exec.Command("cmd", "/c", command))
+		if !needsWindowsCmdWrapper(tokshareBin) {
+			return tokshareBin + args
+		}
+		wrapper := filepath.Join(filepath.Dir(tokshareBin), "hook-agy.cmd")
+		return escapeCmdPathNoQuotes(wrapper)
 	}
-	if !strings.ContainsAny(exe, " \t'\"\\$`!#&*()[]{}<>|;?") {
-		return exe
+	if !strings.ContainsAny(tokshareBin, " \t'\"\\$`!#&*()[]{}<>|;?") {
+		return tokshareBin + args
 	}
-	return "'" + strings.ReplaceAll(exe, "'", `'\''`) + "'"
+	return "'" + strings.ReplaceAll(tokshareBin, "'", `'\''`) + "'" + args
+}
+
+func needsWindowsCmdWrapper(path string) bool {
+	return strings.ContainsAny(path, " \t&|<>()^%\"'")
+}
+
+func escapeCmdPathNoQuotes(path string) string {
+	repl := strings.NewReplacer(
+		"^", "^^",
+		" ", "^ ",
+		"&", "^&",
+		"|", "^|",
+		"<", "^<",
+		">", "^>",
+		"(", "^(",
+		")", "^)",
+	)
+	return repl.Replace(path)
+}
+
+func ensureWindowsAgyWrapper(tokshareBin string) error {
+	if !needsWindowsCmdWrapper(tokshareBin) {
+		return nil
+	}
+	wrapper := filepath.Join(filepath.Dir(tokshareBin), "hook-agy.cmd")
+	base := filepath.Base(tokshareBin)
+	content := fmt.Sprintf("@echo off\r\n\"%%~dp0%s\" hook statusline --client %s\r\n", base, model.ClientAntigravityCLI)
+	return config.WriteFileAtomic(wrapper, []byte(content), 0o755)
 }
 
 // IntegrateThirdParty 检测本机已安装的 Antigravity CLI、Claude Code 与 Antigravity App，
@@ -239,6 +280,11 @@ func IntegrateThirdParty(opts IntegrateOptions) ([]IntegrateResult, error) {
 }
 
 func integrateStatusLine(opts IntegrateOptions, manifest *BackupManifest, targetID string, client model.Client, settingsPath string, supportsStackDefault bool) (IntegrateResult, error) {
+	if opts.OS == "windows" && client == model.ClientAntigravityCLI {
+		if err := ensureWindowsAgyWrapper(opts.TokshareBin); err != nil {
+			return IntegrateResult{}, err
+		}
+	}
 	hookCmd := HookStatusLineCommand(opts.TokshareBin, client, opts.OS)
 	existingEntry := manifest.find(targetID)
 
@@ -881,5 +927,8 @@ func sha256Hex(b []byte) string {
 }
 
 func isTokshareHookCmd(cmd string, client model.Client) bool {
-	return strings.Contains(cmd, "hook statusline") && strings.Contains(cmd, string(client))
+	if strings.Contains(cmd, "hook statusline") && strings.Contains(cmd, string(client)) {
+		return true
+	}
+	return client == model.ClientAntigravityCLI && strings.Contains(strings.ToLower(cmd), "hook-agy.cmd")
 }

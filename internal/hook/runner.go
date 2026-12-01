@@ -151,7 +151,7 @@ func RunStatusLine(ctx context.Context, opts StatusLineOptions) int {
 		return 0
 	}
 
-	cmd := shellCommand(ctx, origCmd)
+	cmd := shellCommand(ctx, opts.Client, origCmd, env)
 	cmd.Stdin = bytes.NewReader(raw)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr

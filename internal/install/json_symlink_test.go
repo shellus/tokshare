@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"tokshare/internal/config"
+	"tokshare/internal/hook"
+	"tokshare/internal/model"
 )
 
 func TestSurgicalJSONEdit_PreservesOrderIndentBOMCRLFAndNoHTMLEscape(t *testing.T) {
@@ -447,5 +449,86 @@ func TestJsonMarshalNoEscapeHTMLUnit(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "a && b > c < d") {
 		t.Fatalf("HTML chars were escaped: %s", string(b))
+	}
+}
+
+func TestHookStatusLineCommand_SpacePathExecutesUnderClientShells(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		cmd := HookStatusLineCommand("/Users/First Last/.tokshare/bin/tokshare", model.ClientClaudeCode, "darwin")
+		if cmd != `'/Users/First Last/.tokshare/bin/tokshare' hook statusline --client claude-code` {
+			t.Fatalf("unexpected unix command: %q", cmd)
+		}
+		return
+	}
+
+	// 编译一个真实回显 argv+stdin 的假 tokshare.exe 到含空格路径
+	base := t.TempDir()
+	binDir := filepath.Join(base, "First Last", ".tokshare", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcPath := filepath.Join(base, "echo_tok.go")
+	src := `package main
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+func main() {
+	in, _ := io.ReadAll(os.Stdin)
+	fmt.Printf("ARGS=%s|IN=%s", strings.Join(os.Args[1:], ","), strings.TrimSpace(string(in)))
+}
+`
+	if err := os.WriteFile(srcPath, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokExe := filepath.Join(binDir, "tokshare.exe")
+	if out, err := exec.Command("go", "build", "-o", tokExe, srcPath).CombinedOutput(); err != nil {
+		t.Fatalf("build fake tokshare.exe failed: %v\n%s", err, string(out))
+	}
+
+	// 1. Antigravity CLI（模拟 agy.exe 的 exec.Command("cmd", "/c", command)）
+	if err := ensureWindowsAgyWrapper(tokExe); err != nil {
+		t.Fatal(err)
+	}
+	agyCmd := hookStatusLineCommandWithBash(tokExe, model.ClientAntigravityCLI, "windows", true)
+	if strings.Contains(agyCmd, `"`) {
+		t.Fatalf("agy Windows hook command must not contain double quotes (Go EscapeArg breaks cmd /c): %q", agyCmd)
+	}
+	c1 := exec.Command("cmd", "/c", agyCmd)
+	c1.Stdin = strings.NewReader("AGY_IN")
+	out1, err := c1.CombinedOutput()
+	if err != nil {
+		t.Fatalf("agy cmd /c failed: %v (%s)", err, string(out1))
+	}
+	if string(out1) != "ARGS=hook,statusline,--client,antigravity-cli|IN=AGY_IN" {
+		t.Fatalf("agy output = %q", string(out1))
+	}
+
+	// 2. Claude Code（Git Bash）
+	if bashPath := hook.FindGitBash(os.Environ()); bashPath != "" {
+		claudeBashCmd := hookStatusLineCommandWithBash(tokExe, model.ClientClaudeCode, "windows", true)
+		c2 := exec.Command(bashPath, "-c", claudeBashCmd)
+		c2.Stdin = strings.NewReader("CLAUDE_BASH_IN")
+		out2, err := c2.CombinedOutput()
+		if err != nil {
+			t.Fatalf("claude git bash failed: %v (%s)", err, string(out2))
+		}
+		if string(out2) != "ARGS=hook,statusline,--client,claude-code|IN=CLAUDE_BASH_IN" {
+			t.Fatalf("claude git bash output = %q", string(out2))
+		}
+	}
+
+	// 3. Claude Code（无 Git Bash 时回退 PowerShell）
+	claudePSCmd := hookStatusLineCommandWithBash(tokExe, model.ClientClaudeCode, "windows", false)
+	c3 := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", claudePSCmd)
+	c3.Stdin = strings.NewReader("CLAUDE_PS_IN")
+	out3, err := c3.CombinedOutput()
+	if err != nil {
+		t.Fatalf("claude powershell fallback failed: %v (%s)", err, string(out3))
+	}
+	if string(out3) != "ARGS=hook,statusline,--client,claude-code|IN=CLAUDE_PS_IN" {
+		t.Fatalf("claude powershell output = %q", string(out3))
 	}
 }
