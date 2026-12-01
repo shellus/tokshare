@@ -1,0 +1,1094 @@
+# HTTP API 规范
+
+本文档定义 tokshare 服务端全部 HTTP 接口的鉴权方式、请求体、响应体、状态码与错误码。前端与客户端均以此文档为准。
+
+## 通用约定
+
+- 基础路径：`/api/v1`；内容类型统一为 `application/json; charset=utf-8`（`/api/v1/stream` 为 `text/event-stream`，`/download/*` 为静态文件）。
+- 所有时间戳均为 **UTC 毫秒**（`int64`）。
+- 金额不落库；查询接口按价格表动态计算。当计价模块未装配或模型未定价时，`cost_usd` 为 `null`，且返回 `unpriced_events`、`unpriced_tokens` 供前端标注“未定价”。
+- 自报名称类文本（用户名称、池名称、成员昵称、额度组名称）长度限制为 **64 个 Unicode 字符**，前后空白将被裁剪，前端须按纯文本渲染。
+- KEY 与管理码：
+  - 个人 KEY、拼车 KEY：12 位 Crockford Base32 大写字符，展示格式为 `XXXX-XXXX-XXXX`。
+  - 池管理码：16 位 Crockford Base32 大写字符，展示格式为 `XXXX-XXXX-XXXX-XXXX`。
+  - 接口输入时忽略大小写、空白与连字符 `-`（并将易混淆字符 `I`/`L` 归一为 `1`、`O` 归一为 `0`）。
+
+### 错误体
+
+所有 4xx / 5xx 响应（除 204 无响应体外）统一返回 `protocol.Error` 结构：
+
+```json
+{
+  "code": "invalid_key",
+  "message": "KEY 无效"
+}
+```
+
+常见错误码：
+
+| HTTP | `code` | 含义 |
+| --- | --- | --- |
+| 400 | `bad_request` | JSON 解析失败、缺少必填字段、参数格式或长度不合法 |
+| 400 | `unsupported_protocol` | 上报协议版本高于服务端支持范围 |
+| 400 | `too_many_items` | 单次 ingest 超过 2000 条（事件 + 观测） |
+| 401 | `unauthorized` | 未登录、会话已失效或 Bearer 缺失/无效 |
+| 401 | `pool_key_not_allowed` | 上报/对账接口误用了拼车 KEY，须改用个人 KEY |
+| 403 | `disabled` | 个人空间或拼车池已被站点管理员停用 |
+| 403 | `forbidden` | 无权限访问该资源（例如非池成员访问池接口、管理码错误） |
+| 403 | `invalid_origin` | 写操作 `Origin` 校验失败或 Cookie 鉴权写操作缺少 `Origin` |
+| 403 | `self_register_disabled` | 站点已关闭自助创建空间与拼车池 |
+| 404 | `not_found` | 资源不存在 |
+| 409 | `conflict` | 昵称冲突、已加入、已处于共享中或额度组合并约束冲突 |
+| 413 | `payload_too_large` | ingest 请求体压缩前或解压后超过 1 MiB |
+| 426 | `upgrade_required` | 上报协议版本过旧，客户端须先升级 |
+| 429 | `rate_limited` | 触发 IP 鉴权失败限流或创建配额限流（附 `Retry-After` 头） |
+| 429 | `daily_quota_exceeded` | 个人空间当日事件配额与新主机补录配额均已耗尽 |
+| 501 | `not_implemented` | 周期计算模块尚未装配 |
+
+### 鉴权与 Cookie
+
+| 机制 | 用途 | 属性 |
+| --- | --- | --- |
+| `Authorization: Bearer <个人KEY>` | agent 上报、对账，以及 CLI 安装期调用 `/api/v1/me/*` | 仅接受个人 KEY |
+| Cookie `tokshare_session` | 网页个人空间或拼车池会话 | `HttpOnly`、`SameSite=Lax`、`Path=/`、HTTPS 下 `Secure` |
+| Header `X-Pool-Admin-Code` 或 Cookie `tokshare_pool_admin` | 拼车池管理接口 | Cookie 绑定单个 `pool_id`，属性同上 |
+| Cookie `tokshare_site_admin` | 站点管理接口 | 与 `tokshare_session` 独立，属性同上 |
+
+安全约束：
+
+- 写操作（`POST`/`PUT`/`PATCH`/`DELETE`）：若请求携带 `Origin` 头，其来源必须与当前请求的 `Host`（经可信代理时取 `X-Forwarded-Host`）一致；使用 Cookie 鉴权的写操作必须携带有效的 `Origin` 头。
+- 限流：鉴权失败按客户端 IP 限制 **10 次/分钟**；创建个人空间与创建拼车池合计按 IP **5 个/天**、全站 **200 个/天**。仅当连接来源属于 `trusted_proxies` 时才读取 `X-Forwarded-For` / `X-Real-IP`。
+
+---
+
+## 健康检查与公开接口
+
+### `GET /api/v1/health`
+
+无需鉴权。
+
+响应 `200`：
+
+```json
+{
+  "status": "ok",
+  "server_time": 1764576000000,
+  "self_register": true
+}
+```
+
+### `GET /api/v1/prices`
+
+无需鉴权。返回当前站点生效的价格规则列表。
+
+响应 `200`：
+
+```json
+{
+  "prices": [
+    {
+      "id": 1,
+      "model_pattern": "claude-sonnet-4-5",
+      "effective_from": 1735689600000,
+      "input_per_mtok": 3.0,
+      "cache_read_per_mtok": 0.3,
+      "cache_write_5m_per_mtok": 3.75,
+      "cache_write_1h_per_mtok": 6.0,
+      "output_per_mtok": 15.0,
+      "long_context_threshold": 200000,
+      "long_input_per_mtok": 6.0,
+      "long_cache_read_per_mtok": 0.6,
+      "long_cache_write_5m_per_mtok": 7.5,
+      "long_cache_write_1h_per_mtok": 12.0,
+      "long_output_per_mtok": 22.5,
+      "source_url": "https://example.invalid/pricing",
+      "scope": "site",
+      "updated_at": 1764576000000
+    }
+  ]
+}
+```
+
+---
+
+## 空间与池创建
+
+### `POST /api/v1/users`
+
+创建个人空间。无需鉴权，受 `self_register` 开关及创建限流约束。个人 KEY 仅本次返回。
+
+请求：
+
+```json
+{
+  "name": "Alice"
+}
+```
+
+`name` 可选，最长 64 字符。
+
+响应 `201`：
+
+```json
+{
+  "id": "usr_0123456789abcdef",
+  "name": "Alice",
+  "key": "ABCD1234EFGH",
+  "key_formatted": "ABCD-1234-EFGH",
+  "created_at": 1764576000000
+}
+```
+
+### `POST /api/v1/pools`
+
+创建拼车池。无需鉴权，受 `self_register` 开关及创建限流约束。拼车 KEY 与管理码仅本次返回。
+
+请求：
+
+```json
+{
+  "name": "示例拼车组"
+}
+```
+
+`name` 必填，1～64 字符。
+
+响应 `201`：
+
+```json
+{
+  "id": "pol_0123456789abcdef",
+  "name": "示例拼车组",
+  "key": "WXYZ5678MNPR",
+  "key_formatted": "WXYZ-5678-MNPR",
+  "admin_code": "1234567890ABCDEF",
+  "admin_code_formatted": "1234-5678-90AB-CDEF",
+  "created_at": 1764576000000
+}
+```
+
+---
+
+## 会话管理
+
+### `POST /api/v1/session`
+
+提交个人 KEY 或拼车 KEY，换取 `tokshare_session` Cookie 并返回空间类型。
+
+请求：
+
+```json
+{
+  "key": "ABCD-1234-EFGH"
+}
+```
+
+响应 `200`（个人 KEY）：
+
+```json
+{
+  "type": "user",
+  "user": {
+    "id": "usr_0123456789abcdef",
+    "name": "Alice",
+    "created_at": 1764576000000
+  }
+}
+```
+
+响应 `200`（拼车 KEY）：
+
+```json
+{
+  "type": "pool",
+  "pool": {
+    "id": "pol_0123456789abcdef",
+    "name": "示例拼车组",
+    "created_at": 1764576000000
+  }
+}
+```
+
+### `GET /api/v1/session`
+
+读取当前会话状态。未登录时返回 `200` 且 `type` 为 `"none"`。
+
+响应 `200`：
+
+```json
+{
+  "type": "user",
+  "user": {
+    "id": "usr_0123456789abcdef",
+    "name": "Alice",
+    "created_at": 1764576000000
+  },
+  "site_admin": false
+}
+```
+
+### `DELETE /api/v1/session`
+
+注销当前 `tokshare_session` 会话并清除 Cookie。响应 `204`。
+
+---
+
+## 客户端上报与对账
+
+均使用 `Authorization: Bearer <个人KEY>` 鉴权。误用拼车 KEY 时返回 `401`（`code: "pool_key_not_allowed"`）。
+
+### `POST /api/v1/ingest`
+
+合并提交心跳、账号、事件与配额观测。支持 `Content-Encoding: gzip`；压缩前与解压后均不得超过 1 MiB；事件数 + 观测数不得超过 2000 条。
+
+请求体与响应体严格对应 `internal/protocol` 的 `IngestRequest` 与 `IngestResponse`：
+
+- `protocol < 1` 返回 `426`（`upgrade_required`）。
+- 逐条校验事件与观测；合法条目入库，非法条目记录至 `rejected` 并累加主机 `rejected_count`，不阻塞同批其余条目。
+- 同一 `(user_id, event_id)` 合并规则：
+  - `parser_version` 更高：整条覆盖，累加主机 `corrected_count`。
+  - `parser_version` 相同：token 按分量取较大值；`deleted=true` 标记删除；账号归属仅按 `unknown < manual < inferred < exact` 提升，不降级。
+  - `parser_version` 更低：忽略（计入 `accepted`）。
+- 时钟偏差：`clock_offset = sent_at - server_time`；事件或观测的 `|clock_offset| > 120000`（2 分钟）时，查询与共享过滤使用校正时间 `ts - clock_offset`。
+- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到包含共享时刻的 7d 观测时自动将 `valid_from` 前移至 `reset_at - window`。
+
+### `POST /api/v1/reconcile`
+
+请求体与响应体严格对应 `internal/protocol` 的 `ReconcileRequest` 与 `ReconcileResponse`。按主机与客户端对未删除事件按**原始 `ts` 的 UTC 自然日**聚合计数与 `Tokens.Total()` 之和，返回服务端与客户端不一致的 `(day, client)` 列表（包括服务端缺失、客户端缺失或数量/合计不一致的日期）。
+
+---
+
+## 个人空间 `/api/v1/me/*`
+
+鉴权：个人 `tokshare_session` Cookie，或 `Authorization: Bearer <个人KEY>`。
+
+### `GET /api/v1/me`
+
+返回个人空间概要信息。
+
+响应 `200`：
+
+```json
+{
+  "id": "usr_0123456789abcdef",
+  "name": "Alice",
+  "created_at": 1764576000000,
+  "host_count": 2,
+  "pool_count": 1,
+  "unshared_new_accounts_count": 1,
+  "unknown_events_count": 12
+}
+```
+
+### `PATCH /api/v1/me`
+
+更新个人空间名称。
+
+请求：`{ "name": "Alice" }`（最长 64 字符）。响应 `200` 返回更新后的空间基础字段。
+
+### `POST /api/v1/me/rotate-key`
+
+轮换个人 KEY。旧 KEY 及其他既有会话立即失效；若通过 Cookie 调用，同时刷新当前响应的 `tokshare_session` Cookie。
+
+响应 `200`：
+
+```json
+{
+  "key": "NEWK1234EFGH",
+  "key_formatted": "NEWK-1234-EFGH"
+}
+```
+
+### `DELETE /api/v1/me`
+
+销毁个人空间及其全部主机、账号、事件、观测、共享与成员关系；相关拼车池会记录“成员已销毁”的不完整周期标记并收到 SSE 变更通知。
+
+请求：`{ "confirm": true }`。响应 `204`。
+
+### `GET /api/v1/me/overview`
+
+个人空间总览聚合（只含未删除事件）。
+
+查询参数：
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `from` | int64 | 起始时间（UTC 毫秒，含），可选 |
+| `to` | int64 | 结束时间（UTC 毫秒，不含），可选 |
+| `host_id` | string | 按主机筛选，可选 |
+| `client` | string | 按客户端筛选，可选 |
+| `account_id` | string | 按账号 ID 或 `"unknown"` 筛选，可选 |
+| `model` | string | 按模型精确筛选，可选 |
+| `bucket` | string | 时间分桶：`hour`、`day` 或 `auto`（默认 `auto`：跨度 ≤ 48h 用 `hour`，否则 `day`） |
+| `tz_offset` | int | 浏览器时区相对 UTC 的分钟偏移（如东八区 `480`），用于 `day` 分桶边界，默认 `0` |
+
+响应 `200`：
+
+```json
+{
+  "bucket": "day",
+  "summary": {
+    "events": 120,
+    "input": 50000,
+    "cache_read": 200000,
+    "cache_write_5m": 10000,
+    "cache_write_1h": 0,
+    "output": 15000,
+    "reasoning": 3000,
+    "total_tokens": 275000,
+    "cost_usd": null,
+    "unpriced_events": 120,
+    "unpriced_tokens": 275000
+  },
+  "series": [
+    {
+      "ts": 1764547200000,
+      "events": 40,
+      "input": 10000,
+      "cache_read": 50000,
+      "cache_write_5m": 2000,
+      "cache_write_1h": 0,
+      "output": 5000,
+      "reasoning": 1000,
+      "total_tokens": 67000,
+      "cost_usd": null,
+      "unpriced_events": 40,
+      "unpriced_tokens": 67000
+    }
+  ],
+  "by_host": [
+    {
+      "host_id": "host-1",
+      "hostname": "dev-laptop",
+      "usage": { "...": "同 summary" }
+    }
+  ],
+  "by_client": [
+    {
+      "client": "claude-code",
+      "usage": { "...": "同 summary" }
+    }
+  ],
+  "by_account": [
+    {
+      "account_id": 1,
+      "account_key": "login|anthropic|user@example.invalid|org-1",
+      "label": "user@example.invalid",
+      "provider": "anthropic",
+      "kind": "login",
+      "usage": { "...": "同 summary" }
+    }
+  ],
+  "by_model": [
+    {
+      "model": "claude-sonnet-4-5",
+      "usage": { "...": "同 summary" }
+    }
+  ]
+}
+```
+
+未归属账号的事件在 `by_account` 中以 `account_id: null`、`account_key: ""`、`label: "unknown"` 呈现。
+
+### `GET /api/v1/me/events`
+
+分页查询个人空间未删除事件明细。支持 `from`、`to`、`host_id`、`client`、`account_id`（支持 `"unknown"`）、`model`、`limit`（默认 50，上限 200）、`offset`（默认 0）。按 `effective_ts DESC, id DESC` 排序。
+
+响应 `200`：
+
+```json
+{
+  "total": 120,
+  "limit": 50,
+  "offset": 0,
+  "events": [
+    {
+      "event_id": "evt-1",
+      "ts": 1764576000000,
+      "effective_ts": 1764576000000,
+      "clock_offset": 0,
+      "host_id": "host-1",
+      "hostname": "dev-laptop",
+      "client": "claude-code",
+      "client_version": "1.0.0",
+      "parser_version": 1,
+      "account_id": 1,
+      "account_key": "login|anthropic|user@example.invalid|org-1",
+      "account_label": "user@example.invalid",
+      "account_confidence": "exact",
+      "model": "claude-sonnet-4-5",
+      "model_inferred": false,
+      "session": "0123456789abcdef",
+      "input": 1000,
+      "cache_read": 5000,
+      "cache_write_5m": 200,
+      "cache_write_1h": 0,
+      "output": 400,
+      "reasoning": 0,
+      "total_tokens": 6600,
+      "cost_usd": null,
+      "priced": false
+    }
+  ]
+}
+```
+
+### `GET /api/v1/me/hosts`
+
+返回个人空间全部主机及在线状态（`online`：3 分钟内；`delayed`：3～10 分钟；`offline`：超过 10 分钟）。
+
+响应 `200`：
+
+```json
+{
+  "hosts": [
+    {
+      "host_id": "host-1",
+      "hostname": "dev-laptop",
+      "os": "linux",
+      "arch": "amd64",
+      "agent_version": "0.1.0",
+      "channel": "stable",
+      "first_seen": 1764500000000,
+      "last_heartbeat": 1764575990000,
+      "last_event_at": 1764575980000,
+      "online_status": "online",
+      "clock_offset": 120,
+      "clock_skew_warning": false,
+      "rejected_count": 0,
+      "corrected_count": 2,
+      "update_status": "ok",
+      "parse_errors": {},
+      "pending": 0,
+      "backfilling": false
+    }
+  ]
+}
+```
+
+### `GET /api/v1/me/accounts`
+
+返回个人空间全部账号及共享状态。
+
+响应 `200`：
+
+```json
+{
+  "accounts": [
+    {
+      "id": 1,
+      "key": "login|anthropic|user@example.invalid|org-1",
+      "provider": "anthropic",
+      "kind": "login",
+      "label": "user@example.invalid",
+      "plan_tier": "pro",
+      "first_seen": 1764500000000,
+      "last_seen": 1764575980000,
+      "ever_shared": true,
+      "active_shares": [
+        {
+          "share_id": 10,
+          "pool_id": "pol_0123456789abcdef",
+          "pool_name": "示例拼车组",
+          "valid_from": 1764000000000,
+          "start_resolved": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+### `GET /api/v1/me/observations`
+
+查询个人空间的配额观测。支持 `account_id`、`from`、`to`、`limit`（默认 100，上限 500）。
+
+响应 `200`：
+
+```json
+{
+  "observations": [
+    {
+      "id": 1,
+      "account_id": 1,
+      "account_key": "login|anthropic|user@example.invalid|org-1",
+      "host_id": "host-1",
+      "client": "claude-code",
+      "quota_pool": "seven_day",
+      "used_fraction": 0.42,
+      "reset_at": 1765180800000,
+      "window_minutes": 10080,
+      "observed_at": 1764575980000,
+      "effective_observed_at": 1764575980000,
+      "disabled": false,
+      "plan_tier": "pro"
+    }
+  ]
+}
+```
+
+### `GET /api/v1/me/cycles`
+
+个人空间官方周期查询。周期计算模块装配前返回 `501`（`not_implemented`）。
+
+### `GET /api/v1/me/assignments`
+
+列出本人创建的未知用量手动归属规则。
+
+响应 `200`：
+
+```json
+{
+  "assignments": [
+    {
+      "id": 1,
+      "host_id": "host-1",
+      "client": "claude-code",
+      "valid_from": 1764000000000,
+      "valid_to": 1764576000000,
+      "account_id": 1,
+      "account_label": "user@example.invalid",
+      "created_at": 1764576000000
+    }
+  ]
+}
+```
+
+### `POST /api/v1/me/assignments`
+
+将某主机、某客户端、时间段 `[valid_from, valid_to)` 内的 `unknown` 事件指定给本人的某个账号，标记 `manual`；后续补报的该时段 `unknown` 事件同样生效。
+
+请求：
+
+```json
+{
+  "host_id": "host-1",
+  "client": "claude-code",
+  "valid_from": 1764000000000,
+  "valid_to": 1764576000000,
+  "account_id": 1
+}
+```
+
+响应 `201`：
+
+```json
+{
+  "assignment": { "...": "同列表项" },
+  "updated_events": 15
+}
+```
+
+### `DELETE /api/v1/me/assignments/{id}`
+
+删除指定归属规则，并将仅由该规则产生的 `manual` 事件还原为 `unknown`（不影响后续已提升为 `inferred`/`exact` 的事件）。响应 `204`。
+
+### `GET /api/v1/me/pools`
+
+列出当前个人空间加入过的拼车池（包含当前活跃与已退出的记录）。
+
+响应 `200`：
+
+```json
+{
+  "pools": [
+    {
+      "pool_id": "pol_0123456789abcdef",
+      "pool_name": "示例拼车组",
+      "nickname": "Alice",
+      "joined_at": 1764500000000,
+      "left_at": null,
+      "active": true,
+      "active_share_count": 1
+    }
+  ]
+}
+```
+
+### `POST /api/v1/me/pools`
+
+使用拼车 KEY 加入拼车池。
+
+请求：
+
+```json
+{
+  "pool_key": "WXYZ-5678-MNPR",
+  "nickname": "Alice"
+}
+```
+
+响应 `201`：
+
+```json
+{
+  "pool_id": "pol_0123456789abcdef",
+  "pool_name": "示例拼车组",
+  "nickname": "Alice",
+  "joined_at": 1764576000000
+}
+```
+
+### `DELETE /api/v1/me/pools/{pool_id}`
+
+退出拼车池。设置 `left_at = now`，并将该池下全部进行中的共享段设为 `valid_to = now`（已共享历史保留）。响应 `204`。
+
+### `GET /api/v1/me/shares`
+
+查询本人的共享记录。可选参数：`pool_id`、`account_id`、`active_only`（`true`/`false`）。
+
+响应 `200`：
+
+```json
+{
+  "shares": [
+    {
+      "id": 10,
+      "pool_id": "pol_0123456789abcdef",
+      "pool_name": "示例拼车组",
+      "account_id": 1,
+      "account_key": "login|anthropic|user@example.invalid|org-1",
+      "account_label": "user@example.invalid",
+      "created_at": 1764576000000,
+      "valid_from": 1764000000000,
+      "valid_to": null,
+      "active": true,
+      "start_resolved": true
+    }
+  ]
+}
+```
+
+### `POST /api/v1/me/shares`
+
+开始将本人的某个账号共享到已加入的拼车池。
+
+请求：
+
+```json
+{
+  "pool_id": "pol_0123456789abcdef",
+  "account_id": 1
+}
+```
+
+起点规则：
+
+- 登录账号：取共享时刻该账号各 7d 池当前周期的最早起点；尚无包含共享时刻的 7d 观测时，先取共享时刻并置 `start_resolved = false`，24 小时内收到首条包含共享时刻的 7d 观测后自动前移至该周期起点。
+- API 账号：取共享时刻并置 `start_resolved = true`。
+
+响应 `201`：返回新建的 share 对象。
+
+### `POST /api/v1/me/shares/{id}/stop`（兼容 `DELETE /api/v1/me/shares/{id}`）
+
+停止共享，设置 `valid_to = now`（已共享历史保留）。响应 `200` 返回更新后的 share 对象。
+
+---
+
+## 拼车池读取 `/api/v1/pools/{id}/*`
+
+鉴权：对应池的拼车会话（`tokshare_session` 为该池），或已加入该池的活跃成员的个人会话（含 `Bearer <个人KEY>`）。
+
+**隔离约束**：以下全部接口只通过经 `shares` 过滤的唯一只读入口查询数据；未共享账号、未共享时段、未贡献共享用量的主机、未知账号事件、已删除事件均不可见；同一事件命中多段共享只计一次。
+
+### `GET /api/v1/pools/{id}`
+
+返回池基本信息及不完整周期标记（例如有成员销毁空间）。
+
+响应 `200`：
+
+```json
+{
+  "id": "pol_0123456789abcdef",
+  "name": "示例拼车组",
+  "created_at": 1764500000000,
+  "member_count": 3,
+  "active_share_count": 4,
+  "has_incomplete_markers": false,
+  "incomplete_markers": []
+}
+```
+
+### `GET /api/v1/pools/{id}/overview`
+
+拼车池总览聚合。
+
+查询参数：
+
+| 参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `from` | int64 | 起始时间（UTC 毫秒，含） |
+| `to` | int64 | 结束时间（UTC 毫秒，不含） |
+| `member_id` | string | 按成员 `user_id` 筛选 |
+| `host_id` | string | 按主机 ID 筛选 |
+| `client` | string | 按客户端筛选 |
+| `account_key` | string | 按共享账号 `account_key` 筛选 |
+| `quota_group_id` | string | 按额度组 ID 筛选 |
+| `model` | string | 按模型筛选 |
+| `bucket` | string | `hour` / `day` / `auto` |
+| `tz_offset` | int | 浏览器时区偏移分钟 |
+
+响应 `200`：包含 `bucket`、`summary`、`series`、`by_member`、`by_host`、`by_client`、`by_account`、`by_model`（结构同 `/api/v1/me/overview`，其中 `by_member` 含 `user_id`、`nickname`、`usage`，`by_host` 含 `user_id`、`nickname`、`host_id`、`hostname`、`usage`）。
+
+### `GET /api/v1/pools/{id}/events`
+
+分页查询池内共享事件明细。支持与 `overview` 相同的筛选参数及 `limit`（默认 50，上限 200）、`offset`。每条事件附带 `user_id`、`nickname`、`host_id`、`hostname` 及统一事件与计价字段。
+
+### `GET /api/v1/pools/{id}/members`
+
+列出池内成员及其共享用量汇总（可选 `from`、`to` 筛选用量区间）。
+
+响应 `200`：
+
+```json
+{
+  "members": [
+    {
+      "user_id": "usr_0123456789abcdef",
+      "nickname": "Alice",
+      "joined_at": 1764500000000,
+      "left_at": null,
+      "active": true,
+      "active_share_count": 1,
+      "last_shared_event_at": 1764575980000,
+      "usage": { "...": "同 summary" }
+    }
+  ]
+}
+```
+
+### `GET /api/v1/pools/{id}/hosts`
+
+仅返回在该池中**产生过至少一条未删除共享事件**的主机。`last_shared_event_at` 仅取该主机在本池共享事件中的最大时间，不暴露未共享活动。当同一个 `host_id` 经多个不同成员进入同一池时，`duplicate_host` 为 `true`。
+
+响应 `200`：
+
+```json
+{
+  "hosts": [
+    {
+      "user_id": "usr_0123456789abcdef",
+      "nickname": "Alice",
+      "host_id": "host-1",
+      "hostname": "dev-laptop",
+      "os": "linux",
+      "arch": "amd64",
+      "agent_version": "0.1.0",
+      "channel": "stable",
+      "update_status": "ok",
+      "last_heartbeat": 1764575990000,
+      "last_shared_event_at": 1764575980000,
+      "online_status": "online",
+      "clock_offset": 120,
+      "clock_skew_warning": false,
+      "duplicate_host": false
+    }
+  ]
+}
+```
+
+### `GET /api/v1/pools/{id}/accounts`
+
+返回该池中存在共享记录的账号，按 `account_key` 聚合（池内按 `account_key` 视为同一账号）。可选 `from`、`to`。
+
+响应 `200`：
+
+```json
+{
+  "accounts": [
+    {
+      "account_key": "login|anthropic|user@example.invalid|org-1",
+      "provider": "anthropic",
+      "kind": "login",
+      "label": "user@example.invalid",
+      "plan_tier": "pro",
+      "quota_group_id": "default:login|anthropic|user@example.invalid|org-1",
+      "quota_group_name": "user@example.invalid",
+      "active_sharers": [
+        { "user_id": "usr_0123456789abcdef", "nickname": "Alice" }
+      ],
+      "usage": { "...": "同 summary" }
+    }
+  ]
+}
+```
+
+### `GET /api/v1/pools/{id}/shares`
+
+公开展示该池的全部共享起止记录。
+
+响应 `200`：
+
+```json
+{
+  "shares": [
+    {
+      "id": 10,
+      "user_id": "usr_0123456789abcdef",
+      "nickname": "Alice",
+      "account_key": "login|anthropic|user@example.invalid|org-1",
+      "account_label": "user@example.invalid",
+      "provider": "anthropic",
+      "kind": "login",
+      "created_at": 1764576000000,
+      "valid_from": 1764000000000,
+      "valid_to": null,
+      "active": true,
+      "start_resolved": true
+    }
+  ]
+}
+```
+
+### `GET /api/v1/pools/{id}/quota-groups`
+
+列出池内额度组（包括管理员手动合并的额度组，以及未归入合并组的默认单账号额度组）。
+
+响应 `200`：
+
+```json
+{
+  "quota_groups": [
+    {
+      "id": "qg_0123456789abcdef",
+      "provider": "google",
+      "name": "家庭组 A",
+      "is_default": false,
+      "accounts": [
+        {
+          "account_key": "login|google|a@example.invalid|",
+          "label": "a@example.invalid",
+          "valid_from": 0,
+          "valid_to": null
+        }
+      ]
+    }
+  ]
+}
+```
+
+### `GET /api/v1/pools/{id}/cycles`
+
+查询池内周期与份额。可选参数：`from`、`to`、`quota_group_id`、`quota_pool`。周期计算模块装配前返回 `501`（`not_implemented`）。
+
+---
+
+## 拼车池管理 `/api/v1/pools/{id}/admin/*`
+
+鉴权：请求头 `X-Pool-Admin-Code: <管理码>`，或通过 `POST /api/v1/pools/{id}/admin/session` 换取的 `tokshare_pool_admin` Cookie。
+
+### `POST /api/v1/pools/{id}/admin/session`
+
+请求：`{ "admin_code": "1234-5678-90AB-CDEF" }`。校验通过后下发绑定该 `pool_id` 的 `tokshare_pool_admin` Cookie，返回 `200` `{ "pool_id": "...", "authenticated": true }`。
+
+### `DELETE /api/v1/pools/{id}/admin/session`
+
+清除池管理 Cookie。响应 `204`。
+
+### `PATCH /api/v1/pools/{id}/admin`
+
+重命名拼车池。请求：`{ "name": "新池名" }`（1～64 字符）。响应 `200` 返回更新后的池基本信息。
+
+### `POST /api/v1/pools/{id}/admin/rotate-key`
+
+轮换拼车 KEY。旧拼车 KEY 及对应 `pool` 会话立即失效；已加入的成员及其个人会话不受影响。
+
+响应 `200`：
+
+```json
+{
+  "key": "NEWP5678MNPR",
+  "key_formatted": "NEWP-5678-MNPR"
+}
+```
+
+### `POST /api/v1/pools/{id}/admin/rotate-admin-code`
+
+轮换管理码。旧管理码及其他管理会话立即失效；若通过 Cookie 调用，同时刷新当前管理 Cookie。
+
+响应 `200`：
+
+```json
+{
+  "admin_code": "NEWC567890ABCDEF",
+  "admin_code_formatted": "NEWC-5678-90AB-CDEF"
+}
+```
+
+### `DELETE /api/v1/pools/{id}/admin/members/{user_id}`
+
+移出池成员。设置 `left_at = now` 并结束其在该池的全部进行中共享（`valid_to = now`），历史保留。响应 `204`。
+
+### `POST /api/v1/pools/{id}/admin/quota-groups/merge`
+
+手动合并同提供方的登录账号至同一额度组。
+
+请求：
+
+```json
+{
+  "name": "家庭组 A",
+  "account_keys": [
+    "login|google|a@example.invalid|",
+    "login|google|b@example.invalid|"
+  ],
+  "effective_at": 0
+}
+```
+
+- `account_keys` 至少 2 个，均须已在该池共享过、均为 `login` 类型、且 `provider` 相同。
+- `effective_at` 可选，默认 `0`（对全部历史生效）。
+
+响应 `201`：返回创建或更新后的额度组对象。
+
+### `POST /api/v1/pools/{id}/admin/quota-groups/{group_id}/split`
+
+将指定账号从额度组中拆分。
+
+请求：
+
+```json
+{
+  "account_key": "login|google|b@example.invalid|",
+  "effective_at": 1764576000000
+}
+```
+
+`effective_at` 可选，默认当前服务器时间。响应 `200` 返回更新后的额度组对象。
+
+### `DELETE /api/v1/pools/{id}/admin`
+
+销毁拼车池（不删除各成员个人空间中的数据）。请求：`{ "confirm": true }`。响应 `204`。
+
+---
+
+## 实时通知 SSE
+
+### `GET /api/v1/stream`
+
+鉴权：`tokshare_session` Cookie。
+
+- 个人会话默认订阅本人空间变更；可通过 `?pool_id=<id>` 订阅已加入且活跃的拼车池变更（非活跃成员返回 `403`）。
+- 拼车会话只能订阅该拼车池变更（若传入不匹配的 `pool_id` 返回 `403`）。
+
+事件格式：
+
+```text
+event: ready
+data: {"scope":"pool","id":"pol_0123456789abcdef","ts":1764576000000}
+
+event: changed
+data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576010000}
+```
+
+- 只推送“有变化”的通知，不携带明细数据；网页据此按当前筛选条件重新请求查询接口。
+- 拼车池订阅者仅在确实命中该池 `shares` 的事件/观测变化，或池内成员/共享/额度组/池设置变化时收到 `changed`。未共享账号、未共享时段或未贡献共享用量的主机产生的数据绝不会触发拼车池推送。
+- 每 25 秒发送一次注释保活 `: keepalive`。
+
+---
+
+## 站点管理 `/api/v1/site-admin/*`
+
+鉴权：`tokshare_site_admin` Cookie（`POST /api/v1/site-admin/session` 除外）。
+
+### `POST /api/v1/site-admin/session`
+
+请求：`{ "password": "..." }`。校验 UTF-8 长度不超过 72 字节并与 `config.yaml` 的 bcrypt hash 匹配；失败计入 IP 鉴权失败限流（10 次/分钟）。成功返回 `200` `{ "authenticated": true }` 并下发 `tokshare_site_admin` Cookie。
+
+### `GET /api/v1/site-admin/session`
+
+返回 `200` `{ "authenticated": true }`（未登录返回 `401`）。
+
+### `DELETE /api/v1/site-admin/session`
+
+注销站点管理员会话。响应 `204`。
+
+### `GET /api/v1/site-admin/overview`
+
+返回全站汇总统计（仅计数，不暴露任何个人明细或内容）：
+
+```json
+{
+  "users_total": 10,
+  "users_disabled": 1,
+  "pools_total": 3,
+  "pools_disabled": 0,
+  "hosts_total": 18,
+  "events_total": 42000,
+  "self_register": true
+}
+```
+
+### `GET /api/v1/site-admin/settings` / `PATCH /api/v1/site-admin/settings`
+
+读取或更新站点运行开关（原子写回 `config.yaml`）：
+
+请求/响应：
+
+```json
+{
+  "self_register": true
+}
+```
+
+### `GET /api/v1/site-admin/users`
+
+列出全站个人空间摘要（`id`、`name`、`created_at`、`disabled_at`、`host_count`、`event_count`）。
+
+### `POST /api/v1/site-admin/users/{id}/disable` / `enable`
+
+停用或重新启用个人空间。停用后该空间的上报与会话立即失效。响应 `200` 返回更新后的空间摘要。
+
+### `GET /api/v1/site-admin/pools`
+
+列出全站拼车池摘要（`id`、`name`、`created_at`、`disabled_at`、`member_count`）。
+
+### `POST /api/v1/site-admin/pools/{id}/disable` / `enable`
+
+停用或重新启用拼车池。停用后该池的会话与池读取立即失效。响应 `200` 返回更新后的池摘要。
+
+### `GET /api/v1/site-admin/prices`
+
+列出全部价格规则（含已配置与历史生效规则）。
+
+### `POST /api/v1/site-admin/prices`
+
+新增站点价格规则。`scope` 固定为 `"site"`。
+
+请求：
+
+```json
+{
+  "model_pattern": "claude-sonnet-4-5",
+  "effective_from": 1735689600000,
+  "input_per_mtok": 3.0,
+  "cache_read_per_mtok": 0.3,
+  "cache_write_5m_per_mtok": 3.75,
+  "cache_write_1h_per_mtok": 6.0,
+  "output_per_mtok": 15.0,
+  "long_context_threshold": 200000,
+  "long_input_per_mtok": 6.0,
+  "long_cache_read_per_mtok": 0.6,
+  "long_cache_write_5m_per_mtok": 7.5,
+  "long_cache_write_1h_per_mtok": 12.0,
+  "long_output_per_mtok": 22.5,
+  "source_url": "https://example.invalid/pricing"
+}
+```
+
+响应 `201`：返回创建的价格规则对象。
+
+### `PUT /api/v1/site-admin/prices/{id}`
+
+更新指定价格规则。响应 `200` 返回更新后的对象。
+
+### `DELETE /api/v1/site-admin/prices/{id}`
+
+删除指定价格规则。响应 `204`。
+
+---
+
+## 静态下载与网页
+
+- `GET /download/*`：无需鉴权，从服务端 `download_dir`（默认 `<data_dir>/downloads`）提供安装包与签名清单的只读静态文件服务；禁止目录穿越与目录列表。
+- 其余非 `/api/*`、非 `/download/*` 路径：由内嵌 `web/dist` 提供静态资源；未命中静态文件时回退至 `index.html`（SPA 路由）。
