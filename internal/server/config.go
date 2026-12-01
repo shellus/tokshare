@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -599,7 +600,9 @@ func (cm *ConfigManager) acquireLock() (func(), error) {
 				_ = os.Remove(lockPath)
 			}, nil
 		}
-		if !errors.Is(err, os.ErrExist) {
+		// Windows 上锁文件处于待删除状态时，重新创建返回“拒绝访问”而非“已存在”，须等待重试。
+		pendingDelete := runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission)
+		if !errors.Is(err, os.ErrExist) && (!pendingDelete || time.Now().After(deadline)) {
 			return nil, fmt.Errorf("config: 无法获取配置锁: %w", err)
 		}
 		// 检查是否为失效/陈旧锁。
