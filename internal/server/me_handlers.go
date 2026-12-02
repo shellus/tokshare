@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -505,15 +506,17 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	var id, name, pwHash string
 	var username sql.NullString
 	var createdAt int64
-	var hostCount, poolCount, unsharedCount, unknownCount int
+	var hostCount, poolCount, unsharedCount, unknownCount, invalidAssignCount, invalidManualEventsCount int
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT u.id, u.name, u.username, u.password_hash, u.created_at,
 			(SELECT COUNT(*) FROM hosts h WHERE h.user_id = u.id),
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.user_id = u.id AND pm.left_at IS NULL),
 			(SELECT COUNT(*) FROM accounts a WHERE a.user_id = u.id AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.account_id = a.id)),
-			(SELECT COUNT(*) FROM events e WHERE e.user_id = u.id AND e.deleted = 0 AND e.account_id IS NULL)
+			(SELECT COUNT(*) FROM events e LEFT JOIN accounts a ON a.id = e.account_id WHERE e.user_id = u.id AND e.deleted = 0 AND `+poolread.EffectiveUnknownEventSQL("e", "a")+`),
+			(SELECT COUNT(*) FROM account_assignments aa JOIN accounts a ON a.id = aa.account_id WHERE aa.user_id = u.id AND NOT `+poolread.ClientAccountMatchSQL("aa.client", "a.provider", "a.kind")+`),
+			(SELECT COUNT(*) FROM events e LEFT JOIN accounts a ON a.id = e.account_id WHERE e.user_id = u.id AND e.deleted = 0 AND `+poolread.InvalidManualEventSQL("e", "a")+`)
 		FROM users u WHERE u.id = ?
-	`, userID).Scan(&id, &name, &username, &pwHash, &createdAt, &hostCount, &poolCount, &unsharedCount, &unknownCount)
+	`, userID).Scan(&id, &name, &username, &pwHash, &createdAt, &hostCount, &poolCount, &unsharedCount, &unknownCount, &invalidAssignCount, &invalidManualEventsCount)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取个人空间信息失败")
 		return
@@ -523,6 +526,8 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 	resp["pool_count"] = poolCount
 	resp["unshared_new_accounts_count"] = unsharedCount
 	resp["unknown_events_count"] = unknownCount
+	resp["invalid_assignments_count"] = invalidAssignCount
+	resp["invalid_manual_events_count"] = invalidManualEventsCount
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -870,9 +875,9 @@ func (s *Server) buildPersonalWhere(userID string, r *http.Request) (string, []a
 	}
 	if accParam := strings.TrimSpace(r.URL.Query().Get("account_id")); accParam != "" {
 		if accParam == "unknown" {
-			conds = append(conds, "e.account_id IS NULL")
+			conds = append(conds, poolread.EffectiveUnknownEventSQL("e", "a"))
 		} else if aid, err := strconv.ParseInt(accParam, 10, 64); err == nil {
-			conds = append(conds, "e.account_id = ?")
+			conds = append(conds, "e.account_id = ? AND "+poolread.ValidEventAttributionSQL("e", "a"))
 			args = append(args, aid)
 		}
 	}
@@ -898,7 +903,7 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT e.effective_ts, e.host_id, COALESCE(h.hostname, ''),
 			e.client, e.account_id, COALESCE(a.account_key, ''), COALESCE(a.label, 'unknown'),
-			COALESCE(a.provider, ''), COALESCE(a.kind, ''),
+			COALESCE(a.provider, ''), COALESCE(a.kind, ''), e.account_confidence,
 			e.model,
 			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
@@ -940,18 +945,25 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var effTS int64
-		var hostID, hostname, client, accKey, accLabel, provider, kind, mod string
+		var hostID, hostname, client, accKey, accLabel, provider, kind, conf, mod string
 		var accID sql.NullInt64
 		var tok model.Tokens
 		if err := rows.Scan(
 			&effTS, &hostID, &hostname,
-			&client, &accID, &accKey, &accLabel, &provider, &kind,
+			&client, &accID, &accKey, &accLabel, &provider, &kind, &conf,
 			&mod,
 			&tok.Input, &tok.CacheRead, &tok.CacheWrite5m,
 			&tok.CacheWrite1h, &tok.Output, &tok.Reasoning,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描总览失败")
 			return
+		}
+		if !poolread.IsValidEventAttribution(model.Client(client), accID.Valid, model.Confidence(conf), model.Provider(provider), model.AccountKind(kind)) {
+			accID = sql.NullInt64{}
+			accKey = ""
+			accLabel = "unknown"
+			provider = ""
+			kind = ""
 		}
 		pr := pricer.PriceEvent(mod, effTS, tok, prices)
 		summary.Add(tok, pr)
@@ -1081,7 +1093,11 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 
 	where, args := s.buildPersonalWhere(userID, r)
 	var total int64
-	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM events e WHERE `+where, args...).Scan(&total); err != nil {
+	if err := s.readDB.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM events e
+		LEFT JOIN accounts a ON a.id = e.account_id
+		WHERE `+where, args...).Scan(&total); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "统计事件总数失败")
 		return
 	}
@@ -1127,7 +1143,14 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描事件明细失败")
 			return
 		}
-		if accID.Valid {
+		if !poolread.IsValidEventAttribution(ev.Client, accID.Valid, model.Confidence(ev.Confidence), model.Provider(ev.Provider), model.AccountKind(ev.Kind)) {
+			ev.AccountID = nil
+			ev.AccountKey = ""
+			ev.AccountLabel = "unknown"
+			ev.Provider = ""
+			ev.Kind = ""
+			ev.Confidence = string(model.ConfidenceUnknown)
+		} else if accID.Valid {
 			v := accID.Int64
 			ev.AccountID = &v
 		}
@@ -1281,12 +1304,13 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 		clientSets := make(map[int64]map[string]bool, len(accounts))
 		poolSets := make(map[int64]map[string]bool, len(accounts))
 
-		// 1. 从全部未删除事件汇总用过的客户端与最近使用时间。
+		// 1. 从全部有效归属的未删除事件汇总用过的客户端与最近使用时间（排除已失效的错配 manual 事件）。
 		cRows, err := s.readDB.QueryContext(ctx, `
-			SELECT account_id, client, MAX(effective_ts)
-			FROM events
-			WHERE user_id = ? AND deleted = 0 AND account_id IS NOT NULL
-			GROUP BY account_id, client
+			SELECT e.account_id, e.client, MAX(e.effective_ts)
+			FROM events e
+			JOIN accounts a ON a.id = e.account_id
+			WHERE e.user_id = ? AND e.deleted = 0 AND `+poolread.ValidEventAttributionSQL("e", "a")+`
+			GROUP BY e.account_id, e.client
 		`, userID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号客户端失败")
@@ -1371,11 +1395,12 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		since7d := s.now().UnixMilli() - 7*24*3600*1000
 		uRows, err := s.readDB.QueryContext(ctx, `
-			SELECT account_id, effective_ts, model,
-				input_tokens, cache_read_tokens, cache_write_5m_tokens,
-				cache_write_1h_tokens, output_tokens, reasoning_tokens
-			FROM events
-			WHERE user_id = ? AND deleted = 0 AND account_id IS NOT NULL AND effective_ts >= ?
+			SELECT e.account_id, e.effective_ts, e.model,
+				e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+				e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
+			FROM events e
+			JOIN accounts a ON a.id = e.account_id
+			WHERE e.user_id = ? AND e.deleted = 0 AND `+poolread.ValidEventAttributionSQL("e", "a")+` AND e.effective_ts >= ?
 		`, userID, since7d)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号近期用量失败")
@@ -1569,7 +1594,7 @@ func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from
 		return nil, err
 	}
 
-	// 3. 个人全部未删除已归属事件。
+	// 3. 个人全部未删除且归属有效的已归属事件（排除已失效的错配 manual 事件）。
 	eRows, err := s.readDB.QueryContext(ctx, `
 		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
 			e.host_id, e.client, e.client_version, e.parser_version,
@@ -1578,7 +1603,7 @@ func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
 		FROM events e
 		JOIN accounts a ON a.id = e.account_id
-		WHERE e.user_id = ? AND e.deleted = 0 AND e.account_id IS NOT NULL
+		WHERE e.user_id = ? AND e.deleted = 0 AND `+poolread.ValidEventAttributionSQL("e", "a")+`
 		ORDER BY e.effective_ts ASC, e.id ASC
 	`, userID)
 	if err != nil {
@@ -1737,6 +1762,34 @@ func (s *Server) handleMeCycles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func clientDisplayName(c model.Client) string {
+	switch c {
+	case model.ClientAntigravityCLI:
+		return "Antigravity CLI"
+	case model.ClientAntigravityApp:
+		return "Antigravity App"
+	case model.ClientCodex:
+		return "Codex"
+	case model.ClientClaudeCode:
+		return "Claude Code"
+	default:
+		return string(c)
+	}
+}
+
+func providerDisplayName(p model.Provider) string {
+	switch p {
+	case model.ProviderGoogle:
+		return "Google"
+	case model.ProviderOpenAI:
+		return "OpenAI"
+	case model.ProviderAnthropic:
+		return "Anthropic"
+	default:
+		return string(p)
+	}
+}
+
 func (s *Server) handleListAssignments(w http.ResponseWriter, r *http.Request) {
 	userID, _, ok := s.authPersonal(w, r)
 	if !ok {
@@ -1756,17 +1809,19 @@ func (s *Server) handleListAssignments(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	type item struct {
-		ID           int64  `json:"id"`
-		HostID       string `json:"host_id"`
-		Client       string `json:"client"`
-		ValidFrom    int64  `json:"valid_from"`
-		ValidTo      int64  `json:"valid_to"`
-		AccountID    int64  `json:"account_id"`
-		AccountKey   string `json:"account_key"`
-		AccountLabel string `json:"account_label"`
-		Provider     string `json:"provider"`
-		Kind         string `json:"kind"`
-		CreatedAt    int64  `json:"created_at"`
+		ID            int64  `json:"id"`
+		HostID        string `json:"host_id"`
+		Client        string `json:"client"`
+		ValidFrom     int64  `json:"valid_from"`
+		ValidTo       int64  `json:"valid_to"`
+		AccountID     int64  `json:"account_id"`
+		AccountKey    string `json:"account_key"`
+		AccountLabel  string `json:"account_label"`
+		Provider      string `json:"provider"`
+		Kind          string `json:"kind"`
+		CreatedAt     int64  `json:"created_at"`
+		Valid         bool   `json:"valid"`
+		InvalidReason string `json:"invalid_reason,omitempty"`
 	}
 	out := make([]item, 0)
 	for rows.Next() {
@@ -1775,6 +1830,8 @@ func (s *Server) handleListAssignments(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描归属规则失败")
 			return
 		}
+		it.InvalidReason = poolread.AssignmentInvalidReason(model.Client(it.Client), model.Provider(it.Provider), model.AccountKind(it.Kind))
+		it.Valid = it.InvalidReason == ""
 		out = append(out, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"assignments": out})
@@ -1814,6 +1871,21 @@ func (s *Server) handleCreateAssignment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询账号失败")
 		return
 	}
+	if reason := poolread.AssignmentInvalidReason(req.Client, model.Provider(accProvider), model.AccountKind(accKind)); reason != "" {
+		switch reason {
+		case "provider_mismatch":
+			writeError(w, http.StatusBadRequest, "provider_mismatch",
+				fmt.Sprintf("账号厂商不匹配：%s 仅支持 %s 账号，不能指定给 %s 账号",
+					clientDisplayName(req.Client), providerDisplayName(req.Client.Provider()), providerDisplayName(model.Provider(accProvider))))
+		case "api_not_supported":
+			writeError(w, http.StatusBadRequest, "provider_mismatch",
+				fmt.Sprintf("%s 不支持 API 类型账号，请选择 %s 登录账号",
+					clientDisplayName(req.Client), providerDisplayName(req.Client.Provider())))
+		default:
+			writeError(w, http.StatusBadRequest, "provider_mismatch", "账号与所选客户端不匹配")
+		}
+		return
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1832,13 +1904,26 @@ func (s *Server) handleCreateAssignment(w http.ResponseWriter, r *http.Request) 
 	}
 	assignID, _ := res.LastInsertId()
 
-	// 只作用于 account_confidence = 'unknown' 的事件。
+	// 作用于 account_confidence = 'unknown' 的事件，以及因存量厂商/类型错配已失效的 manual 事件（按 unknown 处理，可重新指定）。
 	upd, err := tx.ExecContext(ctx, `
 		UPDATE events
 		SET account_id = ?, account_confidence = 'manual'
 		WHERE user_id = ? AND host_id = ? AND client = ?
-			AND account_confidence = 'unknown'
 			AND effective_ts >= ? AND effective_ts < ?
+			AND (
+				account_confidence = 'unknown'
+				OR (
+					account_confidence = 'manual'
+					AND (
+						account_id IS NULL
+						OR NOT EXISTS (
+							SELECT 1 FROM accounts a
+							WHERE a.id = events.account_id
+								AND `+poolread.ClientAccountMatchSQL("events.client", "a.provider", "a.kind")+`
+						)
+					)
+				)
+			)
 	`, req.AccountID, userID, req.HostID, string(req.Client), req.ValidFrom, req.ValidTo)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新未知用量失败")
@@ -1875,6 +1960,7 @@ func (s *Server) handleCreateAssignment(w http.ResponseWriter, r *http.Request) 
 			"provider":      accProvider,
 			"kind":          accKind,
 			"created_at":    now,
+			"valid":         true,
 		},
 		"updated_events": updatedEvents,
 	})
@@ -1920,7 +2006,7 @@ func (s *Server) handleDeleteAssignment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "删除归属规则失败")
 		return
 	}
-	// 将不再命中任何其他手动规则的 manual 事件还原为 unknown（不动已提升为 inferred/exact 的事件）。
+	// 将不再命中任何其他有效手动规则的 manual 事件还原为 unknown（不动已提升为 inferred/exact 的事件）。
 	_, err = tx.ExecContext(ctx, `
 		UPDATE events
 		SET account_id = NULL, account_confidence = 'unknown'
@@ -1929,11 +2015,13 @@ func (s *Server) handleDeleteAssignment(w http.ResponseWriter, r *http.Request) 
 			AND effective_ts >= ? AND effective_ts < ?
 			AND NOT EXISTS (
 				SELECT 1 FROM account_assignments aa
+				JOIN accounts a ON a.id = aa.account_id
 				WHERE aa.user_id = events.user_id
 					AND aa.host_id = events.host_id
 					AND aa.client = events.client
 					AND events.effective_ts >= aa.valid_from
 					AND events.effective_ts < aa.valid_to
+					AND `+poolread.ClientAccountMatchSQL("aa.client", "a.provider", "a.kind")+`
 			)
 	`, userID, hostID, client, accID, vf, vt)
 	if err != nil {

@@ -641,11 +641,7 @@ func (s *Server) loadSitePrices(ctx context.Context) ([]PriceRule, error) {
 }
 
 func isValidClient(c model.Client) bool {
-	switch c {
-	case model.ClientAntigravityCLI, model.ClientAntigravityApp, model.ClientCodex, model.ClientClaudeCode:
-		return true
-	}
-	return false
+	return c.Provider() != ""
 }
 
 func isValidProvider(p model.Provider) bool {

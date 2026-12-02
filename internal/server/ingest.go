@@ -19,6 +19,7 @@ import (
 
 	"tokshare/internal/model"
 	"tokshare/internal/protocol"
+	"tokshare/internal/server/poolread"
 )
 
 const (
@@ -187,22 +188,24 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Upsert 本批引用的账号，并装载该用户已有账号映射。
+	// 3. Upsert 本批引用的账号，并装载该用户已有账号映射（含 provider/kind 用于归属校验）。
 	accountIDs := map[string]int64{}
-	accRows, err := tx.QueryContext(ctx, `SELECT id, account_key FROM accounts WHERE user_id = ?`, userID)
+	accountInfo := map[string]ingestedAccount{}
+	accRows, err := tx.QueryContext(ctx, `SELECT id, account_key, provider, kind FROM accounts WHERE user_id = ?`, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询账号失败")
 		return
 	}
 	for accRows.Next() {
 		var id int64
-		var key string
-		if err := accRows.Scan(&id, &key); err != nil {
+		var key, prov, kind string
+		if err := accRows.Scan(&id, &key, &prov, &kind); err != nil {
 			accRows.Close()
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描账号失败")
 			return
 		}
 		accountIDs[key] = id
+		accountInfo[key] = ingestedAccount{id: id, provider: model.Provider(prov), kind: model.AccountKind(kind)}
 	}
 	accRows.Close()
 
@@ -239,10 +242,11 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			}
 			id, _ := res.LastInsertId()
 			accountIDs[key] = id
+			accountInfo[key] = ingestedAccount{id: id, provider: acc.Provider, kind: acc.Kind}
 		}
 	}
 
-	// 预加载该主机已有的未知用量手动指定规则，供新入库的 unknown 事件自动应用。
+	// 预加载该主机已有的有效未知用量手动指定规则（过滤掉存量厂商/类型不匹配的失效规则），供新入库的 unknown 事件自动应用。
 	type assignRule struct {
 		client    string
 		validFrom int64
@@ -252,10 +256,12 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	var hostAssignments []assignRule
 	if len(req.Events) > 0 {
 		arRows, err := tx.QueryContext(ctx, `
-			SELECT client, valid_from, valid_to, account_id
-			FROM account_assignments
-			WHERE user_id = ? AND host_id = ?
-			ORDER BY id DESC
+			SELECT aa.client, aa.valid_from, aa.valid_to, aa.account_id
+			FROM account_assignments aa
+			JOIN accounts a ON a.id = aa.account_id
+			WHERE aa.user_id = ? AND aa.host_id = ?
+				AND `+poolread.ClientAccountMatchSQL("aa.client", "a.provider", "a.kind")+`
+			ORDER BY aa.id DESC
 		`, userID, hostID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "读取归属规则失败")
@@ -315,7 +321,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 	// 4. 逐条处理事件：合法且在配额内的新事件与所有既有事件更新照常落库；
 	//    永久被拒事件记入带时间戳的 rejected_events；配额超出事件以 Retryable=true 返回且绝不记入 rejected_events。
 	for i, ev := range req.Events {
-		reason := validateEvent(ev, accountIDs)
+		reason := validateEvent(ev, accountInfo)
 		if reason != "" {
 			rejected = append(rejected, protocol.Reject{Kind: "event", Index: i, Reason: reason})
 			permanentRejected++
@@ -366,10 +372,13 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		var (
 			exID       int64
 			exHostID   string
+			exClient   string
 			exPV       int
 			exDel      int
 			exAccID    sql.NullInt64
 			exConf     string
+			exProvider string
+			exKind     string
 			exEffTS    int64
 			exTok      model.Tokens
 			exModel    string
@@ -377,14 +386,21 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			exClockOff int64
 		)
 		err := tx.QueryRowContext(ctx, `
-			SELECT id, host_id, parser_version, deleted, account_id, account_confidence, effective_ts,
-				input_tokens, cache_read_tokens, cache_write_5m_tokens,
-				cache_write_1h_tokens, output_tokens, reasoning_tokens,
-				model, ts, clock_offset
-			FROM events
-			WHERE user_id = ? AND event_id = ?
+			SELECT e.id, e.host_id, e.client, e.parser_version, e.deleted,
+				e.account_id, e.account_confidence,
+				COALESCE(a.provider, ''), COALESCE(a.kind, ''),
+				e.effective_ts,
+				e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
+				e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens,
+				e.model, e.ts, e.clock_offset
+			FROM events e
+			LEFT JOIN accounts a ON a.id = e.account_id
+			WHERE e.user_id = ? AND e.event_id = ?
 		`, userID, ev.EventID).Scan(
-			&exID, &exHostID, &exPV, &exDel, &exAccID, &exConf, &exEffTS,
+			&exID, &exHostID, &exClient, &exPV, &exDel,
+			&exAccID, &exConf,
+			&exProvider, &exKind,
+			&exEffTS,
 			&exTok.Input, &exTok.CacheRead, &exTok.CacheWrite5m,
 			&exTok.CacheWrite1h, &exTok.Output, &exTok.Reasoning,
 			&exModel, &exTS, &exClockOff,
@@ -480,12 +496,19 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
+		effExAccID := exAccID
+		effExConf := model.Confidence(exConf)
+		if !poolread.IsValidEventAttribution(model.Client(exClient), exAccID.Valid, effExConf, model.Provider(exProvider), model.AccountKind(exKind)) {
+			effExAccID = sql.NullInt64{}
+			effExConf = model.ConfidenceUnknown
+		}
+
 		if ev.ParserVersion > exPV {
 			finalAccID := accID
 			finalConf := conf
-			if finalConf.Rank() < model.Confidence(exConf).Rank() && exAccID.Valid {
-				finalAccID = exAccID
-				finalConf = model.Confidence(exConf)
+			if finalConf.Rank() < effExConf.Rank() && effExAccID.Valid {
+				finalAccID = effExAccID
+				finalConf = effExConf
 			}
 			changed := exDel != delInt || exTok != ev.Tokens || exModel != ev.Model || exTS != ev.TS || exClockOff != ev.ClockOffset
 			_, err = tx.ExecContext(ctx, `
@@ -538,7 +561,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		finalAccID := exAccID
 		finalConf := model.Confidence(exConf)
 		accPromoted := false
-		if accID.Valid && conf.Rank() > finalConf.Rank() {
+		if accID.Valid && conf.Rank() > effExConf.Rank() {
 			finalAccID = accID
 			finalConf = conf
 			accPromoted = true
@@ -734,7 +757,13 @@ func secondsUntilNextUTCDay(nowMs int64) int {
 	return secs
 }
 
-func validateEvent(ev model.Event, accounts map[string]int64) string {
+type ingestedAccount struct {
+	id       int64
+	provider model.Provider
+	kind     model.AccountKind
+}
+
+func validateEvent(ev model.Event, accounts map[string]ingestedAccount) string {
 	if strings.TrimSpace(ev.EventID) == "" || len(ev.EventID) > 256 {
 		return "invalid event_id"
 	}
@@ -755,8 +784,12 @@ func validateEvent(ev model.Event, accounts map[string]int64) string {
 			return "missing account_ref for non-unknown confidence"
 		}
 	} else {
-		if _, ok := accounts[ev.AccountRef]; !ok {
+		acc, ok := accounts[ev.AccountRef]
+		if !ok {
 			return "unknown account_ref"
+		}
+		if ev.Confidence == model.ConfidenceManual && !ev.Client.AcceptsAccount(acc.provider, acc.kind) {
+			return "account provider mismatch"
 		}
 	}
 	if !ev.Deleted {

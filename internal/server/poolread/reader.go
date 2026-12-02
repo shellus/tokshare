@@ -19,10 +19,12 @@ func New(db *sql.DB) *Reader {
 	return &Reader{db: db}
 }
 
-// shareEventFilterSQL 保证只读取落入该池有效共享段内的未删除事件，且多段命中只计一次。
-const shareEventFilterSQL = `
+// shareEventFilterSQL 保证只读取落入该池有效共享段内且归属有效的未删除事件，且多段命中只计一次。
+// 依赖调用方已通过 JOIN accounts a ON a.id = e.account_id 绑定账号元数据；
+// 厂商或类型不匹配的存量 manual 事件视为无效（按 unknown 处理，绝不进入拼车池）。
+var shareEventFilterSQL = `
 	e.deleted = 0
-	AND e.account_id IS NOT NULL
+	AND ` + ValidEventAttributionSQL("e", "a") + `
 	AND EXISTS (
 		SELECT 1 FROM shares s
 		WHERE s.pool_id = ?
@@ -547,6 +549,7 @@ func (r *Reader) Members(ctx context.Context, poolID string, from, to int64, pri
 			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
 		FROM events e
+		JOIN accounts a ON a.id = e.account_id
 		WHERE `+where, whereArgs...)
 	if err != nil {
 		return nil, err
@@ -584,6 +587,7 @@ func (r *Reader) Hosts(ctx context.Context, poolID string, now int64) ([]PoolHos
 			h.pending, h.backfilling,
 			MAX(e.effective_ts) AS last_shared_event_at
 		FROM events e
+		JOIN accounts a ON a.id = e.account_id
 		JOIN hosts h ON h.user_id = e.user_id AND h.host_id = e.host_id
 		LEFT JOIN pool_members pm ON pm.pool_id = ? AND pm.user_id = e.user_id
 		WHERE `+shareEventFilterSQL+`
@@ -1017,10 +1021,11 @@ func (r *Reader) RejectedEvents(ctx context.Context, poolID string, from, to int
 		(re.account_id IS NULL
 			AND EXISTS (
 				SELECT 1 FROM events e
+				JOIN accounts a2 ON a2.id = e.account_id
 				WHERE e.user_id = re.user_id
 					AND e.host_id = re.host_id
 					AND e.deleted = 0
-					AND e.account_id IS NOT NULL
+					AND ` + ValidEventAttributionSQL("e", "a2") + `
 					AND EXISTS (
 						SELECT 1 FROM shares s2
 						WHERE s2.pool_id = ?
@@ -1253,10 +1258,12 @@ func (r *Reader) AffectedPoolsForHost(ctx context.Context, userID, hostID string
 			AND p.disabled_at IS NULL
 			AND EXISTS (
 				SELECT 1 FROM events e
+				JOIN accounts a ON a.id = e.account_id
 				WHERE e.user_id = s.user_id
 					AND e.host_id = ?
 					AND e.account_id = s.account_id
 					AND e.deleted = 0
+					AND `+ValidEventAttributionSQL("e", "a")+`
 					AND e.effective_ts >= s.valid_from
 					AND (s.valid_to IS NULL OR e.effective_ts < s.valid_to)
 			)
