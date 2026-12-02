@@ -1,5 +1,5 @@
-import type { UsageSummary } from '../api/types';
-import { clientLabel, providerLabel } from './format';
+import type { ClientType, ProviderType, UsageSummary } from '../api/types';
+import { clientLabel, formatInt, providerLabel } from './format';
 
 export type AccountKindNormalized = 'login' | 'api' | 'unknown';
 
@@ -465,4 +465,121 @@ export function getAccountShareWarning(
 export function formatModelName(model: string | undefined | null): string {
   const trimmed = (model || '').trim();
   return trimmed || '未知模型';
+}
+
+const CLIENT_PROVIDER_MAP: Record<ClientType, Exclude<ProviderType, ''>> = {
+  'antigravity-cli': 'google',
+  'antigravity-app': 'google',
+  codex: 'openai',
+  'claude-code': 'anthropic',
+};
+
+const API_CAPABLE_CLIENTS = new Set<ClientType>(['codex', 'claude-code']);
+
+/**
+ * 返回客户端对应的唯一提供方（与服务端 model.Client.Provider() 保持一致）。
+ */
+export function clientProvider(client: string | undefined | null): ProviderType {
+  const key = (client || '').trim() as ClientType;
+  return CLIENT_PROVIDER_MAP[key] || '';
+}
+
+/**
+ * 返回客户端是否支持 API 类型账号（与服务端 model.Client.SupportsAPI() 保持一致）。
+ */
+export function clientSupportsApi(client: string | undefined | null): boolean {
+  const key = (client || '').trim() as ClientType;
+  return API_CAPABLE_CLIENTS.has(key);
+}
+
+/**
+ * 判断账号是否可用于指定客户端的手动归属（与服务端 model.Client.AcceptsAccount 保持一致）。
+ */
+export function isAccountCompatibleWithClient(
+  client: string | undefined | null,
+  account: Pick<AccountDisplaySource, 'provider' | 'kind' | 'key' | 'account_key'>,
+): boolean {
+  const expectedProvider = clientProvider(client);
+  if (!expectedProvider) return false;
+  const parsed = parseAccountKey(account.account_key ?? account.key);
+  const provider = normalizeProvider(account.provider) || parsed.provider;
+  if (provider !== expectedProvider) return false;
+  const rawKind = normalizeKind(account.kind);
+  const kind = rawKind !== 'unknown' ? rawKind : parsed.kind;
+  if (kind === 'api' && !clientSupportsApi(client)) return false;
+  return kind === 'login' || kind === 'api';
+}
+
+/**
+ * 过滤出可用于指定客户端手动归属的账号列表。
+ */
+export function filterAccountsForClient<
+  T extends Pick<AccountDisplaySource, 'provider' | 'kind' | 'key' | 'account_key'>,
+>(client: string | undefined | null, accounts: T[]): T[] {
+  return accounts.filter((a) => isAccountCompatibleWithClient(client, a));
+}
+
+export interface NoCompatibleAccountHint {
+  title: string;
+  message: string;
+}
+
+/**
+ * 当所选客户端没有任何厂商匹配的账号时，向用户说明原因与出路。
+ */
+export function getNoCompatibleAccountHint(
+  client: string | undefined | null,
+): NoCompatibleAccountHint {
+  switch ((client || '').trim()) {
+    case 'antigravity-app':
+      return {
+        title: '当前没有可用的 Google 登录账号',
+        message:
+          'Antigravity App 仅支持指定给 Google 登录账号。升级到 v0.1.5+ 并重启 Antigravity App 后，插件会自动识别登录账号；若已通过 Antigravity CLI 上报过 Google 登录账号，也可在此直接指定。',
+      };
+    case 'antigravity-cli':
+      return {
+        title: '当前没有可用的 Google 登录账号',
+        message:
+          'Antigravity CLI 仅支持指定给 Google 登录账号。请确认已登录并运行一次交互式 Antigravity CLI，待客户端通过 statusLine 上报 Google 账号后再进行指定。',
+      };
+    case 'codex':
+      return {
+        title: '当前没有可用的 OpenAI 账号',
+        message:
+          'Codex 仅支持指定给 OpenAI 登录账号或 OpenAI API 账号。请等待客户端识别并上报至少一个 OpenAI 账号后再进行指定。',
+      };
+    case 'claude-code':
+      return {
+        title: '当前没有可用的 Anthropic 账号',
+        message:
+          'Claude Code 仅支持指定给 Anthropic 登录账号或 Anthropic API 账号。请等待客户端识别并上报至少一个 Anthropic 账号后再进行指定。',
+      };
+    default:
+      return {
+        title: '当前没有与该客户端厂商匹配的账号',
+        message: '请等待客户端上报与所选客户端同厂商的账号后再进行手动指定。',
+      };
+  }
+}
+
+/**
+ * 构造个人页关于“存量厂商不匹配 manual 指定已失效”的提示文案；无失效项时返回 null。
+ */
+export function formatInvalidAssignmentsNotice(
+  invalidAssignmentsCount: number | undefined | null,
+  invalidManualEventsCount?: number | undefined | null,
+): string | null {
+  const rules = Math.max(0, Math.round(invalidAssignmentsCount || 0));
+  const events = Math.max(0, Math.round(invalidManualEventsCount || 0));
+  if (rules > 0) {
+    if (events > 0) {
+      return `有 ${formatInt(rules)} 条指定因厂商不匹配已失效，可重新指定（涉及 ${formatInt(events)} 条事件已按未知账号处理，不进入拼车池）。`;
+    }
+    return `有 ${formatInt(rules)} 条指定因厂商不匹配已失效，可重新指定或删除旧规则。`;
+  }
+  if (events > 0) {
+    return `有 ${formatInt(events)} 条指定因厂商不匹配已失效，可重新指定（相关事件已按未知账号处理，不进入拼车池）。`;
+  }
+  return null;
 }

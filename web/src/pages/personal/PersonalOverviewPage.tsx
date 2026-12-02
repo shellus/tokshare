@@ -34,6 +34,7 @@ import {
 import {
   buildAccountMetaMap,
   formatAccountDisplay,
+  formatInvalidAssignmentsNotice,
   formatModelName,
 } from '../../utils/accountLabel';
 import { usePersonalOutlet } from './PersonalLayout';
@@ -172,6 +173,10 @@ export default function PersonalOverviewPage() {
   const onlineHosts = hosts.filter((h) => h.online_status === 'online').length;
   const offlineHosts = hosts.filter((h) => h.online_status === 'offline').length;
   const costDisplay = formatUsageCost(overview?.summary);
+  const invalidAssignmentsNotice = formatInvalidAssignmentsNotice(
+    meProfile?.invalid_assignments_count,
+    meProfile?.invalid_manual_events_count,
+  );
 
   return (
     <div className="page-stack">
@@ -209,6 +214,15 @@ export default function PersonalOverviewPage() {
           </span>
           <Button component={Link} to="/me/shares" variant="default">
             管理共享
+          </Button>
+        </div>
+      )}
+
+      {invalidAssignmentsNotice && (
+        <div className="notice-bar warn" data-testid="invalid-assignments-notice">
+          <span>{invalidAssignmentsNotice}</span>
+          <Button component={Link} to="/me/accounts" variant="default">
+            前往重新指定
           </Button>
         </div>
       )}

@@ -2,9 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   buildAccountDisplayMap,
   buildAccountMetaMap,
+  clientProvider,
+  clientSupportsApi,
+  filterAccountsForClient,
   formatAccountDisplay,
+  formatInvalidAssignmentsNotice,
   formatModelName,
   getAccountShareWarning,
+  getNoCompatibleAccountHint,
+  isAccountCompatibleWithClient,
   parseAccountKey,
   resolveAccountDisplay,
 } from './accountLabel';
@@ -158,5 +164,40 @@ describe('accountLabel & model display helpers', () => {
     expect(formatModelName('')).toBe('未知模型');
     expect(formatModelName('   ')).toBe('未知模型');
     expect(formatModelName('claude-sonnet-4-5')).toBe('claude-sonnet-4-5');
+  });
+
+  it('filters manual assignment accounts strictly by client provider and API support', () => {
+    expect(clientProvider('antigravity-cli')).toBe('google');
+    expect(clientProvider('antigravity-app')).toBe('google');
+    expect(clientProvider('codex')).toBe('openai');
+    expect(clientProvider('claude-code')).toBe('anthropic');
+    expect(clientSupportsApi('antigravity-app')).toBe(false);
+    expect(clientSupportsApi('antigravity-cli')).toBe(false);
+    expect(clientSupportsApi('codex')).toBe(true);
+    expect(clientSupportsApi('claude-code')).toBe(true);
+
+    const accounts = [
+      { id: 1, key: 'login|google|g@example.invalid|', provider: 'google', kind: 'login' as const },
+      { id: 2, key: 'api|https://g-api.example.invalid/v1|', provider: 'google', kind: 'api' as const },
+      { id: 3, key: 'login|openai|o@example.invalid|', provider: 'openai', kind: 'login' as const },
+      { id: 4, key: 'api|https://router.example.invalid/v1|', provider: 'openai', kind: 'api' as const },
+      { id: 5, key: 'login|anthropic|a@example.invalid|', provider: 'anthropic', kind: 'login' as const },
+      { id: 6, key: 'api|https://anth.example.invalid/v1|', provider: 'anthropic', kind: 'api' as const },
+    ];
+
+    expect(filterAccountsForClient('antigravity-app', accounts).map((a) => a.id)).toEqual([1]);
+    expect(filterAccountsForClient('antigravity-cli', accounts).map((a) => a.id)).toEqual([1]);
+    expect(filterAccountsForClient('codex', accounts).map((a) => a.id)).toEqual([3, 4]);
+    expect(filterAccountsForClient('claude-code', accounts).map((a) => a.id)).toEqual([5, 6]);
+    expect(isAccountCompatibleWithClient('antigravity-app', accounts[3])).toBe(false);
+
+    const appHint = getNoCompatibleAccountHint('antigravity-app');
+    expect(appHint.message).toContain('v0.1.5+');
+    expect(appHint.message).toContain('Antigravity App');
+
+    expect(formatInvalidAssignmentsNotice(0, 0)).toBeNull();
+    expect(formatInvalidAssignmentsNotice(1, 3370)).toContain('有 1 条指定因厂商不匹配已失效，可重新指定');
+    expect(formatInvalidAssignmentsNotice(1, 3370)).toContain('3,370');
+    expect(formatInvalidAssignmentsNotice(2, 0)).toContain('有 2 条指定因厂商不匹配已失效，可重新指定');
   });
 });

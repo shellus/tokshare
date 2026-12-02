@@ -42,6 +42,8 @@ export interface MeProfile {
   pool_count: number;
   unshared_new_accounts_count: number;
   unknown_events_count: number;
+  invalid_assignments_count?: number;
+  invalid_manual_events_count?: number;
 }
 
 export interface MeKeyResponse {
@@ -241,6 +243,8 @@ export interface AccountAssignment {
   provider?: string;
   kind?: string;
   created_at: number;
+  valid?: boolean;
+  invalid_reason?: string;
 }
 
 export interface CreateAssignmentResponse {

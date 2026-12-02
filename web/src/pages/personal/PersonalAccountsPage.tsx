@@ -17,7 +17,10 @@ import {
 } from '../../utils/format';
 import {
   buildAccountMetaMap,
+  filterAccountsForClient,
   formatAccountDisplay,
+  formatInvalidAssignmentsNotice,
+  getNoCompatibleAccountHint,
 } from '../../utils/accountLabel';
 import { quotaPoolLabel } from '../../utils/quotaPool';
 import { usePersonalOutlet } from './PersonalLayout';
@@ -65,7 +68,6 @@ export default function PersonalAccountsPage() {
       setHosts(hsts);
       setAssignments(assignRes.assignments || []);
       setHostId((prev) => prev || hsts[0]?.host_id || '');
-      setAccountId((prev) => prev || (accs[0] ? String(accs[0].id) : ''));
     } catch (err) {
       setError(err);
     } finally {
@@ -143,6 +145,34 @@ export default function PersonalAccountsPage() {
     for (const a of accounts) map[String(a.id)] = a;
     return map;
   }, [accounts]);
+
+  const compatibleAccounts = useMemo(
+    () => filterAccountsForClient(client, accounts),
+    [client, accounts],
+  );
+  const noCompatibleHint = useMemo(() => getNoCompatibleAccountHint(client), [client]);
+
+  useEffect(() => {
+    setAccountId((prev) => {
+      if (prev && compatibleAccounts.some((a) => String(a.id) === prev)) {
+        return prev;
+      }
+      return compatibleAccounts[0] ? String(compatibleAccounts[0].id) : '';
+    });
+  }, [compatibleAccounts]);
+
+  const invalidRuleCount = useMemo(
+    () =>
+      Math.max(
+        meProfile?.invalid_assignments_count ?? 0,
+        assignments.filter((r) => r.valid === false).length,
+      ),
+    [meProfile?.invalid_assignments_count, assignments],
+  );
+  const invalidAssignmentsNotice = useMemo(
+    () => formatInvalidAssignmentsNotice(invalidRuleCount, meProfile?.invalid_manual_events_count),
+    [invalidRuleCount, meProfile?.invalid_manual_events_count],
+  );
 
   return (
     <div className="page-stack">
@@ -346,69 +376,95 @@ export default function PersonalAccountsPage() {
             </div>
 
             <div className="panel-body-stack">
-              {hosts.length === 0 || accounts.length === 0 ? (
+              {invalidAssignmentsNotice && (
+                <div className="notice-bar warn" data-testid="invalid-assignments-notice">
+                  <span>{invalidAssignmentsNotice}</span>
+                </div>
+              )}
+
+              {hosts.length === 0 ? (
                 <EmptyState
                   title="暂无法创建归属规则"
-                  description="需要至少有一台已上报的主机和一个已知账号后，才能将未知用量指定给对应账号。"
+                  description="需要至少有一台已上报的主机后，才能将未知用量指定给对应厂商的账号。"
                 />
               ) : (
-                <form onSubmit={handleAssignSubmit} className="form-grid">
-                  <Select
-                    label="主机"
-                    data={hosts.map((h) => ({ value: h.host_id, label: h.hostname || h.host_id }))}
-                    value={hostId}
-                    onChange={(v) => setHostId(v ?? '')}
-                    allowDeselect={false}
-                  />
-                  <Select
-                    label="客户端"
-                    data={[
-                      { value: 'antigravity-cli', label: 'Antigravity CLI' },
-                      { value: 'antigravity-app', label: 'Antigravity App' },
-                      { value: 'codex', label: 'Codex' },
-                      { value: 'claude-code', label: 'Claude Code' },
-                    ]}
-                    value={client}
-                    onChange={(v) => setClient(v ?? 'claude-code')}
-                    allowDeselect={false}
-                  />
-                  <Select
-                    label="指定给账号"
-                    data={accounts.map((a) => ({
-                      value: String(a.id),
-                      label: formatAccountDisplay(a, accountMetaMap),
-                    }))}
-                    value={accountId}
-                    onChange={(v) => setAccountId(v ?? '')}
-                    allowDeselect={false}
-                    searchable
-                    renderOption={({ option }) => {
-                      const acc = accountById[option.value];
-                      return acc ? (
-                        <AccountSelectOption account={acc} metaMap={accountMetaMap} />
-                      ) : (
-                        option.label
-                      );
-                    }}
-                  />
-                  <TextInput
-                    label="开始时间（本地）"
-                    type="datetime-local"
-                    value={fromLocal}
-                    onChange={(e) => setFromLocal(e.currentTarget.value)}
-                  />
-                  <TextInput
-                    label="结束时间（本地）"
-                    type="datetime-local"
-                    value={toLocal}
-                    onChange={(e) => setToLocal(e.currentTarget.value)}
-                  />
-                  <div>
-                    <Button type="submit" loading={submitting} fullWidth>
-                      应用归属规则
-                    </Button>
-                  </div>
-                </form>
+                <>
+                  <form onSubmit={handleAssignSubmit} className="form-grid">
+                    <Select
+                      label="主机"
+                      data={hosts.map((h) => ({ value: h.host_id, label: h.hostname || h.host_id }))}
+                      value={hostId}
+                      onChange={(v) => setHostId(v ?? '')}
+                      allowDeselect={false}
+                    />
+                    <Select
+                      label="客户端"
+                      data={[
+                        { value: 'antigravity-cli', label: 'Antigravity CLI' },
+                        { value: 'antigravity-app', label: 'Antigravity App' },
+                        { value: 'codex', label: 'Codex' },
+                        { value: 'claude-code', label: 'Claude Code' },
+                      ]}
+                      value={client}
+                      onChange={(v) => setClient(v ?? 'claude-code')}
+                      allowDeselect={false}
+                    />
+                    <Select
+                      label="指定给账号"
+                      placeholder={
+                        compatibleAccounts.length === 0 ? '暂无厂商匹配的账号' : '选择账号'
+                      }
+                      disabled={compatibleAccounts.length === 0}
+                      data={compatibleAccounts.map((a) => ({
+                        value: String(a.id),
+                        label: formatAccountDisplay(a, accountMetaMap),
+                      }))}
+                      value={accountId}
+                      onChange={(v) => setAccountId(v ?? '')}
+                      allowDeselect={false}
+                      searchable
+                      renderOption={({ option }) => {
+                        const acc = accountById[option.value];
+                        return acc ? (
+                          <AccountSelectOption account={acc} metaMap={accountMetaMap} />
+                        ) : (
+                          option.label
+                        );
+                      }}
+                    />
+                    <TextInput
+                      label="开始时间（本地）"
+                      type="datetime-local"
+                      value={fromLocal}
+                      onChange={(e) => setFromLocal(e.currentTarget.value)}
+                    />
+                    <TextInput
+                      label="结束时间（本地）"
+                      type="datetime-local"
+                      value={toLocal}
+                      onChange={(e) => setToLocal(e.currentTarget.value)}
+                    />
+                    <div>
+                      <Button
+                        type="submit"
+                        loading={submitting}
+                        disabled={compatibleAccounts.length === 0 || !accountId}
+                        fullWidth
+                      >
+                        应用归属规则
+                      </Button>
+                    </div>
+                  </form>
+
+                  {compatibleAccounts.length === 0 && (
+                    <div className="notice-bar info" data-testid="no-compatible-account-hint">
+                      <div>
+                        <div className="text-strong">{noCompatibleHint.title}</div>
+                        <div className="text-secondary">{noCompatibleHint.message}</div>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
 
               {formMsg && (
@@ -445,6 +501,17 @@ export default function PersonalAccountsPage() {
                               provider: r.provider,
                               kind: r.kind,
                             };
+                            const invalid = r.valid === false;
+                            const invalidBadge = invalid ? (
+                              <span
+                                className="status-pill offline"
+                                data-testid="assignment-invalid-badge"
+                              >
+                                {r.invalid_reason === 'api_not_supported'
+                                  ? '已失效 · 不支持 API'
+                                  : '已失效 · 厂商不匹配'}
+                              </span>
+                            ) : undefined;
                             return (
                               <tr key={r.id}>
                                 <td className="mono">
@@ -455,7 +522,11 @@ export default function PersonalAccountsPage() {
                                   {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
                                 </td>
                                 <td>
-                                  <AccountDisplay account={accSrc} metaMap={accountMetaMap} />
+                                  <AccountDisplay
+                                    account={accSrc}
+                                    metaMap={accountMetaMap}
+                                    extraBadges={invalidBadge}
+                                  />
                                 </td>
                                 <td className="nowrap mono text-caption">
                                   {formatDateTime(r.created_at)}
@@ -468,7 +539,7 @@ export default function PersonalAccountsPage() {
                                     leftSection={<Trash2 size={15} />}
                                     onClick={() => void handleDeleteAssignment(r.id)}
                                   >
-                                    删除并还原
+                                    {invalid ? '删除失效规则' : '删除并还原'}
                                   </Button>
                                 </td>
                               </tr>
@@ -487,10 +558,25 @@ export default function PersonalAccountsPage() {
                           provider: r.provider,
                           kind: r.kind,
                         };
+                        const invalid = r.valid === false;
+                        const invalidBadge = invalid ? (
+                          <span
+                            className="status-pill offline"
+                            data-testid="assignment-invalid-badge"
+                          >
+                            {r.invalid_reason === 'api_not_supported'
+                              ? '已失效 · 不支持 API'
+                              : '已失效 · 厂商不匹配'}
+                          </span>
+                        ) : undefined;
                         return (
                           <div key={r.id} className="mobile-stack-item">
                             <div className="mobile-stack-head">
-                              <AccountDisplay account={accSrc} metaMap={accountMetaMap} />
+                              <AccountDisplay
+                                account={accSrc}
+                                metaMap={accountMetaMap}
+                                extraBadges={invalidBadge}
+                              />
                               <Button
                                 variant="subtle"
                                 color="red"
