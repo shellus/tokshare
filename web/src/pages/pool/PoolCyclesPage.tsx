@@ -25,6 +25,7 @@ import {
 } from '../../utils/format';
 import { getMemberColor } from '../../utils/memberColors';
 import { usePoolOutlet } from './PoolLayout';
+import { quotaPoolLabel } from '../../utils/quotaPool';
 
 const DEFAULT_CAVEAT = '若有人从始至终漏报固定比例，K 会被同比压低，未上报缺口 G 无法发现。';
 
@@ -184,7 +185,7 @@ export default function PoolCyclesPage() {
           label="额度池"
           data={[
             { value: '', label: '全部额度池' },
-            ...poolNamesInCycles.map((p) => ({ value: p, label: p })),
+            ...poolNamesInCycles.map((p) => ({ value: p, label: quotaPoolLabel(p) })),
           ]}
           value={filters.quota_pool}
           onChange={(v) => setFilters({ quota_pool: v ?? '' })}
@@ -428,7 +429,7 @@ function CycleDetailPanel({
       <div className="panel-header">
         <div className="action-row">
           <h2 className="panel-title">{cycleGroupTitle}</h2>
-          <span className="status-pill neutral mono">{cycle.quota_pool}</span>
+          <span className="status-pill neutral" title={cycle.quota_pool}>{quotaPoolLabel(cycle.quota_pool)}</span>
           {cycle.provider && (
             <span className="text-caption">{providerLabel(cycle.provider)}</span>
           )}

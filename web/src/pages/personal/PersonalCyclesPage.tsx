@@ -26,6 +26,7 @@ import {
   tokensTotal,
 } from '../../utils/format';
 import { usePersonalOutlet } from './PersonalLayout';
+import { quotaPoolLabel } from '../../utils/quotaPool';
 
 const CYCLES_SCHEMA = {
   defaults: {
@@ -148,7 +149,7 @@ export default function PersonalCyclesPage() {
                     <div className="panel-header">
                       <div className="action-row">
                         <h2 className="panel-title">{groupLabel}</h2>
-                        <span className="status-pill neutral mono">{cyc.quota_pool}</span>
+                        <span className="status-pill neutral" title={cyc.quota_pool}>{quotaPoolLabel(cyc.quota_pool)}</span>
                         {cyc.provider && (
                           <span className="text-caption">{providerLabel(cyc.provider)}</span>
                         )}
@@ -373,7 +374,7 @@ export default function PersonalCyclesPage() {
                         {formatAccountDisplay(ob.account_key, accountDisplayMap)}
                       </td>
                       <td>{clientLabel(ob.client)}</td>
-                      <td className="mono">{ob.quota_pool}</td>
+                      <td title={ob.quota_pool}>{quotaPoolLabel(ob.quota_pool)}</td>
                       <td className="right text-strong">
                         {formatPercent(ob.used_fraction * 100, 1)}
                       </td>
@@ -398,7 +399,7 @@ export default function PersonalCyclesPage() {
                     <div className="mobile-kv-grid">
                       <div>
                         <span className="mobile-kv-label">额度池:</span>
-                        <span className="mono">{ob.quota_pool}</span>
+                        <span title={ob.quota_pool}>{quotaPoolLabel(ob.quota_pool)}</span>
                       </div>
                       <div>
                         <span className="mobile-kv-label">重置:</span>
