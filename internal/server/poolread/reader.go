@@ -44,18 +44,30 @@ const shareObsFilterSQL = `
 	)
 `
 
-// PoolInfo 返回拼车池基本信息与成员销毁导致的不完整周期标记。
-func (r *Reader) PoolInfo(ctx context.Context, poolID string) (*PoolInfo, error) {
+// PoolInfo 返回拼车池基本信息、邀请信息、所有者标识与成员销毁导致的不完整周期标记。
+func (r *Reader) PoolInfo(ctx context.Context, poolID, viewerUserID string) (*PoolInfo, error) {
 	var info PoolInfo
+	var ownerID sql.NullString
+	var keyPlain string
 	err := r.db.QueryRowContext(ctx, `
-		SELECT p.id, p.name, p.created_at,
+		SELECT p.id, p.name, p.owner_user_id, p.key_plain, p.created_at,
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL),
 			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = p.id AND s.valid_to IS NULL)
 		FROM pools p
 		WHERE p.id = ? AND p.disabled_at IS NULL
-	`, poolID).Scan(&info.ID, &info.Name, &info.CreatedAt, &info.MemberCount, &info.ActiveShareCount)
+	`, poolID).Scan(&info.ID, &info.Name, &ownerID, &keyPlain, &info.CreatedAt, &info.MemberCount, &info.ActiveShareCount)
 	if err != nil {
 		return nil, err
+	}
+	if ownerID.Valid {
+		v := ownerID.String
+		info.OwnerUserID = &v
+		info.IsOwner = viewerUserID != "" && v == viewerUserID
+	}
+	if keyPlain != "" {
+		info.Key = keyPlain
+		info.KeyFormatted = model.FormatKey(keyPlain)
+		info.InvitePath = "/join/" + info.KeyFormatted
 	}
 	markers, err := r.incompleteMarkers(ctx, poolID)
 	if err != nil {

@@ -78,10 +78,10 @@ func TestE2E_RealBinaries_FullClientLifecycle(t *testing.T) {
 	// 启动真实 tokshare server 进程。
 	srvURL := startRealServer(t, tokV1)
 
-	// 在真实服务端创建 1 个拼车池与 2 个个人空间（保持同 IP 建档 <= 4 次，低于 5/天限流）。
-	poolID, poolKey := apiCreatePool(t, srvURL, "E2E拼车池")
+	// 在真实服务端创建 2 个个人空间与 1 个拼车池（登录创建，所有者自动加入）。
 	user1Key := apiCreateUser(t, srvURL, "SelfUser")
 	user3Key := apiCreateUser(t, srvURL, "BobUser")
+	poolID, poolKey := apiCreatePool(t, srvURL, user1Key, "E2E拼车池", "Owner")
 
 	// --- 子测试 1：场景 1（--key 自用）+ statusLine 转发不变 & 观测上服务端 + 改 target + uninstall 逐字节还原 ---
 	t.Run("scenario1_hook_target_uninstall", func(t *testing.T) {
@@ -177,8 +177,8 @@ func TestE2E_RealBinaries_FullClientLifecycle(t *testing.T) {
 		installOut := runCmd(t, tokV1, env, strings.NewReader("all\ny\ny\ny\n"),
 			"install", "--server", srvURL, "--pool", poolKey, "--name", "Alice", "--interactive", "--skip-autostart",
 		)
-		if !strings.Contains(installOut, "已自动创建个人空间") || !strings.Contains(installOut, "已共享账号") {
-			t.Fatalf("场景 2 输出缺少自动创建或共享确认:\n%s", installOut)
+		if !strings.Contains(installOut, "已自动创建个人空间") || !strings.Contains(installOut, "设置用户名和密码") || !strings.Contains(installOut, "已共享账号") {
+			t.Fatalf("场景 2 输出缺少自动创建、设密提示或共享确认:\n%s", installOut)
 		}
 
 		// 读取刚生成的个人 KEY。
@@ -742,13 +742,16 @@ func apiCreateUser(t *testing.T, baseURL, name string) string {
 	return resp.Key
 }
 
-func apiCreatePool(t *testing.T, baseURL, name string) (id, key string) {
+func apiCreatePool(t *testing.T, baseURL, ownerKey, name, nickname string) (id, key string) {
 	t.Helper()
 	var resp struct {
 		ID  string `json:"id"`
 		Key string `json:"key"`
 	}
-	apiDoJSON(t, http.MethodPost, baseURL+"/api/v1/pools", "", map[string]string{"name": name}, &resp)
+	apiDoJSON(t, http.MethodPost, baseURL+"/api/v1/pools", ownerKey, map[string]string{
+		"name":     name,
+		"nickname": nickname,
+	}, &resp)
 	return resp.ID, resp.Key
 }
 

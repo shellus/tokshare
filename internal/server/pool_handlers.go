@@ -30,12 +30,53 @@ func parsePoolFilter(r *http.Request) poolread.PoolFilter {
 	}
 }
 
-func (s *Server) handlePoolInfo(w http.ResponseWriter, r *http.Request) {
-	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+func (s *Server) handleGetInvite(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	if allowed, retry := s.limiter.AllowAuth(ip); !allowed {
+		writeRateLimited(w, retry, "请求过于频繁，请稍后重试")
 		return
 	}
-	info, err := s.poolRead.PoolInfo(r.Context(), poolID)
+	norm, err := model.NormalizeKey(r.PathValue("pool_key"))
+	if err != nil {
+		s.limiter.RecordAuthFailure(ip)
+		writeError(w, http.StatusNotFound, "not_found", "邀请码无效")
+		return
+	}
+	var poolName string
+	var disabled sql.NullInt64
+	var memberCount int
+	err = s.readDB.QueryRowContext(r.Context(), `
+		SELECT p.name, p.disabled_at,
+			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL)
+		FROM pools p
+		WHERE p.key_hash = ?
+	`, HashSecret(norm)).Scan(&poolName, &disabled, &memberCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.limiter.RecordAuthFailure(ip)
+		writeError(w, http.StatusNotFound, "not_found", "邀请码无效")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询邀请信息失败")
+		return
+	}
+	if disabled.Valid {
+		writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pool_name":    poolName,
+		"member_count": memberCount,
+	})
+}
+
+func (s *Server) handlePoolInfo(w http.ResponseWriter, r *http.Request) {
+	poolID := r.PathValue("id")
+	userID, ok := s.authPoolRead(w, r, poolID)
+	if !ok {
+		return
+	}
+	info, err := s.poolRead.PoolInfo(r.Context(), poolID, userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
 		return
@@ -49,7 +90,7 @@ func (s *Server) handlePoolInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolOverview(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	pricer, prices, err := s.activePricer(r.Context())
@@ -67,7 +108,7 @@ func (s *Server) handlePoolOverview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolEvents(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	pricer, prices, err := s.activePricer(r.Context())
@@ -85,7 +126,7 @@ func (s *Server) handlePoolEvents(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolMembers(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	pricer, prices, err := s.activePricer(r.Context())
@@ -103,7 +144,7 @@ func (s *Server) handlePoolMembers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolHosts(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	hosts, err := s.poolRead.Hosts(r.Context(), poolID, s.now().UnixMilli())
@@ -116,7 +157,7 @@ func (s *Server) handlePoolHosts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolAccounts(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	pricer, prices, err := s.activePricer(r.Context())
@@ -134,7 +175,7 @@ func (s *Server) handlePoolAccounts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolShares(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	shares, err := s.poolRead.Shares(r.Context(), poolID)
@@ -147,7 +188,7 @@ func (s *Server) handlePoolShares(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolQuotaGroups(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	groups, err := s.poolRead.QuotaGroups(r.Context(), poolID)
@@ -160,7 +201,7 @@ func (s *Server) handlePoolQuotaGroups(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolCycles(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if !s.authPoolRead(w, r, poolID) {
+	if _, ok := s.authPoolRead(w, r, poolID); !ok {
 		return
 	}
 	if s.cycles == nil {
@@ -226,86 +267,12 @@ func (s *Server) handlePoolCycles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// --- 拼车池管理接口 ---
-
-func (s *Server) handlePoolAdminCreateSession(w http.ResponseWriter, r *http.Request) {
-	if !s.checkOrigin(w, r, false) {
-		return
-	}
-	poolID := r.PathValue("id")
-	ip := s.clientIP(r)
-	if allowed, retry := s.limiter.AllowAuth(ip); !allowed {
-		writeRateLimited(w, retry, "鉴权失败次数过多，请稍后重试")
-		return
-	}
-	var req struct {
-		AdminCode string `json:"admin_code"`
-	}
-	if err := decodeJSON(r, &req, 8<<10); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
-		return
-	}
-	var adminHash string
-	var disabled sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `SELECT admin_hash, disabled_at FROM pools WHERE id = ?`, poolID).Scan(&adminHash, &disabled)
-	if errors.Is(err, sql.ErrNoRows) {
-		s.limiter.RecordAuthFailure(ip)
-		writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池失败")
-		return
-	}
-	if disabled.Valid {
-		writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
-		return
-	}
-	norm, normErr := normalizeAdminCode(req.AdminCode)
-	if normErr != nil || HashSecret(norm) != adminHash {
-		s.limiter.RecordAuthFailure(ip)
-		writeError(w, http.StatusForbidden, "forbidden", "池管理码错误")
-		return
-	}
-	tok, err := s.createSession(r.Context(), "pool_admin", poolID, adminCookieTTL)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "创建管理会话失败")
-		return
-	}
-	setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookiePoolAdmin, tok, int(adminCookieTTL.Seconds()))
-	writeJSON(w, http.StatusOK, map[string]any{"pool_id": poolID, "authenticated": true})
-}
-
-func (s *Server) handlePoolAdminGetSession(w http.ResponseWriter, r *http.Request) {
-	poolID := r.PathValue("id")
-	kind, subjectID, _, found := s.lookupSession(r.Context(), r, cookiePoolAdmin)
-	if !found || kind != "pool_admin" || subjectID != poolID {
-		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
-		return
-	}
-	var disabled sql.NullInt64
-	err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM pools WHERE id = ?`, poolID).Scan(&disabled)
-	if err != nil || disabled.Valid {
-		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
-}
-
-func (s *Server) handlePoolAdminDeleteSession(w http.ResponseWriter, r *http.Request) {
-	if !s.checkOrigin(w, r, true) {
-		return
-	}
-	if _, _, th, found := s.lookupSession(r.Context(), r, cookiePoolAdmin); found {
-		_, _ = s.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE token_hash = ?`, th)
-	}
-	clearSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookiePoolAdmin)
-	w.WriteHeader(http.StatusNoContent)
-}
+// --- 拼车池管理接口（仅所有者） ---
 
 func (s *Server) handlePoolAdminRename(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if _, ok := s.authPoolAdmin(w, r, poolID); !ok {
+	ownerID, ok := s.authPoolOwner(w, r, poolID)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -325,7 +292,7 @@ func (s *Server) handlePoolAdminRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "pool", TS: s.now().UnixMilli()})
-	info, err := s.poolRead.PoolInfo(r.Context(), poolID)
+	info, err := s.poolRead.PoolInfo(r.Context(), poolID, ownerID)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"id": poolID, "name": name})
 		return
@@ -335,7 +302,7 @@ func (s *Server) handlePoolAdminRename(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePoolAdminRotateKey(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if _, ok := s.authPoolAdmin(w, r, poolID); !ok {
+	if _, ok := s.authPoolOwner(w, r, poolID); !ok {
 		return
 	}
 	ctx := r.Context()
@@ -344,78 +311,30 @@ func (s *Server) handlePoolAdminRotateKey(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "internal_error", "生成新拼车 KEY 失败")
 		return
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "开启事务失败")
-		return
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE pools SET key_hash = ? WHERE id = ?`, keyHash, poolID); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE pools SET key_hash = ?, key_plain = ? WHERE id = ?`, keyHash, rawKey, poolID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "轮换拼车 KEY 失败")
 		return
 	}
-	// 只吊销该池的拼车会话；已加入成员的个人会话与成员关系不受影响。
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE kind = 'pool' AND subject_id = ?`, poolID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "吊销旧拼车会话失败")
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "提交事务失败")
-		return
-	}
+	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "pool", TS: s.now().UnixMilli()})
+	formatted := model.FormatKey(rawKey)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"key":           rawKey,
-		"key_formatted": model.FormatKey(rawKey),
-	})
-}
-
-func (s *Server) handlePoolAdminRotateAdminCode(w http.ResponseWriter, r *http.Request) {
-	poolID := r.PathValue("id")
-	viaCookie, ok := s.authPoolAdmin(w, r, poolID)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	code, err := GenerateAdminCode()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "生成新管理码失败")
-		return
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "开启事务失败")
-		return
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE pools SET admin_hash = ? WHERE id = ?`, HashSecret(code), poolID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "轮换管理码失败")
-		return
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE kind = 'pool_admin' AND subject_id = ?`, poolID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "清理旧管理会话失败")
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "提交事务失败")
-		return
-	}
-	if viaCookie {
-		if tok, err := s.createSession(ctx, "pool_admin", poolID, adminCookieTTL); err == nil {
-			setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookiePoolAdmin, tok, int(adminCookieTTL.Seconds()))
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"admin_code":           code,
-		"admin_code_formatted": formatAdminCode(code),
+		"key_formatted": formatted,
+		"invite_path":   "/join/" + formatted,
 	})
 }
 
 func (s *Server) handlePoolAdminRemoveMember(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if _, ok := s.authPoolAdmin(w, r, poolID); !ok {
+	ownerID, ok := s.authPoolOwner(w, r, poolID)
+	if !ok {
 		return
 	}
 	targetUserID := r.PathValue("user_id")
+	if targetUserID == ownerID {
+		writeError(w, http.StatusConflict, "conflict", "拼车池所有者不能移出自己，如需解散请销毁拼车池")
+		return
+	}
 	removed, err := s.leaveOrRemoveMember(r.Context(), poolID, targetUserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "移出成员失败")
@@ -430,7 +349,7 @@ func (s *Server) handlePoolAdminRemoveMember(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if _, ok := s.authPoolAdmin(w, r, poolID); !ok {
+	if _, ok := s.authPoolOwner(w, r, poolID); !ok {
 		return
 	}
 	var req struct {
@@ -570,7 +489,7 @@ func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.R
 
 func (s *Server) handlePoolAdminSplitQuotaGroup(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	if _, ok := s.authPoolAdmin(w, r, poolID); !ok {
+	if _, ok := s.authPoolOwner(w, r, poolID); !ok {
 		return
 	}
 	groupID := r.PathValue("group_id")
@@ -630,8 +549,7 @@ func (s *Server) handlePoolAdminSplitQuotaGroup(w http.ResponseWriter, r *http.R
 
 func (s *Server) handlePoolAdminDestroy(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("id")
-	viaCookie, ok := s.authPoolAdmin(w, r, poolID)
-	if !ok {
+	if _, ok := s.authPoolOwner(w, r, poolID); !ok {
 		return
 	}
 	var req struct {
@@ -642,6 +560,7 @@ func (s *Server) handlePoolAdminDestroy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
+	now := s.now().UnixMilli()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "开启事务失败")
@@ -649,10 +568,17 @@ func (s *Server) handlePoolAdminDestroy(w http.ResponseWriter, r *http.Request) 
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE kind IN ('pool', 'pool_admin') AND subject_id = ?`, poolID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "清理池会话失败")
-		return
+	var notifyUsers []string
+	if mRows, err := tx.QueryContext(ctx, `SELECT user_id FROM pool_members WHERE pool_id = ? AND left_at IS NULL`, poolID); err == nil {
+		for mRows.Next() {
+			var uid string
+			if err := mRows.Scan(&uid); err == nil {
+				notifyUsers = append(notifyUsers, uid)
+			}
+		}
+		mRows.Close()
 	}
+
 	if _, err := tx.ExecContext(ctx, `DELETE FROM pools WHERE id = ?`, poolID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "销毁拼车池失败")
 		return
@@ -662,8 +588,8 @@ func (s *Server) handlePoolAdminDestroy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.cycleCache.Invalidate("pool", poolID)
-	if viaCookie {
-		clearSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookiePoolAdmin)
+	for _, uid := range notifyUsers {
+		s.sse.Publish(SSEEvent{Scope: "user", ID: uid, Reason: "member", TS: now})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

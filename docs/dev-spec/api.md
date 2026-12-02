@@ -8,10 +8,13 @@
 - 所有时间戳均为 **UTC 毫秒**（`int64`）。
 - 金额不落库；查询接口按价格表动态计算。当计价模块未装配或模型未定价时，`cost_usd` 为 `null`，且返回 `unpriced_events`、`unpriced_tokens` 供前端标注“未定价”。
 - 自报名称类文本（用户名称、池名称、成员昵称、额度组名称）长度限制为 **64 个 Unicode 字符**，前后空白将被裁剪，前端须按纯文本渲染。
-- KEY 与管理码：
+- 用户名与密码：
+  - 用户名：3～32 位字母、数字、`_`、`-`、`.`（`^[A-Za-z0-9_.-]{3,32}$`），不区分大小写唯一。
+  - 密码：8～72 UTF-8 字节，使用 bcrypt cost 12 存储；拒绝超过 72 字节的输入以防截断。
+- KEY：
   - 个人 KEY、拼车 KEY：12 位 Crockford Base32 大写字符，展示格式为 `XXXX-XXXX-XXXX`。
-  - 池管理码：16 位 Crockford Base32 大写字符，展示格式为 `XXXX-XXXX-XXXX-XXXX`。
   - 接口输入时忽略大小写、空白与连字符 `-`（并将易混淆字符 `I`/`L` 归一为 `1`、`O` 归一为 `0`）。
+  - 个人 KEY 仅作为客户端上报凭据及 CLI 匿名创建用户的次要登录入口；拼车 KEY 仅作为邀请码用于加入拼车池。
 
 ### 错误体
 
@@ -19,8 +22,8 @@
 
 ```json
 {
-  "code": "invalid_key",
-  "message": "KEY 无效"
+  "code": "unauthorized",
+  "message": "个人 KEY 无效"
 }
 ```
 
@@ -29,16 +32,18 @@
 | HTTP | `code` | 含义 |
 | --- | --- | --- |
 | 400 | `bad_request` | JSON 解析失败、缺少必填字段、参数格式或长度不合法 |
+| 400 | `pool_key_not_allowed` | 网页登录（`POST /api/v1/session`）误用了拼车 KEY，提示“拼车 KEY 用于加入，请登录后加入” |
 | 400 | `unsupported_protocol` | 上报协议版本高于服务端支持范围 |
 | 400 | `too_many_items` | 单次 ingest 超过 2000 条（事件 + 观测） |
-| 401 | `unauthorized` | 未登录、会话已失效或 Bearer 缺失/无效 |
+| 401 | `unauthorized` | 未登录、会话已失效、用户名/密码错误、当前密码错误或 Bearer 缺失/无效 |
 | 401 | `pool_key_not_allowed` | 上报/对账接口误用了拼车 KEY，须改用个人 KEY |
 | 403 | `disabled` | 个人空间或拼车池已被站点管理员停用 |
-| 403 | `forbidden` | 无权限访问该资源（例如非池成员访问池接口、管理码错误） |
+| 403 | `forbidden` | 无权限访问该资源（例如非池活跃成员访问池接口、非所有者访问池管理接口） |
 | 403 | `invalid_origin` | 写操作 `Origin` 校验失败或 Cookie 鉴权写操作缺少 `Origin` |
-| 403 | `self_register_disabled` | 站点已关闭自助创建空间与拼车池 |
-| 404 | `not_found` | 资源不存在 |
-| 409 | `conflict` | 昵称冲突、已加入、已处于共享中或额度组合并约束冲突 |
+| 403 | `self_register_disabled` | 站点已关闭自助注册与匿名创建个人空间 |
+| 404 | `not_found` | 资源不存在或邀请码无效 |
+| 404 | `key_unavailable` | 旧账号尚未回填个人 KEY 原文 |
+| 409 | `conflict` | 用户名占用、昵称冲突、已加入、所有者尝试退出或移出自己、已处于共享中或额度组合并约束冲突 |
 | 413 | `payload_too_large` | ingest 请求体压缩前或解压后超过 1 MiB |
 | 426 | `upgrade_required` | 上报协议版本过旧，客户端须先升级 |
 | 429 | `rate_limited` | 触发 IP 鉴权失败限流或创建配额限流（附 `Retry-After` 头） |
@@ -48,15 +53,14 @@
 
 | 机制 | 用途 | 属性 |
 | --- | --- | --- |
-| `Authorization: Bearer <个人KEY>` | agent 上报、对账，以及 CLI 安装期调用 `/api/v1/me/*` | 仅接受个人 KEY |
-| Cookie `tokshare_session` | 网页个人空间或拼车池会话 | `HttpOnly`、`SameSite=Lax`、`Path=/`、HTTPS 下 `Secure` |
-| Header `X-Pool-Admin-Code` 或 Cookie `tokshare_pool_admin` | 拼车池管理接口 | Cookie 绑定单个 `pool_id`，属性同上 |
+| `Authorization: Bearer <个人KEY>` | agent 上报、对账，以及 CLI 安装期调用 `/api/v1/me/*` | 仅接受个人 KEY；旧账号无 KEY 原文时自动回填 |
+| Cookie `tokshare_session` | 网页用户登录会话（不再支持拼车 KEY 匿名会话） | `HttpOnly`、`SameSite=Lax`、`Path=/`、HTTPS 下 `Secure` |
 | Cookie `tokshare_site_admin` | 站点管理接口 | 与 `tokshare_session` 独立，属性同上 |
 
 安全约束：
 
 - 写操作（`POST`/`PUT`/`PATCH`/`DELETE`）：若请求携带 `Origin` 头，其来源必须与当前请求的 `Host`（经可信代理时取 `X-Forwarded-Host`）一致；使用 Cookie 鉴权的写操作必须携带有效的 `Origin` 头。
-- 限流：鉴权失败按客户端 IP 限制 **10 次/分钟**；创建个人空间与创建拼车池合计按 IP **5 个/天**、全站 **200 个/天**。仅当连接来源属于 `trusted_proxies` 时才读取 `X-Forwarded-For` / `X-Real-IP`。
+- 限流：鉴权失败按客户端 IP 限制 **10 次/分钟**（覆盖登录、无效邀请码查询、改密/改用户名校验当前密码、Bearer/入池 KEY 校验及站点管理员登录）；注册、匿名创建个人空间与创建拼车池合计按 IP **20 个/天**、全站 **200 个/天**。仅当连接来源属于 `trusted_proxies` 时才读取 `X-Forwarded-For` / `X-Real-IP`。
 
 ---
 
@@ -137,13 +141,63 @@
 }
 ```
 
+### `GET /api/v1/invites/{pool_key}`
+
+无需登录。根据拼车 KEY（邀请码，忽略大小写与连字符）查询拼车池公开邀请信息。
+
+- KEY 无效时返回 `404`（`not_found`）并计入 IP 鉴权失败限流（10 次/分钟）。
+- 拼车池已停用时返回 `403`（`disabled`）。
+
+响应 `200`：
+
+```json
+{
+  "pool_name": "示例拼车组",
+  "member_count": 3
+}
+```
+
 ---
 
-## 空间与池创建
+## 注册、空间与池创建
+
+### `POST /api/v1/auth/register`
+
+注册新用户并自动登录（下发 `tokshare_session` Cookie），同时生成并保存个人 KEY 原文。受 `self_register` 开关及创建限流约束；用户名占用（不区分大小写）返回 `409`（`conflict`）。
+
+请求：
+
+```json
+{
+  "username": "alice",
+  "password": "example-password-123",
+  "name": "Alice"
+}
+```
+
+- `username`：必填，3～32 位字母、数字、`_`、`-`、`.`。
+- `password`：必填，8～72 UTF-8 字节。
+- `name`：可选，最长 64 字符。
+
+响应 `201`（结构同 `GET /api/v1/session`）：
+
+```json
+{
+  "type": "user",
+  "user": {
+    "id": "usr_0123456789abcdef",
+    "name": "Alice",
+    "username": "alice",
+    "has_password": true,
+    "created_at": 1764576000000
+  },
+  "site_admin": false
+}
+```
 
 ### `POST /api/v1/users`
 
-创建个人空间。无需鉴权，受 `self_register` 开关及创建限流约束。个人 KEY 仅本次返回。
+保留给 CLI（`install --pool --name` 无个人 KEY 时）匿名创建无密码用户，网页不再使用。无需鉴权，受 `self_register` 开关及创建限流约束，同时保存个人 KEY 原文。
 
 请求：
 
@@ -169,17 +223,18 @@
 
 ### `POST /api/v1/pools`
 
-创建拼车池。无需鉴权，受 `self_register` 开关及创建限流约束。拼车 KEY 与管理码仅本次返回。
+创建拼车池。**须登录**（`tokshare_session` Cookie + `Origin`，或 `Bearer <个人KEY>`），受创建限流约束。创建者自动成为该池所有者并加入成员列表，同时保存拼车 KEY 原文；不再生成或返回管理码。
 
 请求：
 
 ```json
 {
-  "name": "示例拼车组"
+  "name": "示例拼车组",
+  "nickname": "Alice"
 }
 ```
 
-`name` 必填，1～64 字符。
+`name` 与 `nickname` 均必填，1～64 字符。
 
 响应 `201`：
 
@@ -187,10 +242,12 @@
 {
   "id": "pol_0123456789abcdef",
   "name": "示例拼车组",
+  "nickname": "Alice",
+  "owner_user_id": "usr_0123456789abcdef",
+  "is_owner": true,
   "key": "WXYZ5678MNPR",
   "key_formatted": "WXYZ-5678-MNPR",
-  "admin_code": "1234567890ABCDEF",
-  "admin_code_formatted": "1234-5678-90AB-CDEF",
+  "invite_path": "/join/WXYZ-5678-MNPR",
   "created_at": 1764576000000
 }
 ```
@@ -201,9 +258,23 @@
 
 ### `POST /api/v1/session`
 
-提交个人 KEY 或拼车 KEY，换取 `tokshare_session` Cookie 并返回空间类型。
+使用用户名密码或个人 KEY 登录，下发 `tokshare_session` Cookie。
 
-请求：
+- 支持 `{ "username": "...", "password": "..." }`（用户名不区分大小写）或 `{ "key": "ABCD-1234-EFGH" }`（仅接受个人 KEY）。
+- 传入拼车 KEY 返回 `400`（`code: "pool_key_not_allowed"`，`message: "拼车 KEY 用于加入，请登录后加入"`）。
+- 旧账号无 KEY 原文时，凭个人 KEY 登录成功即回填 KEY 原文。
+- 登录失败（含传入拼车 KEY）均计入 IP 鉴权失败限流（10 次/分钟）。
+
+请求示例（用户名密码）：
+
+```json
+{
+  "username": "alice",
+  "password": "example-password-123"
+}
+```
+
+请求示例（个人 KEY）：
 
 ```json
 {
@@ -211,7 +282,7 @@
 }
 ```
 
-响应 `200`（个人 KEY）：
+响应 `200`（结构同 `GET /api/v1/session`）：
 
 ```json
 {
@@ -219,27 +290,17 @@
   "user": {
     "id": "usr_0123456789abcdef",
     "name": "Alice",
+    "username": "alice",
+    "has_password": true,
     "created_at": 1764576000000
-  }
-}
-```
-
-响应 `200`（拼车 KEY）：
-
-```json
-{
-  "type": "pool",
-  "pool": {
-    "id": "pol_0123456789abcdef",
-    "name": "示例拼车组",
-    "created_at": 1764576000000
-  }
+  },
+  "site_admin": false
 }
 ```
 
 ### `GET /api/v1/session`
 
-读取当前会话状态。未登录时返回 `200` 且 `type` 为 `"none"`。
+读取当前会话状态。`type` 只有 `"user"` 与 `"none"`；未登录时返回 `200` 且 `type` 为 `"none"`。
 
 响应 `200`：
 
@@ -249,11 +310,15 @@
   "user": {
     "id": "usr_0123456789abcdef",
     "name": "Alice",
+    "username": "alice",
+    "has_password": true,
     "created_at": 1764576000000
   },
   "site_admin": false
 }
 ```
+
+未设置用户名和密码（例如 CLI 自动创建）的用户，`username` 为 `null`，`has_password` 为 `false`。
 
 ### `DELETE /api/v1/session`
 
@@ -303,6 +368,8 @@
 {
   "id": "usr_0123456789abcdef",
   "name": "Alice",
+  "username": "alice",
+  "has_password": true,
   "created_at": 1764576000000,
   "host_count": 2,
   "pool_count": 1,
@@ -315,11 +382,47 @@
 
 更新个人空间名称。
 
-请求：`{ "name": "Alice" }`（最长 64 字符）。响应 `200` 返回更新后的空间基础字段。
+请求：`{ "name": "Alice" }`（最长 64 字符）。响应 `200` 返回更新后的空间基础字段（含 `username`、`has_password`）。
+
+### `GET /api/v1/me/key`
+
+获取当前用户的个人 KEY 原文（供“安装客户端”与“设置”页面查看和复制）。
+
+响应 `200`：
+
+```json
+{
+  "key": "ABCD1234EFGH",
+  "key_formatted": "ABCD-1234-EFGH"
+}
+```
+
+旧账号尚未保存 KEY 原文（且尚未通过个人 KEY 登录或客户端上报回填）时返回 `404`（`code: "key_unavailable"`）。
+
+### `PATCH /api/v1/me/credentials`
+
+设置或修改用户名与密码。
+
+请求：
+
+```json
+{
+  "username": "alice_new",
+  "password": "new-password-123",
+  "current_password": "old-password-123"
+}
+```
+
+- `username`、`password` 至少提供一项。
+- 当前账号尚未设置密码时，无需 `current_password`；**已有密码时，修改 `username` 或 `password` 任一项均须提供正确的 `current_password`**（缺失返回 `400`，错误返回 `401` 并计入 IP 鉴权失败限流）。
+- 用户名占用（不区分大小写，排除本人）返回 `409`（`conflict`）。
+- 修改密码成功后自动吊销该用户的其他会话（保留当前 Cookie 会话）。
+
+响应 `200`：返回更新后的用户基础字段（`id`、`name`、`username`、`has_password`、`created_at`）。
 
 ### `POST /api/v1/me/rotate-key`
 
-轮换个人 KEY。旧 KEY 及其他既有会话立即失效；若通过 Cookie 调用，同时刷新当前响应的 `tokshare_session` Cookie。
+轮换个人 KEY 并保存新 KEY 原文。旧 KEY 及其他既有会话立即失效；若通过 Cookie 调用，同时刷新当前响应的 `tokshare_session` Cookie。
 
 响应 `200`：
 
@@ -638,6 +741,8 @@
     {
       "pool_id": "pol_0123456789abcdef",
       "pool_name": "示例拼车组",
+      "owner_user_id": "usr_0123456789abcdef",
+      "is_owner": true,
       "nickname": "Alice",
       "joined_at": 1764500000000,
       "left_at": null,
@@ -674,7 +779,7 @@
 
 ### `DELETE /api/v1/me/pools/{pool_id}`
 
-退出拼车池。设置 `left_at = now`，并将该池下全部进行中的共享段设为 `valid_to = now`（已共享历史保留）。响应 `204`。
+退出拼车池。设置 `left_at = now`，并将该池下全部进行中的共享段设为 `valid_to = now`（已共享历史保留）。所有者不能退出池，调用时返回 `409`（`conflict`）。响应 `204`。
 
 ### `GET /api/v1/me/shares`
 
@@ -730,13 +835,13 @@
 
 ## 拼车池读取 `/api/v1/pools/{id}/*`
 
-鉴权：对应池的拼车会话（`tokshare_session` 为该池），或已加入该池的活跃成员的个人会话（含 `Bearer <个人KEY>`）。
+鉴权：已登录用户（`tokshare_session` Cookie 或 `Bearer <个人KEY>`）且是该池活跃成员（`left_at IS NULL`）。未登录返回 `401`；非成员或已退出成员返回 `403`（`forbidden`）。不再支持凭拼车 KEY 匿名查看池。
 
 **隔离约束**：以下全部接口只通过经 `shares` 过滤的唯一只读入口查询数据；未共享账号、未共享时段、未贡献共享用量的主机、未知账号事件、已删除事件均不可见；同一事件命中多段共享只计一次。
 
 ### `GET /api/v1/pools/{id}`
 
-返回池基本信息及不完整周期标记（例如有成员销毁空间）。
+返回池基本信息、邀请信息（活跃成员均可见）、所有者标识及不完整周期标记（例如有成员销毁空间）。
 
 响应 `200`：
 
@@ -744,6 +849,11 @@
 {
   "id": "pol_0123456789abcdef",
   "name": "示例拼车组",
+  "owner_user_id": "usr_0123456789abcdef",
+  "is_owner": true,
+  "key": "WXYZ5678MNPR",
+  "key_formatted": "WXYZ-5678-MNPR",
+  "invite_path": "/join/WXYZ-5678-MNPR",
   "created_at": 1764500000000,
   "member_count": 3,
   "active_share_count": 4,
@@ -1083,27 +1193,7 @@
 
 ## 拼车池管理 `/api/v1/pools/{id}/admin/*`
 
-鉴权：请求头 `X-Pool-Admin-Code: <管理码>`，或通过 `POST /api/v1/pools/{id}/admin/session` 换取的 `tokshare_pool_admin` Cookie。
-
-### `POST /api/v1/pools/{id}/admin/session`
-
-请求：`{ "admin_code": "1234-5678-90AB-CDEF" }`。校验通过后下发绑定该 `pool_id` 的 `tokshare_pool_admin` Cookie，返回 `200` `{ "pool_id": "...", "authenticated": true }`。
-
-### `GET /api/v1/pools/{id}/admin/session`
-
-检查当前请求是否持有对应 `pool_id` 的有效池管理 Cookie（且该池存在且未停用）。恒返回 `200`：
-
-```json
-{
-  "authenticated": true
-}
-```
-
-未认证、管理会话对应其他池、池不存在或已停用时均返回 `200` `{ "authenticated": false }`，不返回 `404`/`403` 或任何池元信息，不泄露池状态以外的信息。
-
-### `DELETE /api/v1/pools/{id}/admin/session`
-
-清除池管理 Cookie。响应 `204`。
+鉴权：已登录用户（`tokshare_session` Cookie + `Origin`，或 `Bearer <个人KEY>`）且为该池所有者（`pools.owner_user_id`）。非所有者或无所有者旧池返回 `403`（`forbidden`）。已取消池管理码与 `admin/session`、`rotate-admin-code` 接口。
 
 ### `PATCH /api/v1/pools/{id}/admin`
 
@@ -1111,33 +1201,21 @@
 
 ### `POST /api/v1/pools/{id}/admin/rotate-key`
 
-轮换拼车 KEY。旧拼车 KEY 及对应 `pool` 会话立即失效；已加入的成员及其个人会话不受影响。
+轮换拼车 KEY 并保存新 KEY 原文。旧邀请码立即失效；已加入的成员不受影响。
 
 响应 `200`：
 
 ```json
 {
   "key": "NEWP5678MNPR",
-  "key_formatted": "NEWP-5678-MNPR"
-}
-```
-
-### `POST /api/v1/pools/{id}/admin/rotate-admin-code`
-
-轮换管理码。旧管理码及其他管理会话立即失效；若通过 Cookie 调用，同时刷新当前管理 Cookie。
-
-响应 `200`：
-
-```json
-{
-  "admin_code": "NEWC567890ABCDEF",
-  "admin_code_formatted": "NEWC-5678-90AB-CDEF"
+  "key_formatted": "NEWP-5678-MNPR",
+  "invite_path": "/join/NEWP-5678-MNPR"
 }
 ```
 
 ### `DELETE /api/v1/pools/{id}/admin/members/{user_id}`
 
-移出池成员。设置 `left_at = now` 并结束其在该池的全部进行中共享（`valid_to = now`），历史保留。响应 `204`。
+移出池成员。设置 `left_at = now` 并结束其在该池的全部进行中共享（`valid_to = now`），历史保留。所有者不能移出自己（返回 `409 conflict`）。响应 `204`。
 
 ### `POST /api/v1/pools/{id}/admin/quota-groups/merge`
 
@@ -1186,10 +1264,9 @@
 
 ### `GET /api/v1/stream`
 
-鉴权：`tokshare_session` Cookie。
+鉴权：用户登录会话 `tokshare_session` Cookie。
 
-- 个人会话默认订阅本人空间变更；可通过 `?pool_id=<id>` 订阅已加入且活跃的拼车池变更（非活跃成员返回 `403`）。
-- 拼车会话只能订阅该拼车池变更（若传入不匹配的 `pool_id` 返回 `403`）。
+- 默认订阅本人空间变更；可通过 `?pool_id=<id>` 订阅已加入且活跃的拼车池变更（非活跃成员或已退出成员返回 `403`）。
 
 事件格式：
 
@@ -1253,7 +1330,7 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 
 ### `GET /api/v1/site-admin/users`
 
-列出全站个人空间摘要（`id`、`name`、`created_at`、`disabled_at`、`host_count`、`event_count`）。
+列出全站用户摘要（`id`、`username`、`name`、`created_at`、`disabled_at`、`host_count`、`event_count`）。
 
 ### `POST /api/v1/site-admin/users/{id}/disable` / `enable`
 
@@ -1261,11 +1338,11 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 
 ### `GET /api/v1/site-admin/pools`
 
-列出全站拼车池摘要（`id`、`name`、`created_at`、`disabled_at`、`member_count`）。
+列出全站拼车池摘要（`id`、`name`、`owner_user_id`、`created_at`、`disabled_at`、`member_count`）。
 
 ### `POST /api/v1/site-admin/pools/{id}/disable` / `enable`
 
-停用或重新启用拼车池。停用后该池的会话与池读取立即失效。响应 `200` 返回更新后的池摘要。
+停用或重新启用拼车池（无所有者旧池只能由此处停用）。停用后该池的读取与邀请立即失效。响应 `200` 返回更新后的池摘要。
 
 ### `GET /api/v1/site-admin/prices`
 

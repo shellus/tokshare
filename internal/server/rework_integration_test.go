@@ -167,12 +167,9 @@ func TestRework1QuotaBoundaryPersistsHeartbeatObsAndPartialEvents(t *testing.T) 
 func TestRework2ShareStartIgnoresZeroUsedSlidingReset(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "PoolZero", "198.51.100.2")
+	pid, _ := createPoolHelper(t, srv, ukey, "PoolZero", "Alice", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + ukey}
-	poolCookies := loginSessionHelper(t, srv, pkey)
-
-	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+	poolCookies := loginSessionHelper(t, srv, ukey)
 
 	acc := model.LoginAccount(model.ProviderAnthropic, "zero@example.invalid", "org-z")
 	t0 := clk.Now().UnixMilli()
@@ -326,12 +323,9 @@ func TestRework3ReinstallNewHostIDReconcileConverges(t *testing.T) {
 func TestRework4And5RejectedEventsPerCycleIsolationAndHostFields(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "IntPool", "198.51.100.2")
+	pid, _ := createPoolHelper(t, srv, aliceKey, "IntPool", "Alice", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + aliceKey}
-	poolCookies := loginSessionHelper(t, srv, pkey)
-
-	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+	poolCookies := loginSessionHelper(t, srv, aliceKey)
 
 	accShared := model.LoginAccount(model.ProviderAnthropic, "shared@example.invalid", "org-1")
 	accPrivate := model.LoginAccount(model.ProviderAnthropic, "private@example.invalid", "org-2")
@@ -549,12 +543,9 @@ func TestRound3CycleCacheTimeExpiry(t *testing.T) {
 		o.CycleCacheTTL = 30 * time.Second
 	})
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "TTLPool", "198.51.100.2")
+	pid, _ := createPoolHelper(t, srv, aliceKey, "TTLPool", "Alice", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + aliceKey}
-	poolCookies := loginSessionHelper(t, srv, pkey)
-
-	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+	poolCookies := loginSessionHelper(t, srv, aliceKey)
 
 	acc := model.LoginAccount(model.ProviderAnthropic, "ttl@example.invalid", "org-ttl")
 	// 建立一个 5 分钟后结束的活跃 5h 周期。
@@ -644,12 +635,9 @@ func TestRound3CycleCacheTimeExpiry(t *testing.T) {
 func TestRound3EmptyModelAndRejectedCountSemantics(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "NoModelPool", "198.51.100.2")
+	pid, _ := createPoolHelper(t, srv, ukey, "NoModelPool", "Alice", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + ukey}
-	poolCookies := loginSessionHelper(t, srv, pkey)
-
-	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+	poolCookies := loginSessionHelper(t, srv, ukey)
 
 	acc := model.LoginAccount(model.ProviderGoogle, "nm@example.invalid", "")
 	now := clk.Now().UnixMilli()

@@ -54,69 +54,46 @@ func (s *Server) handlePublicPrices(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	kind, subjectID, _, found := s.lookupSession(ctx, r, cookieSession)
-	if !found {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "需要会话 Cookie")
+	if !found || kind != "user" {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "需要登录会话")
 		return
 	}
 
 	reqPoolID := strings.TrimSpace(r.URL.Query().Get("pool_id"))
 	var scope, id string
 
-	switch kind {
-	case "pool":
-		var disabled sql.NullInt64
-		if err := s.db.QueryRowContext(ctx, `SELECT disabled_at FROM pools WHERE id = ?`, subjectID).Scan(&disabled); err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "拼车池会话无效")
+	var disabled sql.NullInt64
+	if err := s.readDB.QueryRowContext(ctx, `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&disabled); err != nil {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "会话无效")
+		return
+	}
+	if disabled.Valid {
+		writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
+		return
+	}
+	if reqPoolID != "" {
+		var poolDisabled sql.NullInt64
+		err := s.readDB.QueryRowContext(ctx, `
+			SELECT p.disabled_at
+			FROM pool_members pm
+			JOIN pools p ON p.id = pm.pool_id
+			WHERE pm.pool_id = ? AND pm.user_id = ? AND pm.left_at IS NULL
+		`, reqPoolID, subjectID).Scan(&poolDisabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusForbidden, "forbidden", "尚未加入该拼车池")
 			return
 		}
-		if disabled.Valid {
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "校验成员关系失败")
+			return
+		}
+		if poolDisabled.Valid {
 			writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
 			return
 		}
-		if reqPoolID != "" && reqPoolID != subjectID {
-			writeError(w, http.StatusForbidden, "forbidden", "无权订阅其他拼车池")
-			return
-		}
-		scope, id = "pool", subjectID
-
-	case "user":
-		var disabled sql.NullInt64
-		if err := s.db.QueryRowContext(ctx, `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&disabled); err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "个人会话无效")
-			return
-		}
-		if disabled.Valid {
-			writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
-			return
-		}
-		if reqPoolID != "" {
-			var poolDisabled sql.NullInt64
-			err := s.db.QueryRowContext(ctx, `
-				SELECT p.disabled_at
-				FROM pool_members pm
-				JOIN pools p ON p.id = pm.pool_id
-				WHERE pm.pool_id = ? AND pm.user_id = ? AND pm.left_at IS NULL
-			`, reqPoolID, subjectID).Scan(&poolDisabled)
-			if errors.Is(err, sql.ErrNoRows) {
-				writeError(w, http.StatusForbidden, "forbidden", "尚未加入该拼车池")
-				return
-			}
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "internal_error", "校验成员关系失败")
-				return
-			}
-			if poolDisabled.Valid {
-				writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
-				return
-			}
-			scope, id = "pool", reqPoolID
-		} else {
-			scope, id = "user", subjectID
-		}
-
-	default:
-		writeError(w, http.StatusUnauthorized, "unauthorized", "无效会话")
-		return
+		scope, id = "pool", reqPoolID
+	} else {
+		scope, id = "user", subjectID
 	}
 
 	flusher, ok := w.(http.Flusher)
@@ -265,7 +242,7 @@ func (s *Server) handleSiteAdminListUsers(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rows, err := s.readDB.QueryContext(r.Context(), `
-		SELECT u.id, u.name, u.created_at, u.disabled_at,
+		SELECT u.id, u.username, u.name, u.created_at, u.disabled_at,
 			(SELECT COUNT(*) FROM hosts h WHERE h.user_id = u.id),
 			(SELECT COUNT(*) FROM events e WHERE e.user_id = u.id AND e.deleted = 0)
 		FROM users u
@@ -277,20 +254,26 @@ func (s *Server) handleSiteAdminListUsers(w http.ResponseWriter, r *http.Request
 	}
 	defer rows.Close()
 	type item struct {
-		ID         string `json:"id"`
-		Name       string `json:"name"`
-		CreatedAt  int64  `json:"created_at"`
-		DisabledAt *int64 `json:"disabled_at"`
-		HostCount  int64  `json:"host_count"`
-		EventCount int64  `json:"event_count"`
+		ID         string  `json:"id"`
+		Username   *string `json:"username"`
+		Name       string  `json:"name"`
+		CreatedAt  int64   `json:"created_at"`
+		DisabledAt *int64  `json:"disabled_at"`
+		HostCount  int64   `json:"host_count"`
+		EventCount int64   `json:"event_count"`
 	}
 	out := make([]item, 0)
 	for rows.Next() {
 		var it item
+		var uname sql.NullString
 		var dis sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.Name, &it.CreatedAt, &dis, &it.HostCount, &it.EventCount); err != nil {
+		if err := rows.Scan(&it.ID, &uname, &it.Name, &it.CreatedAt, &dis, &it.HostCount, &it.EventCount); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描空间列表失败")
 			return
+		}
+		if uname.Valid {
+			v := uname.String
+			it.Username = &v
 		}
 		if dis.Valid {
 			v := dis.Int64
@@ -338,7 +321,7 @@ func (s *Server) handleSiteAdminListPools(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rows, err := s.readDB.QueryContext(r.Context(), `
-		SELECT p.id, p.name, p.created_at, p.disabled_at,
+		SELECT p.id, p.name, p.owner_user_id, p.created_at, p.disabled_at,
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL)
 		FROM pools p
 		ORDER BY p.created_at DESC
@@ -349,19 +332,25 @@ func (s *Server) handleSiteAdminListPools(w http.ResponseWriter, r *http.Request
 	}
 	defer rows.Close()
 	type item struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		CreatedAt   int64  `json:"created_at"`
-		DisabledAt  *int64 `json:"disabled_at"`
-		MemberCount int64  `json:"member_count"`
+		ID          string  `json:"id"`
+		Name        string  `json:"name"`
+		OwnerUserID *string `json:"owner_user_id"`
+		CreatedAt   int64   `json:"created_at"`
+		DisabledAt  *int64  `json:"disabled_at"`
+		MemberCount int64   `json:"member_count"`
 	}
 	out := make([]item, 0)
 	for rows.Next() {
 		var it item
+		var ownerID sql.NullString
 		var dis sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.Name, &it.CreatedAt, &dis, &it.MemberCount); err != nil {
+		if err := rows.Scan(&it.ID, &it.Name, &ownerID, &it.CreatedAt, &dis, &it.MemberCount); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描拼车池列表失败")
 			return
+		}
+		if ownerID.Valid {
+			v := ownerID.String
+			it.OwnerUserID = &v
 		}
 		if dis.Valid {
 			v := dis.Int64
@@ -389,9 +378,6 @@ func (s *Server) setPoolDisabled(w http.ResponseWriter, r *http.Request, disable
 	if aff, _ := res.RowsAffected(); aff == 0 {
 		writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
 		return
-	}
-	if disable {
-		_, _ = s.db.ExecContext(r.Context(), `DELETE FROM sessions WHERE kind IN ('pool', 'pool_admin') AND subject_id = ?`, pid)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": pid, "disabled": disable, "disabled_at": val})
 }

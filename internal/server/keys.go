@@ -4,20 +4,22 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
-	"tokshare/internal/model"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const crockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 const (
-	keyLen       = 12 // 60 bits
-	adminCodeLen = 16 // 80 bits
-	maxTextRunes = 64
+	keyLen           = 12 // 60 bits
+	maxTextRunes     = 64
+	minPasswordBytes = 8
 )
+
+var usernameRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
 
 func generateCrockford(n int) (string, error) {
 	raw := make([]byte, n)
@@ -37,46 +39,35 @@ func GenerateKey() (string, error) {
 	return generateCrockford(keyLen)
 }
 
-// GenerateAdminCode 生成 16 位 Crockford Base32 大写池管理码。
-func GenerateAdminCode() (string, error) {
-	return generateCrockford(adminCodeLen)
-}
-
-// normalizeAdminCode 复用 model.NormalizeKey 的 Crockford 规则规范化 16 位池管理码。
-func normalizeAdminCode(input string) (string, error) {
-	s := strings.Map(func(r rune) rune {
-		if r == '-' || r == ' ' || r == '\t' || r == '\r' || r == '\n' {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(input))
-	if len(s) != adminCodeLen {
-		return "", errors.New("池管理码长度必须为 16 位")
-	}
-	head, err := model.NormalizeKey(s[:12])
-	if err != nil {
-		return "", err
-	}
-	tail, err := model.NormalizeKey(s[4:16])
-	if err != nil {
-		return "", err
-	}
-	return head + tail[8:], nil
-}
-
-// formatAdminCode 将 16 位池管理码格式化为 XXXX-XXXX-XXXX-XXXX。
-func formatAdminCode(code string) string {
-	norm, err := normalizeAdminCode(code)
-	if err != nil {
-		return code
-	}
-	return norm[0:4] + "-" + norm[4:8] + "-" + norm[8:12] + "-" + norm[12:16]
-}
-
-// HashSecret 对高熵 KEY / 管理码 / 会话令牌做 SHA-256 十六进制摘要。
+// HashSecret 对高熵 KEY / 会话令牌做 SHA-256 十六进制摘要。
 func HashSecret(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func validateUsername(raw string) (string, bool) {
+	u := strings.TrimSpace(raw)
+	if !usernameRE.MatchString(u) {
+		return "", false
+	}
+	return u, true
+}
+
+func isValidPassword(pw string) bool {
+	n := len(pw)
+	return n >= minPasswordBytes && n <= bcryptMaxBytes
+}
+
+func hashUserPassword(pw string) (string, error) {
+	b, err := bcrypt.GenerateFromPassword([]byte(pw), bcryptCost)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func verifyUserPassword(hash, pw string) bool {
+	return VerifyAdminPassword(hash, pw)
 }
 
 func generateID(prefix string) (string, error) {

@@ -25,97 +25,29 @@ import (
 	"tokshare/scripts"
 )
 
-func TestRound4PoolAdminGetSessionNoLeakage(t *testing.T) {
+func TestRound4RemovedPoolAdminCodeRoutesReturn404(t *testing.T) {
 	srv, _ := newTestServer(t)
 
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.10")
-	p1, p1Key, p1Admin := createPoolHelper(t, srv, "PoolOne", "198.51.100.11")
-	p2, _, _ := createPoolHelper(t, srv, "PoolTwo", "198.51.100.12")
-
-	assertAuthResp := func(rec *httptest.ResponseRecorder, want bool, label string) {
-		t.Helper()
-		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: expected 200, got %d (%s)", label, rec.Code, rec.Body.String())
-		}
-		var raw map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("%s: invalid json: %v", label, err)
-		}
-		if len(raw) != 1 {
-			t.Fatalf("%s: must only contain 'authenticated' field, got %v", label, raw)
-		}
-		got, ok := raw["authenticated"].(bool)
-		if !ok || got != want {
-			t.Fatalf("%s: authenticated=%v want=%v (raw=%v)", label, raw["authenticated"], want, raw)
-		}
-	}
-
-	// 1. 未认证：存在与不存在的池响应完全一致，均为 200 {"authenticated": false}。
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, nil), false, "existing pool unauth")
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/pol_nonexistent/admin/session", nil, nil, nil), false, "missing pool unauth")
-
-	// 2. 普通个人会话、拼车会话、站点管理员会话均不具备池管理会话。
+	p1, _ := createPoolHelper(t, srv, ukey, "PoolOne", "Alice", "198.51.100.11")
 	uCookies := loginSessionHelper(t, srv, ukey)
-	pCookies := loginSessionHelper(t, srv, p1Key)
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, uCookies), false, "user cookie")
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, pCookies), false, "pool cookie")
-
-	siteLogin := doReq(t, srv, http.MethodPost, "/api/v1/site-admin/session", map[string]string{"password": "admin-pass-123"}, nil, nil)
-	if siteLogin.Code != http.StatusOK {
-		t.Fatalf("site admin login failed: %d", siteLogin.Code)
-	}
-	siteCookies := siteLogin.Result().Cookies()
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, siteCookies), false, "site admin cookie")
-
-	// 3. 登录 PoolOne 管理会话（同时验证 16 位管理码大小写与连字符规范化）。
-	formattedAdmin := strings.ToLower(formatAdminCode(p1Admin))
-	loginRec := doReq(t, srv, http.MethodPost, "/api/v1/pools/"+p1+"/admin/session", map[string]string{"admin_code": formattedAdmin}, nil, nil)
-	if loginRec.Code != http.StatusOK {
-		t.Fatalf("pool admin login failed: %d %s", loginRec.Code, loginRec.Body.String())
-	}
-	adminCookies := loginRec.Result().Cookies()
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, adminCookies), true, "pool1 authed")
-	// 持有 PoolOne 管理 Cookie 查询 PoolTwo 或不存在池必须返回 false。
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p2+"/admin/session", nil, nil, adminCookies), false, "pool1 cookie on pool2")
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/pol_missing/admin/session", nil, nil, adminCookies), false, "pool1 cookie on missing")
-
-	// 4. 站点管理员停用池后，不再返回 authenticated=true，且不返回 403 disabled 泄露状态。
 	originHdr := map[string]string{"Origin": "http://tokshare.local"}
-	disRec := doReq(t, srv, http.MethodPost, "/api/v1/site-admin/pools/"+p1+"/disable", nil, originHdr, siteCookies)
-	if disRec.Code != http.StatusOK {
-		t.Fatalf("disable pool failed: %d", disRec.Code)
-	}
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, adminCookies), false, "disabled pool with cookie")
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, nil), false, "disabled pool without cookie")
 
-	// 重新启用后，原已吊销会话仍为 false；重新登录管理码后恢复 true。
-	enRec := doReq(t, srv, http.MethodPost, "/api/v1/site-admin/pools/"+p1+"/enable", nil, originHdr, siteCookies)
-	if enRec.Code != http.StatusOK {
-		t.Fatalf("enable pool failed: %d", enRec.Code)
+	removed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/pools/" + p1 + "/admin/session"},
+		{http.MethodGet, "/api/v1/pools/" + p1 + "/admin/session"},
+		{http.MethodDelete, "/api/v1/pools/" + p1 + "/admin/session"},
+		{http.MethodPost, "/api/v1/pools/" + p1 + "/admin/rotate-admin-code"},
 	}
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, adminCookies), false, "revoked cookie after re-enable")
-	reloginRec := doReq(t, srv, http.MethodPost, "/api/v1/pools/"+p1+"/admin/session", map[string]string{"admin_code": p1Admin}, nil, nil)
-	if reloginRec.Code != http.StatusOK {
-		t.Fatalf("re-login pool admin failed: %d", reloginRec.Code)
+	for _, tc := range removed {
+		rec := doReq(t, srv, tc.method, tc.path, nil, originHdr, uCookies)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed route %s %s must return 404, got %d (%s)", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
 	}
-	adminCookies = reloginRec.Result().Cookies()
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, adminCookies), true, "re-enabled and re-logged in")
-
-	// 5. 轮换管理码后旧管理会话立即失效，刷新后的新 Cookie 仍有效。
-	rotRec := doReq(t, srv, http.MethodPost, "/api/v1/pools/"+p1+"/admin/rotate-admin-code", nil, originHdr, adminCookies)
-	if rotRec.Code != http.StatusOK {
-		t.Fatalf("rotate admin code failed: %d", rotRec.Code)
-	}
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, adminCookies), false, "old cookie after rotate")
-	newAdminCookies := rotRec.Result().Cookies()
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, newAdminCookies), true, "new cookie after rotate")
-
-	// 6. 注销池管理会话后返回 false。
-	delRec := doReq(t, srv, http.MethodDelete, "/api/v1/pools/"+p1+"/admin/session", nil, originHdr, newAdminCookies)
-	if delRec.Code != http.StatusNoContent {
-		t.Fatalf("delete pool admin session failed: %d", delRec.Code)
-	}
-	assertAuthResp(doReq(t, srv, http.MethodGet, "/api/v1/pools/"+p1+"/admin/session", nil, nil, newAdminCookies), false, "after logout")
 }
 
 func TestRound4EmbeddedInstallScriptsAndVerifiedDownloadsAndOTASyncProxy(t *testing.T) {

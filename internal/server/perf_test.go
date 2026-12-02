@@ -30,12 +30,9 @@ func TestPerformance100kEventsConcurrentIngestAndCyclesCache(t *testing.T) {
 	})
 
 	uid, ukey := createUserHelper(t, srv, "PerfUser", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "PerfPool", "198.51.100.2")
+	pid, _ := createPoolHelper(t, srv, ukey, "PerfPool", "PerfUser", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + ukey}
-	poolCookies := loginSessionHelper(t, srv, pkey)
-
-	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "PerfUser"}, auth, nil)
+	poolCookies := loginSessionHelper(t, srv, ukey)
 
 	acc := model.LoginAccount(model.ProviderAnthropic, "perf@example.invalid", "org-perf")
 	now := clk.Now().UnixMilli()
@@ -227,8 +224,8 @@ func setup100kServer(tb testing.TB) (*Server, string, string, []*http.Cookie, st
 	ukey := "BENC12345678"
 	pid := "pol_bench"
 	pkey := "POOL12345678"
-	_, _ = srv.db.Exec(`INSERT INTO users (id, key_hash, name, created_at) VALUES (?, ?, 'Bench', ?)`, uid, HashSecret(ukey), now)
-	_, _ = srv.db.Exec(`INSERT INTO pools (id, key_hash, admin_hash, name, created_at) VALUES (?, ?, ?, 'BenchPool', ?)`, pid, HashSecret(pkey), HashSecret("ADMIN12345678901"), now)
+	_, _ = srv.db.Exec(`INSERT INTO users (id, key_hash, key_plain, name, created_at) VALUES (?, ?, ?, 'Bench', ?)`, uid, HashSecret(ukey), ukey, now)
+	_, _ = srv.db.Exec(`INSERT INTO pools (id, key_hash, key_plain, owner_user_id, name, created_at) VALUES (?, ?, ?, ?, 'BenchPool', ?)`, pid, HashSecret(pkey), pkey, uid, now)
 	_, _ = srv.db.Exec(`INSERT INTO pool_members (pool_id, user_id, nickname, joined_at) VALUES (?, ?, 'Bench', ?)`, pid, uid, now)
 
 	acc := model.LoginAccount(model.ProviderAnthropic, "bench@example.invalid", "org-b")
@@ -292,8 +289,8 @@ func setup100kServer(tb testing.TB) (*Server, string, string, []*http.Cookie, st
 	}
 	srv.cycleCache.InvalidateAll()
 
-	// 登录获取拼车会话 Cookie。
-	sessTok, err := srv.createSession(tb.Context(), "pool", pid, sessionTTL)
+	// 登录获取成员用户会话 Cookie。
+	sessTok, err := srv.createSession(tb.Context(), "user", uid, sessionTTL)
 	if err != nil {
 		tb.Fatal(err)
 	}

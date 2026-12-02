@@ -263,8 +263,10 @@ func (s *Server) registerRoutes() {
 	// 健康与公开只读接口
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/prices", s.handlePublicPrices)
+	s.mux.HandleFunc("GET /api/v1/invites/{pool_key}", s.handleGetInvite)
 
-	// 空间与池创建
+	// 注册、空间与池创建
+	s.mux.HandleFunc("POST /api/v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("POST /api/v1/users", s.handleCreateUser)
 	s.mux.HandleFunc("POST /api/v1/pools", s.handleCreatePool)
 
@@ -280,6 +282,8 @@ func (s *Server) registerRoutes() {
 	// 个人空间
 	s.mux.HandleFunc("GET /api/v1/me", s.handleGetMe)
 	s.mux.HandleFunc("PATCH /api/v1/me", s.handlePatchMe)
+	s.mux.HandleFunc("GET /api/v1/me/key", s.handleGetMeKey)
+	s.mux.HandleFunc("PATCH /api/v1/me/credentials", s.handlePatchMeCredentials)
 	s.mux.HandleFunc("POST /api/v1/me/rotate-key", s.handleRotateMeKey)
 	s.mux.HandleFunc("DELETE /api/v1/me", s.handleDeleteMe)
 	s.mux.HandleFunc("GET /api/v1/me/overview", s.handleMeOverview)
@@ -310,13 +314,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/quota-groups", s.handlePoolQuotaGroups)
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/cycles", s.handlePoolCycles)
 
-	// 拼车池管理
-	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/session", s.handlePoolAdminCreateSession)
-	s.mux.HandleFunc("GET /api/v1/pools/{id}/admin/session", s.handlePoolAdminGetSession)
-	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/admin/session", s.handlePoolAdminDeleteSession)
+	// 拼车池管理（仅所有者）
 	s.mux.HandleFunc("PATCH /api/v1/pools/{id}/admin", s.handlePoolAdminRename)
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/rotate-key", s.handlePoolAdminRotateKey)
-	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/rotate-admin-code", s.handlePoolAdminRotateAdminCode)
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/admin/members/{user_id}", s.handlePoolAdminRemoveMember)
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/quota-groups/merge", s.handlePoolAdminMergeQuotaGroup)
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/quota-groups/{group_id}/split", s.handlePoolAdminSplitQuotaGroup)
@@ -455,15 +455,19 @@ func (s *Server) authUserByBearer(w http.ResponseWriter, r *http.Request) (strin
 		return "", false
 	}
 	kh := HashSecret(norm)
-	var userID string
+	var userID, keyPlain string
 	var disabledAt sql.NullInt64
 	err = s.readDB.QueryRowContext(r.Context(), `
-		SELECT id, disabled_at FROM users WHERE key_hash = ?
-	`, kh).Scan(&userID, &disabledAt)
+		SELECT id, key_plain, disabled_at FROM users WHERE key_hash = ?
+	`, kh).Scan(&userID, &keyPlain, &disabledAt)
 	if err == nil {
 		if disabledAt.Valid {
 			writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
 			return "", false
+		}
+		// 旧数据没有保存 KEY 原文时，用已验证的规范化 KEY 回填。
+		if keyPlain == "" {
+			_, _ = s.db.ExecContext(r.Context(), `UPDATE users SET key_plain = ? WHERE id = ? AND key_plain = ''`, norm, userID)
 		}
 		return userID, true
 	}
@@ -519,59 +523,32 @@ func (s *Server) authPersonal(w http.ResponseWriter, r *http.Request) (userID st
 	return subjectID, true, true
 }
 
-// authPoolRead 验证对指定拼车池的只读权限：该池的拼车会话，或已加入该池的活跃成员个人会话/Bearer。
-func (s *Server) authPoolRead(w http.ResponseWriter, r *http.Request, poolID string) bool {
-	// 先检查池本身是否存在且未停用。
+// authPoolRead 验证对指定拼车池的只读权限：已登录用户且为该池活跃成员。
+func (s *Server) authPoolRead(w http.ResponseWriter, r *http.Request, poolID string) (string, bool) {
+	userID, _, ok := s.authPersonal(w, r)
+	if !ok {
+		return "", false
+	}
+
 	var poolDisabled sql.NullInt64
 	err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM pools WHERE id = ?`, poolID).Scan(&poolDisabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
-		return false
+		return "", false
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池失败")
-		return false
+		return "", false
 	}
 	if poolDisabled.Valid {
 		writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
-		return false
+		return "", false
 	}
 
-	// 支持 Bearer 个人 KEY（必须是活跃成员）。
-	if _, hasBearer := parseBearer(r); hasBearer {
-		uid, valid := s.authUserByBearer(w, r)
-		if !valid {
-			return false
-		}
-		return s.requireActivePoolMember(w, r, poolID, uid)
+	if !s.requireActivePoolMember(w, r, poolID, userID) {
+		return "", false
 	}
-
-	kind, subjectID, _, found := s.lookupSession(r.Context(), r, cookieSession)
-	if !found {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "需要拼车会话或已加入该池的个人会话")
-		return false
-	}
-	if kind == "pool" {
-		if subjectID != poolID {
-			writeError(w, http.StatusForbidden, "forbidden", "当前拼车会话无权访问该拼车池")
-			return false
-		}
-		return true
-	}
-	if kind == "user" {
-		var userDisabled sql.NullInt64
-		if err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&userDisabled); err != nil {
-			writeError(w, http.StatusUnauthorized, "unauthorized", "个人会话无效")
-			return false
-		}
-		if userDisabled.Valid {
-			writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
-			return false
-		}
-		return s.requireActivePoolMember(w, r, poolID, subjectID)
-	}
-	writeError(w, http.StatusUnauthorized, "unauthorized", "无效会话类型")
-	return false
+	return userID, true
 }
 
 func (s *Server) requireActivePoolMember(w http.ResponseWriter, r *http.Request, poolID, userID string) bool {
@@ -590,65 +567,32 @@ func (s *Server) requireActivePoolMember(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// authPoolAdmin 验证拼车池管理码（Header X-Pool-Admin-Code 或绑定该池的 Cookie）。
-func (s *Server) authPoolAdmin(w http.ResponseWriter, r *http.Request, poolID string) (viaCookie bool, ok bool) {
-	if code := strings.TrimSpace(r.Header.Get("X-Pool-Admin-Code")); code != "" {
-		if !s.checkOrigin(w, r, false) {
-			return false, false
-		}
-		ip := s.clientIP(r)
-		if allowed, retry := s.limiter.AllowAuth(ip); !allowed {
-			writeRateLimited(w, retry, "鉴权失败次数过多，请稍后重试")
-			return false, false
-		}
-		var adminHash string
-		var disabledAt sql.NullInt64
-		err := s.db.QueryRowContext(r.Context(), `SELECT admin_hash, disabled_at FROM pools WHERE id = ?`, poolID).Scan(&adminHash, &disabledAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			s.limiter.RecordAuthFailure(ip)
-			writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
-			return false, false
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "校验管理码失败")
-			return false, false
-		}
-		if disabledAt.Valid {
-			writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
-			return false, false
-		}
-		norm, normErr := normalizeAdminCode(code)
-		if normErr != nil || HashSecret(norm) != adminHash {
-			s.limiter.RecordAuthFailure(ip)
-			writeError(w, http.StatusForbidden, "forbidden", "池管理码错误")
-			return false, false
-		}
-		return false, true
+// authPoolOwner 验证当前登录用户是否为指定拼车池的所有者（同时校验写操作 Origin）。
+func (s *Server) authPoolOwner(w http.ResponseWriter, r *http.Request, poolID string) (string, bool) {
+	userID, _, ok := s.authPersonal(w, r)
+	if !ok {
+		return "", false
 	}
-
-	if !s.checkOrigin(w, r, true) {
-		return false, false
-	}
-	kind, subjectID, _, found := s.lookupSession(r.Context(), r, cookiePoolAdmin)
-	if !found || kind != "pool_admin" || subjectID != poolID {
-		writeError(w, http.StatusForbidden, "forbidden", "需要该拼车池的管理权限")
-		return false, false
-	}
+	var ownerID sql.NullString
 	var disabledAt sql.NullInt64
-	err := s.db.QueryRowContext(r.Context(), `SELECT disabled_at FROM pools WHERE id = ?`, poolID).Scan(&disabledAt)
+	err := s.readDB.QueryRowContext(r.Context(), `SELECT owner_user_id, disabled_at FROM pools WHERE id = ?`, poolID).Scan(&ownerID, &disabledAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "拼车池不存在")
-		return false, false
+		return "", false
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询拼车池失败")
-		return false, false
+		return "", false
 	}
 	if disabledAt.Valid {
 		writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
-		return false, false
+		return "", false
 	}
-	return true, true
+	if !ownerID.Valid || ownerID.String != userID {
+		writeError(w, http.StatusForbidden, "forbidden", "仅拼车池所有者可执行此操作")
+		return "", false
+	}
+	return userID, true
 }
 
 // authSiteAdmin 验证站点管理员会话 Cookie，并校验写操作 Origin。

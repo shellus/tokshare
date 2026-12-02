@@ -448,6 +448,9 @@ func TestInstallScenariosAndInteractiveSharing(t *testing.T) {
 		if !strings.Contains(out.String(), model.FormatKey(generatedPersonalKey)) {
 			t.Fatalf("output should display formatted personal key:\n%s", out.String())
 		}
+		if !strings.Contains(out.String(), "设置用户名和密码") || !strings.Contains(out.String(), srv.URL) {
+			t.Fatalf("output should prompt user to login web UI to set username and password:\n%s", out.String())
+		}
 		if len(joinedPools) != 1 || joinedPools[0] != validPoolKey+":Alice" {
 			t.Fatalf("joinedPools = %v", joinedPools)
 		}

@@ -354,6 +354,11 @@ type IncompleteMarker struct {
 type PoolInfo struct {
 	ID                   string             `json:"id"`
 	Name                 string             `json:"name"`
+	OwnerUserID          *string            `json:"owner_user_id"`
+	IsOwner              bool               `json:"is_owner"`
+	Key                  string             `json:"key"`
+	KeyFormatted         string             `json:"key_formatted"`
+	InvitePath           string             `json:"invite_path"`
 	CreatedAt            int64              `json:"created_at"`
 	MemberCount          int                `json:"member_count"`
 	ActiveShareCount     int                `json:"active_share_count"`

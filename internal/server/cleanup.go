@@ -33,13 +33,14 @@ func (s *Server) RunCleanup(ctx context.Context) (CleanupResult, error) {
 	}
 	res.DeletedSessions, _ = rSess.RowsAffected()
 
-	// 2. 删除从未上报且创建时间超过 7 天的个人空间（已有主机、事件或观测数据的绝不自动删除）。
+	// 2. 删除从未上报且创建时间超过 7 天的个人空间（已有主机、事件、观测数据或仍拥有拼车池的绝不自动删除）。
 	rUsers, err := tx.ExecContext(ctx, `
 		DELETE FROM users
 		WHERE created_at <= ?
 			AND NOT EXISTS (SELECT 1 FROM hosts h WHERE h.user_id = users.id)
 			AND NOT EXISTS (SELECT 1 FROM events e WHERE e.user_id = users.id)
 			AND NOT EXISTS (SELECT 1 FROM quota_observations o WHERE o.user_id = users.id)
+			AND NOT EXISTS (SELECT 1 FROM pools p WHERE p.owner_user_id = users.id)
 	`, cutoff)
 	if err != nil {
 		return res, err

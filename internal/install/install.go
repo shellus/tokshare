@@ -149,7 +149,8 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 			}
 			personalKey = newKey
 			res.CreatedPersonal = true
-			fmt.Fprintf(opts.Out, "\n已自动创建个人空间，个人 KEY（请妥善保存，仅显示一次）: %s\n\n", model.FormatKey(personalKey))
+			fmt.Fprintf(opts.Out, "\n已自动创建个人空间，个人 KEY: %s\n", model.FormatKey(personalKey))
+			fmt.Fprintf(opts.Out, "请使用此个人 KEY 登录网页（%s）设置用户名和密码。\n\n", serverURL)
 		}
 		if kind, err := srv.Login(ctx, personalKey); err != nil {
 			return nil, fmt.Errorf("使用个人 KEY 登录服务端失败: %w", err)
@@ -251,7 +252,7 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	// 加入拼车池时的账号共享：非交互模式绝不共享。
 	if res.JoinedPool != nil {
 		if !opts.Interactive {
-			fmt.Fprintln(opts.Out, "当前为非交互安装，未自动共享任何账号。请使用个人 KEY 登录网页勾选要共享的账号。")
+			fmt.Fprintln(opts.Out, "当前为非交互安装，未自动共享任何账号。请登录网页勾选要共享的账号。")
 		} else if len(uniqueAccounts) == 0 {
 			fmt.Fprintln(opts.Out, "暂未检测到本地已登录账号，后续可在网页勾选要共享的账号。")
 		} else {

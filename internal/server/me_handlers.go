@@ -73,17 +73,133 @@ func (s *Server) generateUniqueKey(ctx context.Context) (string, string, error) 
 	return "", "", errors.New("生成唯一 KEY 失败")
 }
 
+func userProfilePayload(id, name string, username sql.NullString, hasPassword bool, createdAt int64) map[string]any {
+	var uname any
+	if username.Valid {
+		uname = username.String
+	}
+	return map[string]any{
+		"id":           id,
+		"name":         name,
+		"username":     uname,
+		"has_password": hasPassword,
+		"created_at":   createdAt,
+	}
+}
+
+func isSQLiteUniqueErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "constraint failed")
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if !s.checkOrigin(w, r, false) {
+		return
+	}
+	if !s.cfgMgr.Current().SelfRegister {
+		writeError(w, http.StatusForbidden, "self_register_disabled", "站点已关闭自助注册")
+		return
+	}
+	ip := s.clientIP(r)
+	if allowed, retry := s.limiter.CanCreate(ip); !allowed {
+		writeRateLimited(w, retry, "创建频率超过限制，请明天再试")
+		return
+	}
+
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Name     string `json:"name"`
+	}
+	if err := decodeJSON(r, &req, 16<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
+		return
+	}
+	username, validUser := validateUsername(req.Username)
+	if !validUser {
+		writeError(w, http.StatusBadRequest, "bad_request", "用户名须为 3～32 位字母、数字、_、-、.")
+		return
+	}
+	if !isValidPassword(req.Password) {
+		writeError(w, http.StatusBadRequest, "bad_request", "密码长度须为 8～72 字节")
+		return
+	}
+	name, validName := cleanText(req.Name, maxTextRunes)
+	if !validName {
+		writeError(w, http.StatusBadRequest, "bad_request", "名称长度不得超过 64 个字符")
+		return
+	}
+
+	ctx := r.Context()
+	var exists int
+	err := s.readDB.QueryRowContext(ctx, `SELECT 1 FROM users WHERE lower(username) = lower(?)`, username).Scan(&exists)
+	if err == nil {
+		writeError(w, http.StatusConflict, "conflict", "用户名已被占用")
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusInternalServerError, "internal_error", "检查用户名失败")
+		return
+	}
+
+	pwHash, err := hashUserPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "处理密码失败")
+		return
+	}
+
+	if allowed, retry := s.limiter.AllowCreate(ip); !allowed {
+		writeRateLimited(w, retry, "创建频率超过限制，请明天再试")
+		return
+	}
+
+	id, err := generateID("usr")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "生成用户 ID 失败")
+		return
+	}
+	rawKey, keyHash, err := s.generateUniqueKey(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "生成个人 KEY 失败")
+		return
+	}
+	now := s.now().UnixMilli()
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO users (id, key_hash, key_plain, username, password_hash, name, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, id, keyHash, rawKey, username, pwHash, name, now); err != nil {
+		if isSQLiteUniqueErr(err) {
+			writeError(w, http.StatusConflict, "conflict", "用户名已被占用")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "注册账号失败")
+		return
+	}
+
+	tok, err := s.createSession(ctx, "user", id, sessionTTL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "创建会话失败")
+		return
+	}
+	setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookieSession, tok, int(sessionTTL.Seconds()))
+	_, _, _, isSiteAdmin := s.lookupSession(ctx, r, cookieSiteAdmin)
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"type":       "user",
+		"user":       userProfilePayload(id, name, sql.NullString{String: username, Valid: true}, true, now),
+		"site_admin": isSiteAdmin,
+	})
+}
+
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if !s.checkOrigin(w, r, false) {
 		return
 	}
 	if !s.cfgMgr.Current().SelfRegister {
 		writeError(w, http.StatusForbidden, "self_register_disabled", "站点已关闭自助创建")
-		return
-	}
-	ip := s.clientIP(r)
-	if allowed, retry := s.limiter.AllowCreate(ip); !allowed {
-		writeRateLimited(w, retry, "创建频率超过限制，请明天再试")
 		return
 	}
 
@@ -102,6 +218,12 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ip := s.clientIP(r)
+	if allowed, retry := s.limiter.AllowCreate(ip); !allowed {
+		writeRateLimited(w, retry, "创建频率超过限制，请明天再试")
+		return
+	}
+
 	id, err := generateID("usr")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "生成空间 ID 失败")
@@ -114,8 +236,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.now().UnixMilli()
 	if _, err := s.db.ExecContext(r.Context(), `
-		INSERT INTO users (id, key_hash, name, created_at) VALUES (?, ?, ?, ?)
-	`, id, keyHash, name, now); err != nil {
+		INSERT INTO users (id, key_hash, key_plain, name, created_at) VALUES (?, ?, ?, ?, ?)
+	`, id, keyHash, rawKey, name, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "创建个人空间失败")
 		return
 	}
@@ -130,63 +252,88 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
-	if !s.checkOrigin(w, r, false) {
+	userID, _, ok := s.authPersonal(w, r)
+	if !ok {
 		return
 	}
-	if !s.cfgMgr.Current().SelfRegister {
-		writeError(w, http.StatusForbidden, "self_register_disabled", "站点已关闭自助创建")
+
+	var req struct {
+		Name     string `json:"name"`
+		Nickname string `json:"nickname"`
+	}
+	if err := decodeJSON(r, &req, 16<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
 		return
 	}
+	name, validName := cleanText(req.Name, maxTextRunes)
+	if !validName || name == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "池名称必填且不得超过 64 个字符")
+		return
+	}
+	nick, validNick := cleanText(req.Nickname, maxTextRunes)
+	if !validNick || nick == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "昵称必填且不得超过 64 个字符")
+		return
+	}
+
 	ip := s.clientIP(r)
 	if allowed, retry := s.limiter.AllowCreate(ip); !allowed {
 		writeRateLimited(w, retry, "创建频率超过限制，请明天再试")
 		return
 	}
 
-	var req struct {
-		Name string `json:"name"`
-	}
-	if err := decodeJSON(r, &req, 16<<10); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
-		return
-	}
-	name, ok := cleanText(req.Name, maxTextRunes)
-	if !ok || name == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "池名称必填且不得超过 64 个字符")
-		return
-	}
-
+	ctx := r.Context()
 	id, err := generateID("pol")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "生成池 ID 失败")
 		return
 	}
-	rawKey, keyHash, err := s.generateUniqueKey(r.Context())
+	rawKey, keyHash, err := s.generateUniqueKey(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "生成拼车 KEY 失败")
 		return
 	}
-	adminCode, err := GenerateAdminCode()
+	now := s.now().UnixMilli()
+
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "生成管理码失败")
+		writeError(w, http.StatusInternalServerError, "internal_error", "开启事务失败")
 		return
 	}
-	now := s.now().UnixMilli()
-	if _, err := s.db.ExecContext(r.Context(), `
-		INSERT INTO pools (id, key_hash, admin_hash, name, created_at) VALUES (?, ?, ?, ?, ?)
-	`, id, keyHash, HashSecret(adminCode), name, now); err != nil {
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO pools (id, key_hash, key_plain, owner_user_id, name, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+	`, id, keyHash, rawKey, userID, name, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "创建拼车池失败")
 		return
 	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO pool_members (pool_id, user_id, nickname, joined_at)
+		VALUES (?, ?, ?, ?)
+	`, id, userID, nick, now); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "加入拼车池失败")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "提交事务失败")
+		return
+	}
+
+	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "member", TS: now})
+	formatted := model.FormatKey(rawKey)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"id":                   id,
-		"name":                 name,
-		"key":                  rawKey,
-		"key_formatted":        model.FormatKey(rawKey),
-		"admin_code":           adminCode,
-		"admin_code_formatted": formatAdminCode(adminCode),
-		"created_at":           now,
+		"id":            id,
+		"name":          name,
+		"nickname":      nick,
+		"owner_user_id": userID,
+		"is_owner":      true,
+		"key":           rawKey,
+		"key_formatted": formatted,
+		"invite_path":   "/join/" + formatted,
+		"created_at":    now,
 	})
 }
 
@@ -201,75 +348,108 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Key string `json:"key"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Key      string `json:"key"`
 	}
 	if err := decodeJSON(r, &req, 16<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
 		return
 	}
-	norm, normErr := model.NormalizeKey(req.Key)
-	if normErr != nil {
-		s.limiter.RecordAuthFailure(ip)
-		writeError(w, http.StatusUnauthorized, "unauthorized", "KEY 无效")
+	ctx := r.Context()
+	hasKey := strings.TrimSpace(req.Key) != ""
+	hasUserPass := strings.TrimSpace(req.Username) != "" || req.Password != ""
+	if hasKey && hasUserPass {
+		writeError(w, http.StatusBadRequest, "bad_request", "请使用用户名密码或个人 KEY 之一登录")
 		return
 	}
-	kh := HashSecret(norm)
-	ctx := r.Context()
+	if !hasKey && !hasUserPass {
+		writeError(w, http.StatusBadRequest, "bad_request", "请提供用户名和密码，或个人 KEY")
+		return
+	}
 
-	// 先查个人空间。
-	var uid, uname string
+	var uid, uname, pwHash, keyPlain string
+	var username sql.NullString
 	var uCreated int64
 	var uDisabled sql.NullInt64
-	err := s.db.QueryRowContext(ctx, `SELECT id, name, created_at, disabled_at FROM users WHERE key_hash = ?`, kh).
-		Scan(&uid, &uname, &uCreated, &uDisabled)
-	if err == nil {
+
+	if hasKey {
+		norm, normErr := model.NormalizeKey(req.Key)
+		if normErr != nil {
+			s.limiter.RecordAuthFailure(ip)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "个人 KEY 无效")
+			return
+		}
+		kh := HashSecret(norm)
+		err := s.db.QueryRowContext(ctx, `
+			SELECT id, name, username, password_hash, key_plain, created_at, disabled_at
+			FROM users WHERE key_hash = ?
+		`, kh).Scan(&uid, &uname, &username, &pwHash, &keyPlain, &uCreated, &uDisabled)
+		if err == nil {
+			if uDisabled.Valid {
+				writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
+				return
+			}
+			// 旧数据没有保存 KEY 原文时，登录成功即回填。
+			if keyPlain == "" {
+				_, _ = s.db.ExecContext(ctx, `UPDATE users SET key_plain = ? WHERE id = ? AND key_plain = ''`, norm, uid)
+			}
+		} else if errors.Is(err, sql.ErrNoRows) {
+			var poolID string
+			if perr := s.readDB.QueryRowContext(ctx, `SELECT id FROM pools WHERE key_hash = ?`, kh).Scan(&poolID); perr == nil {
+				s.limiter.RecordAuthFailure(ip)
+				writeError(w, http.StatusBadRequest, "pool_key_not_allowed", "拼车 KEY 用于加入，请登录后加入")
+				return
+			}
+			s.limiter.RecordAuthFailure(ip)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "个人 KEY 无效")
+			return
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号失败")
+			return
+		}
+	} else {
+		loginUser := strings.TrimSpace(req.Username)
+		if loginUser == "" || req.Password == "" {
+			writeError(w, http.StatusBadRequest, "bad_request", "请输入用户名和密码")
+			return
+		}
+		err := s.db.QueryRowContext(ctx, `
+			SELECT id, name, username, password_hash, created_at, disabled_at
+			FROM users WHERE lower(username) = lower(?)
+		`, loginUser).Scan(&uid, &uname, &username, &pwHash, &uCreated, &uDisabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			s.limiter.RecordAuthFailure(ip)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "用户名或密码错误")
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号失败")
+			return
+		}
+		if pwHash == "" || !verifyUserPassword(pwHash, req.Password) {
+			s.limiter.RecordAuthFailure(ip)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "用户名或密码错误")
+			return
+		}
 		if uDisabled.Valid {
-			writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
+			writeError(w, http.StatusForbidden, "disabled", "该账号已被站点管理员停用")
 			return
 		}
-		tok, err := s.createSession(ctx, "user", uid, sessionTTL)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "创建会话失败")
-			return
-		}
-		setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookieSession, tok, int(sessionTTL.Seconds()))
-		writeJSON(w, http.StatusOK, map[string]any{
-			"type": "user",
-			"user": map[string]any{"id": uid, "name": uname, "created_at": uCreated},
-		})
-		return
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询空间失败")
-		return
 	}
 
-	// 再查拼车池。
-	var pid, pname string
-	var pCreated int64
-	var pDisabled sql.NullInt64
-	err = s.db.QueryRowContext(ctx, `SELECT id, name, created_at, disabled_at FROM pools WHERE key_hash = ?`, kh).
-		Scan(&pid, &pname, &pCreated, &pDisabled)
-	if err == nil {
-		if pDisabled.Valid {
-			writeError(w, http.StatusForbidden, "disabled", "该拼车池已被站点管理员停用")
-			return
-		}
-		tok, err := s.createSession(ctx, "pool", pid, sessionTTL)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "创建会话失败")
-			return
-		}
-		setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookieSession, tok, int(sessionTTL.Seconds()))
-		writeJSON(w, http.StatusOK, map[string]any{
-			"type": "pool",
-			"pool": map[string]any{"id": pid, "name": pname, "created_at": pCreated},
-		})
+	tok, err := s.createSession(ctx, "user", uid, sessionTTL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "创建会话失败")
 		return
 	}
-
-	s.limiter.RecordAuthFailure(ip)
-	writeError(w, http.StatusUnauthorized, "unauthorized", "KEY 无效")
+	setSessionCookie(w, r, s.cfgMgr.Current().TrustedProxies, cookieSession, tok, int(sessionTTL.Seconds()))
+	_, _, _, isSiteAdmin := s.lookupSession(ctx, r, cookieSiteAdmin)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type":       "user",
+		"user":       userProfilePayload(uid, uname, username, pwHash != "", uCreated),
+		"site_admin": isSiteAdmin,
+	})
 }
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
@@ -277,48 +457,30 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	_, _, _, isSiteAdmin := s.lookupSession(ctx, r, cookieSiteAdmin)
 
 	kind, subjectID, _, found := s.lookupSession(ctx, r, cookieSession)
-	if !found {
+	if !found || kind != "user" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"type":       "none",
 			"site_admin": isSiteAdmin,
 		})
 		return
 	}
-	if kind == "user" {
-		var id, name string
-		var createdAt int64
-		var disabled sql.NullInt64
-		err := s.db.QueryRowContext(ctx, `SELECT id, name, created_at, disabled_at FROM users WHERE id = ?`, subjectID).
-			Scan(&id, &name, &createdAt, &disabled)
-		if err != nil || disabled.Valid {
-			writeJSON(w, http.StatusOK, map[string]any{"type": "none", "site_admin": isSiteAdmin})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"type":       "user",
-			"user":       map[string]any{"id": id, "name": name, "created_at": createdAt},
-			"site_admin": isSiteAdmin,
-		})
+	var id, name, pwHash string
+	var username sql.NullString
+	var createdAt int64
+	var disabled sql.NullInt64
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT id, name, username, password_hash, created_at, disabled_at
+		FROM users WHERE id = ?
+	`, subjectID).Scan(&id, &name, &username, &pwHash, &createdAt, &disabled)
+	if err != nil || disabled.Valid {
+		writeJSON(w, http.StatusOK, map[string]any{"type": "none", "site_admin": isSiteAdmin})
 		return
 	}
-	if kind == "pool" {
-		var id, name string
-		var createdAt int64
-		var disabled sql.NullInt64
-		err := s.db.QueryRowContext(ctx, `SELECT id, name, created_at, disabled_at FROM pools WHERE id = ?`, subjectID).
-			Scan(&id, &name, &createdAt, &disabled)
-		if err != nil || disabled.Valid {
-			writeJSON(w, http.StatusOK, map[string]any{"type": "none", "site_admin": isSiteAdmin})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"type":       "pool",
-			"pool":       map[string]any{"id": id, "name": name, "created_at": createdAt},
-			"site_admin": isSiteAdmin,
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"type": "none", "site_admin": isSiteAdmin})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"type":       "user",
+		"user":       userProfilePayload(id, name, username, pwHash != "", createdAt),
+		"site_admin": isSiteAdmin,
+	})
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -338,30 +500,28 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	var id, name string
+	var id, name, pwHash string
+	var username sql.NullString
 	var createdAt int64
 	var hostCount, poolCount, unsharedCount, unknownCount int
 	err := s.readDB.QueryRowContext(ctx, `
-		SELECT u.id, u.name, u.created_at,
+		SELECT u.id, u.name, u.username, u.password_hash, u.created_at,
 			(SELECT COUNT(*) FROM hosts h WHERE h.user_id = u.id),
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.user_id = u.id AND pm.left_at IS NULL),
 			(SELECT COUNT(*) FROM accounts a WHERE a.user_id = u.id AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.account_id = a.id)),
 			(SELECT COUNT(*) FROM events e WHERE e.user_id = u.id AND e.deleted = 0 AND e.account_id IS NULL)
 		FROM users u WHERE u.id = ?
-	`, userID).Scan(&id, &name, &createdAt, &hostCount, &poolCount, &unsharedCount, &unknownCount)
+	`, userID).Scan(&id, &name, &username, &pwHash, &createdAt, &hostCount, &poolCount, &unsharedCount, &unknownCount)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取个人空间信息失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id":                          id,
-		"name":                        name,
-		"created_at":                  createdAt,
-		"host_count":                  hostCount,
-		"pool_count":                  poolCount,
-		"unshared_new_accounts_count": unsharedCount,
-		"unknown_events_count":        unknownCount,
-	})
+	resp := userProfilePayload(id, name, username, pwHash != "", createdAt)
+	resp["host_count"] = hostCount
+	resp["pool_count"] = poolCount
+	resp["unshared_new_accounts_count"] = unsharedCount
+	resp["unknown_events_count"] = unknownCount
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePatchMe(w http.ResponseWriter, r *http.Request) {
@@ -385,9 +545,164 @@ func (s *Server) handlePatchMe(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新名称失败")
 		return
 	}
+	var username sql.NullString
+	var pwHash string
 	var createdAt int64
-	_ = s.db.QueryRowContext(r.Context(), `SELECT created_at FROM users WHERE id = ?`, userID).Scan(&createdAt)
-	writeJSON(w, http.StatusOK, map[string]any{"id": userID, "name": name, "created_at": createdAt})
+	_ = s.db.QueryRowContext(r.Context(), `SELECT username, password_hash, created_at FROM users WHERE id = ?`, userID).Scan(&username, &pwHash, &createdAt)
+	writeJSON(w, http.StatusOK, userProfilePayload(userID, name, username, pwHash != "", createdAt))
+}
+
+func (s *Server) handleGetMeKey(w http.ResponseWriter, r *http.Request) {
+	userID, _, ok := s.authPersonal(w, r)
+	if !ok {
+		return
+	}
+	var keyPlain string
+	if err := s.readDB.QueryRowContext(r.Context(), `SELECT key_plain FROM users WHERE id = ?`, userID).Scan(&keyPlain); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "读取个人 KEY 失败")
+		return
+	}
+	if keyPlain == "" {
+		writeError(w, http.StatusNotFound, "key_unavailable", "尚未保存个人 KEY 原文，请用个人 KEY 重新登录、等待客户端上报，或轮换 KEY")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"key":           keyPlain,
+		"key_formatted": model.FormatKey(keyPlain),
+	})
+}
+
+func (s *Server) handlePatchMeCredentials(w http.ResponseWriter, r *http.Request) {
+	userID, viaCookie, ok := s.authPersonal(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Username        *string `json:"username"`
+		Password        *string `json:"password"`
+		CurrentPassword string  `json:"current_password"`
+	}
+	if err := decodeJSON(r, &req, 16<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
+		return
+	}
+	if req.Username == nil && req.Password == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请提供要修改的 username 或 password")
+		return
+	}
+
+	ctx := r.Context()
+	var curName, curPWHash string
+	var curUsername sql.NullString
+	var createdAt int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT name, username, password_hash, created_at FROM users WHERE id = ?
+	`, userID).Scan(&curName, &curUsername, &curPWHash, &createdAt); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "读取账号信息失败")
+		return
+	}
+
+	if curPWHash != "" {
+		if req.CurrentPassword == "" {
+			writeError(w, http.StatusBadRequest, "bad_request", "已设置密码时，修改用户名或密码须提供 current_password")
+			return
+		}
+		ip := s.clientIP(r)
+		if allowed, retry := s.limiter.AllowAuth(ip); !allowed {
+			writeRateLimited(w, retry, "鉴权失败次数过多，请稍后重试")
+			return
+		}
+		if !verifyUserPassword(curPWHash, req.CurrentPassword) {
+			s.limiter.RecordAuthFailure(ip)
+			writeError(w, http.StatusUnauthorized, "unauthorized", "当前密码错误")
+			return
+		}
+	}
+
+	nextUsername := curUsername
+	if req.Username != nil {
+		u, valid := validateUsername(*req.Username)
+		if !valid {
+			writeError(w, http.StatusBadRequest, "bad_request", "用户名须为 3～32 位字母、数字、_、-、.")
+			return
+		}
+		var other int
+		err := s.readDB.QueryRowContext(ctx, `
+			SELECT 1 FROM users WHERE lower(username) = lower(?) AND id != ?
+		`, u, userID).Scan(&other)
+		if err == nil {
+			writeError(w, http.StatusConflict, "conflict", "用户名已被占用")
+			return
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusInternalServerError, "internal_error", "检查用户名失败")
+			return
+		}
+		nextUsername = sql.NullString{String: u, Valid: true}
+	}
+
+	nextPWHash := curPWHash
+	if req.Password != nil {
+		if !isValidPassword(*req.Password) {
+			writeError(w, http.StatusBadRequest, "bad_request", "密码长度须为 8～72 字节")
+			return
+		}
+		h, err := hashUserPassword(*req.Password)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "处理密码失败")
+			return
+		}
+		nextPWHash = h
+	}
+
+	var curTokenHash string
+	if viaCookie {
+		_, _, curTokenHash, _ = s.lookupSession(ctx, r, cookieSession)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "开启事务失败")
+		return
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE users SET username = ?, password_hash = ? WHERE id = ?
+	`, nextUsername, nextPWHash, userID); err != nil {
+		if isSQLiteUniqueErr(err) {
+			writeError(w, http.StatusConflict, "conflict", "用户名已被占用")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "internal_error", "更新账号凭据失败")
+		return
+	}
+
+	// 修改密码后吊销该用户的其他会话，保留当前 Cookie 会话。
+	if req.Password != nil {
+		if curTokenHash != "" {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM sessions WHERE kind = 'user' AND subject_id = ? AND token_hash != ?
+			`, userID, curTokenHash); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "清理其他会话失败")
+				return
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `
+				DELETE FROM sessions WHERE kind = 'user' AND subject_id = ?
+			`, userID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "清理旧会话失败")
+				return
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "提交事务失败")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, userProfilePayload(userID, curName, nextUsername, nextPWHash != "", createdAt))
 }
 
 func (s *Server) handleRotateMeKey(w http.ResponseWriter, r *http.Request) {
@@ -407,7 +722,7 @@ func (s *Server) handleRotateMeKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE users SET key_hash = ? WHERE id = ?`, keyHash, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET key_hash = ?, key_plain = ? WHERE id = ?`, keyHash, rawKey, userID); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "更新 KEY 失败")
 		return
 	}
@@ -1468,7 +1783,7 @@ func (s *Server) handleListMePools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.readDB.QueryContext(r.Context(), `
-		SELECT pm.pool_id, p.name, pm.nickname, pm.joined_at, pm.left_at,
+		SELECT pm.pool_id, p.name, p.owner_user_id, pm.nickname, pm.joined_at, pm.left_at,
 			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = pm.pool_id AND s.user_id = pm.user_id AND s.valid_to IS NULL)
 		FROM pool_members pm
 		JOIN pools p ON p.id = pm.pool_id
@@ -1482,21 +1797,29 @@ func (s *Server) handleListMePools(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type item struct {
-		PoolID           string `json:"pool_id"`
-		PoolName         string `json:"pool_name"`
-		Nickname         string `json:"nickname"`
-		JoinedAt         int64  `json:"joined_at"`
-		LeftAt           *int64 `json:"left_at"`
-		Active           bool   `json:"active"`
-		ActiveShareCount int    `json:"active_share_count"`
+		PoolID           string  `json:"pool_id"`
+		PoolName         string  `json:"pool_name"`
+		OwnerUserID      *string `json:"owner_user_id"`
+		IsOwner          bool    `json:"is_owner"`
+		Nickname         string  `json:"nickname"`
+		JoinedAt         int64   `json:"joined_at"`
+		LeftAt           *int64  `json:"left_at"`
+		Active           bool    `json:"active"`
+		ActiveShareCount int     `json:"active_share_count"`
 	}
 	out := make([]item, 0)
 	for rows.Next() {
 		var it item
+		var ownerID sql.NullString
 		var left sql.NullInt64
-		if err := rows.Scan(&it.PoolID, &it.PoolName, &it.Nickname, &it.JoinedAt, &left, &it.ActiveShareCount); err != nil {
+		if err := rows.Scan(&it.PoolID, &it.PoolName, &ownerID, &it.Nickname, &it.JoinedAt, &left, &it.ActiveShareCount); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描拼车池列表失败")
 			return
+		}
+		if ownerID.Valid {
+			v := ownerID.String
+			it.OwnerUserID = &v
+			it.IsOwner = v == userID
 		}
 		if left.Valid {
 			v := left.Int64
@@ -1663,6 +1986,12 @@ func (s *Server) handleLeavePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	poolID := r.PathValue("pool_id")
+	var ownerID sql.NullString
+	err := s.readDB.QueryRowContext(r.Context(), `SELECT owner_user_id FROM pools WHERE id = ?`, poolID).Scan(&ownerID)
+	if err == nil && ownerID.Valid && ownerID.String == userID {
+		writeError(w, http.StatusConflict, "conflict", "拼车池所有者不能退出，如需解散请销毁拼车池")
+		return
+	}
 	removed, err := s.leaveOrRemoveMember(r.Context(), poolID, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "退出拼车池失败")

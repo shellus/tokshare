@@ -240,4 +240,17 @@ CREATE INDEX idx_rejected_events_event ON rejected_events(user_id, event_id);
 ALTER TABLE prices ADD COLUMN provider TEXT NOT NULL DEFAULT '';
 ALTER TABLE prices ADD COLUMN note TEXT NOT NULL DEFAULT '';
 `,
+	`
+ALTER TABLE users ADD COLUMN username TEXT;
+ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN key_plain TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX idx_users_username_lower ON users(lower(username)) WHERE username IS NOT NULL;
+
+ALTER TABLE pools ADD COLUMN key_plain TEXT NOT NULL DEFAULT '';
+ALTER TABLE pools ADD COLUMN owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE pools DROP COLUMN admin_hash;
+CREATE INDEX idx_pools_owner ON pools(owner_user_id);
+
+DELETE FROM sessions WHERE kind IN ('pool', 'pool_admin');
+`,
 }

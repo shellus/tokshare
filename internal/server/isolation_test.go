@@ -116,26 +116,17 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
 	_, bobKey := createUserHelper(t, srv, "Bob", "198.51.100.2")
-	pid, pkey, _ := createPoolHelper(t, srv, "CarPool", "198.51.100.3")
+	pid, pkey := createPoolHelper(t, srv, aliceKey, "CarPool", "Alice", "198.51.100.3")
 
 	aliceCookies := loginSessionHelper(t, srv, aliceKey)
 	bobCookies := loginSessionHelper(t, srv, bobKey)
-	poolCookies := loginSessionHelper(t, srv, pkey)
 
-	// Alice 与 Bob 均加入池。
-	for _, u := range []struct {
-		cookies []*http.Cookie
-		nick    string
-	}{
-		{aliceCookies, "Alice"},
-		{bobCookies, "Bob"},
-	} {
-		rec := doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-			map[string]string{"pool_key": pkey, "nickname": u.nick},
-			map[string]string{"Origin": "http://tokshare.local"}, u.cookies)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("join failed for %s: %d %s", u.nick, rec.Code, rec.Body.String())
-		}
+	// Bob 加入池（Alice 作为所有者已在创建时自动加入）。
+	rec := doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
+		map[string]string{"pool_key": pkey, "nickname": "Bob"},
+		map[string]string{"Origin": "http://tokshare.local"}, bobCookies)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("join failed for Bob: %d %s", rec.Code, rec.Body.String())
 	}
 
 	accShared := model.LoginAccount(model.ProviderAnthropic, "shared@example.invalid", "org-1")
@@ -191,7 +182,7 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 	})
 
 	// 查 Alice 账号 ID，只共享 accShared。
-	rec := doReq(t, srv, http.MethodGet, "/api/v1/me/accounts", nil, nil, aliceCookies)
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/accounts", nil, nil, aliceCookies)
 	accs := mustDecode[struct {
 		Accounts []struct {
 			ID  int64  `json:"id"`
@@ -223,12 +214,12 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 		t.Fatalf("expected valid_from=%d resolved=true, got %d %v", t0-2*dayMs, shareResp.ValidFrom, shareResp.StartResolved)
 	}
 
-	// 同时用“拼车 KEY 会话”和“同池成员 Bob 的个人会话”验证全部池接口的严格隔离！
+	// 同时用“所有者 Alice 会话”和“同池成员 Bob 会话”验证全部池接口的严格隔离！
 	for _, viewer := range []struct {
 		name    string
 		cookies []*http.Cookie
 	}{
-		{"pool_session", poolCookies},
+		{"owner_alice_session", aliceCookies},
 		{"member_bob_session", bobCookies},
 	} {
 		t.Run(viewer.name, func(t *testing.T) {
@@ -278,8 +269,8 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 		})
 	}
 
-	// 5. SSE 隔离测试：同时订阅 Alice 个人流与 CarPool 池流。
-	poolSSE, cancelPool := startSSEStream(t, srv, "/api/v1/stream", poolCookies)
+	// 5. SSE 隔离测试：同时订阅 Alice 个人流与 Bob 视角下的 CarPool 池流。
+	poolSSE, cancelPool := startSSEStream(t, srv, "/api/v1/stream?pool_id="+pid, bobCookies)
 	defer cancelPool()
 	aliceSSE, cancelAlice := startSSEStream(t, srv, "/api/v1/stream", aliceCookies)
 	defer cancelAlice()
@@ -347,9 +338,10 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 func TestShareLifecycleOverlapDedupAndStartAdvance(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "PoolLife", "198.51.100.2")
+	_, ownerKey := createUserHelper(t, srv, "Owner", "198.51.100.2")
+	pid, pkey := createPoolHelper(t, srv, ownerKey, "PoolLife", "Owner", "198.51.100.3")
 	aliceCookies := loginSessionHelper(t, srv, aliceKey)
-	poolCookies := loginSessionHelper(t, srv, pkey)
+	poolCookies := loginSessionHelper(t, srv, ownerKey)
 
 	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
 		map[string]string{"pool_key": pkey, "nickname": "Alice"},
@@ -501,16 +493,14 @@ func TestShareStartNotAdvancedAfter24HoursAndDuplicateHostFlag(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, u1Key := createUserHelper(t, srv, "U1", "198.51.100.1")
 	_, u2Key := createUserHelper(t, srv, "U2", "198.51.100.2")
-	pid, pkey, _ := createPoolHelper(t, srv, "PoolDup", "198.51.100.3")
-	poolCookies := loginSessionHelper(t, srv, pkey)
+	pid, pkey := createPoolHelper(t, srv, u1Key, "PoolDup", "U1", "198.51.100.3")
+	poolCookies := loginSessionHelper(t, srv, u1Key)
 
-	for _, u := range []struct{ key, nick string }{{u1Key, "U1"}, {u2Key, "U2"}} {
-		rec := doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-			map[string]string{"pool_key": pkey, "nickname": u.nick},
-			map[string]string{"Authorization": "Bearer " + u.key}, nil)
-		if rec.Code != http.StatusCreated {
-			t.Fatalf("join failed: %d", rec.Code)
-		}
+	recJoin := doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
+		map[string]string{"pool_key": pkey, "nickname": "U2"},
+		map[string]string{"Authorization": "Bearer " + u2Key}, nil)
+	if recJoin.Code != http.StatusCreated {
+		t.Fatalf("join failed: %d", recJoin.Code)
 	}
 
 	acc := model.LoginAccount(model.ProviderGoogle, "g@example.invalid", "")

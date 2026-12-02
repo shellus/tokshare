@@ -12,14 +12,13 @@ import (
 
 const (
 	cookieSession   = "tokshare_session"
-	cookiePoolAdmin = "tokshare_pool_admin"
 	cookieSiteAdmin = "tokshare_site_admin"
 
 	sessionTTL     = 30 * 24 * time.Hour
 	adminCookieTTL = 24 * time.Hour
 )
 
-// RateLimiter 实现按 IP 鉴权失败限流（10 次/分钟）与创建空间/池限流（5 次/天/IP、200 次/天/全站）。
+// RateLimiter 实现按 IP 鉴权失败限流（10 次/分钟）与注册/创建空间/池限流（20 次/天/IP、200 次/天/全站）。
 type RateLimiter struct {
 	now func() time.Time
 
@@ -40,7 +39,7 @@ func NewRateLimiter(nowFn func() time.Time) *RateLimiter {
 	return &RateLimiter{
 		now:              nowFn,
 		authMaxPerMin:    10,
-		createMaxPerIP:   5,
+		createMaxPerIP:   20,
 		createMaxPerSite: 200,
 		authFails:        make(map[string][]time.Time),
 		createByIP:       make(map[string][]time.Time),
@@ -90,7 +89,39 @@ func (rl *RateLimiter) RecordAuthFailure(ip string) {
 	rl.authFails[ip] = append(list, now)
 }
 
-// AllowCreate 检查并预占一次空间/池创建配额（按 IP 5/天、全站 200/天）。
+// CanCreate 只读检查当前是否仍有创建配额（按 IP 20/天、全站 200/天），不消耗配额。
+func (rl *RateLimiter) CanCreate(ip string) (bool, time.Duration) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	now := rl.now()
+	cutoff := now.Add(-24 * time.Hour)
+
+	rl.createGlobal = pruneOld(rl.createGlobal, cutoff)
+	if len(rl.createGlobal) >= rl.createMaxPerSite {
+		retry := rl.createGlobal[0].Add(24 * time.Hour).Sub(now)
+		if retry < time.Second {
+			retry = time.Second
+		}
+		return false, retry
+	}
+
+	ipList := pruneOld(rl.createByIP[ip], cutoff)
+	if len(ipList) == 0 {
+		delete(rl.createByIP, ip)
+	} else {
+		rl.createByIP[ip] = ipList
+	}
+	if len(ipList) >= rl.createMaxPerIP {
+		retry := ipList[0].Add(24 * time.Hour).Sub(now)
+		if retry < time.Second {
+			retry = time.Second
+		}
+		return false, retry
+	}
+	return true, 0
+}
+
+// AllowCreate 检查并预占一次注册/创建空间/池配额（按 IP 20/天、全站 200/天）。
 func (rl *RateLimiter) AllowCreate(ip string) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

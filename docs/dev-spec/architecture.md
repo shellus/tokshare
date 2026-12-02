@@ -100,8 +100,8 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 
 | 表 | 关键字段 |
 | --- | --- |
-| `users` | id、key_hash、name、created_at、disabled_at |
-| `pools` | id、key_hash、admin_hash、name、created_at、disabled_at |
+| `users` | id、key_hash、key_plain、username（不区分大小写唯一，可空）、password_hash、name、created_at、disabled_at |
+| `pools` | id、key_hash、key_plain、owner_user_id、name、created_at、disabled_at |
 | `pool_members` | pool_id、user_id、nickname（池内唯一）、joined_at、left_at |
 | `shares` | pool_id、user_id、account_id、valid_from、valid_to |
 | `hosts` | user_id、host_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status |
@@ -125,30 +125,33 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 
 | 接口 | 鉴权 | 说明 |
 | --- | --- | --- |
-| `POST /api/v1/users` | 无，限流 | 创建个人空间，返回个人 KEY（仅此一次） |
-| `POST /api/v1/pools` | 无，限流 | 创建池，返回拼车 KEY 与管理码（仅此一次） |
-| `POST /api/v1/ingest` | `Bearer 个人KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，逐条返回接受或拒绝，以及服务器时间、当前客户端版本号 |
+| `POST /api/v1/auth/register` | 无，受开关与限流约束 | 用户名密码注册并自动登录，同时生成并保存个人 KEY 原文 |
+| `POST /api/v1/users` | 无，受开关与限流约束 | 保留给 CLI 匿名创建无密码个人空间，返回个人 KEY |
+| `POST /api/v1/pools` | 登录会话 / Bearer，限流 | 创建拼车池，创建者成为所有者并自动加入，返回池信息与拼车 KEY |
+| `POST /api/v1/ingest` | `Bearer 个人KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，逐条返回接受或拒绝，以及服务器时间、当前客户端版本号；旧账号无 KEY 原文时自动回填 |
 | `POST /api/v1/reconcile` | `Bearer 个人KEY` | 提交按日合计，返回不一致的日期 |
-| `POST /api/v1/session` | 任一 KEY | 换取 HttpOnly、SameSite=Lax Cookie，返回空间类型 |
-| `/api/v1/me/*` | 个人会话 | 本人数据、主机、账号、未知用量指定、轮换与销毁 |
-| `/api/v1/me/pools`、`/api/v1/me/shares` | 个人会话 | 加入（提交拼车 KEY）、退出、共享与停止共享 |
-| `GET /api/v1/pools/{id}/*` | 拼车会话，或已加入的个人会话 | 总览、周期、成员、主机、账号、共享记录；支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
-| `/api/v1/pools/{id}/admin/*` | 管理码 | 额度组合并拆分、移出成员、轮换、销毁 |
-| `GET /api/v1/stream` | 会话 | SSE，只推送“有变化”，网页据此重新查询；池只推送与共享数据有关的变化 |
-| `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用空间、自助创建开关 |
+| `POST /api/v1/session` | 用户名密码或个人 KEY | 换取 HttpOnly、SameSite=Lax Cookie；仅支持用户会话，传拼车 KEY 返回 `400 pool_key_not_allowed`；旧账号凭 KEY 登录时自动回填原文 |
+| `GET /api/v1/invites/{pool_key}` | 无，失败限流 | 按拼车 KEY 查询公开邀请信息（池名称与活跃成员数） |
+| `/api/v1/me/*` | 用户会话 / Bearer | 本人数据、主机、账号、未知用量指定、查看个人 KEY（`/me/key`）、设置或修改用户名密码（`/me/credentials`）、轮换与销毁 |
+| `/api/v1/me/pools`、`/api/v1/me/shares` | 用户会话 / Bearer | 加入（提交拼车 KEY）、退出（所有者不可退出，返回 409）、共享与停止共享 |
+| `GET /api/v1/pools/{id}/*` | 已加入该池的活跃成员会话 / Bearer | 池信息（含邀请码、邀请路径与所有者标识）、总览、周期、成员、主机、账号、共享记录；支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
+| `/api/v1/pools/{id}/admin/*` | 池所有者会话 / Bearer | 改名、轮换拼车 KEY、额度组合并拆分、移出成员（不可移出自己）、销毁池；已取消管理码 |
+| `GET /api/v1/stream` | 用户会话 Cookie | SSE，只推送“有变化”，网页据此重新查询；`?pool_id=` 仅允许活跃成员订阅且只推送与共享数据有关的变化 |
+| `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用用户与池（含无所有者旧池）、自助注册开关 |
 | `GET /download/*` | 无 | 各平台安装包、签名清单 |
 
 主机时钟偏差由 `sent_at` 与服务器接收时间估算；超过 2 分钟时按各事件采集时的偏差校正事件与观测时间并在主机页提示。
 
 ## 网页
 
-页面：输入或创建 KEY、安装指引、站点管理；个人空间的总览、主机、账号（含未知用量指定）、共享、设置；拼车池的总览、周期、成员与主机、账号与额度组、共享记录、管理。个人空间的周期只显示官方百分比与本人用量，不算份额和缺口。遵循筛选进 URL、深浅色、移动端可用。KEY 不进 URL 查询串；分享链接使用 `#key=`，读取后立即从地址栏移除。
+页面：登录/注册（含“用个人 KEY 登录”次要入口）、公开邀请页 `/join/:poolKey`、公开安装指引 `/install`、站点管理 `/site-admin/*`；登录后在同一面板外壳内管理个人数据（`/me/*`：总览、周期、主机、账号与未知用量指定、共享、拼车池、安装客户端、设置）与已加入的拼车池（`/pools/:id/*`：总览、周期、成员、账号、共享、邀请，所有者多一个“管理”）。个人空间的周期只显示官方百分比与本人用量，不算份额和缺口。遵循筛选进 URL、深浅色、移动端可用。
 
 ## 安全
 
-- KEY、管理码只存 SHA-256（随机高熵值，无需慢哈希）；站点管理员密码按 bcrypt 规则存于 `config.yaml`。
-- 鉴权失败按 IP 限流：10 次/分钟；创建空间或池按 IP 5 个/天、全站 200 个/天。反向代理后只信任配置的代理 IP 头。
-- 从未上报的个人空间、无成员的池 7 天后删除；已有数据的空间不自动删除。单空间每日事件上限 20 万条，超出返回 429 并在次日继续；新主机首次补录另给 200 万条。
+- 用户密码（8～72 字节）使用 bcrypt cost 12 存储；站点管理员密码按同样 bcrypt 规则存于 `config.yaml`。
+- 个人 KEY 与拼车 KEY 在数据库保存 SHA-256 摘要用于查表鉴权，同时保存原文以供登录用户在界面查看与复制；旧账号在首次凭个人 KEY 登录或客户端上报时用已验证的 KEY 自动回填原文。
+- 鉴权失败按 IP 限流：10 次/分钟（含登录、无效邀请码查询、修改凭据时的当前密码校验、Bearer/入池 KEY 校验、站点管理员登录）；注册、匿名创建用户与创建拼车池合计按 IP 20 个/天、全站 200 个/天。反向代理后只信任配置的代理 IP 头。
+- 从未上报且不拥有拼车池的个人空间、无成员无共享的池 7 天后删除；已有数据的空间不自动删除。单空间每日事件上限 20 万条，超出在 `200` 响应中标为 `retryable: true` 并在次日继续；新主机首次补录另给 200 万条。
 - 写操作校验 Origin；昵称、主机名等自报文本限长 64 并按纯文本渲染。
-- 轮换后旧 KEY 立即失效；已加入池的成员不受拼车 KEY 轮换影响。
-- 提供池与个人两个会话的隔离测试：任何池接口都不得返回未共享账号、未共享时段或未贡献共享用量的主机。
+- 轮换后旧 KEY 立即失效；已加入池的成员不受拼车 KEY 轮换影响；修改密码后吊销其他会话。
+- 提供同池成员视角的隔离测试：非成员与已退出成员全部拒绝，任何池接口与 SSE 都不得返回未共享账号、未共享时段或未贡献共享用量的主机。

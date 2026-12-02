@@ -245,12 +245,9 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 	})
 
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, adminCode := createPoolHelper(t, srv, "FamilyPool", "198.51.100.2")
+	pid, _ := createPoolHelper(t, srv, ukey, "FamilyPool", "Alice", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + ukey}
-	poolCookies := loginSessionHelper(t, srv, pkey)
-
-	doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "Alice"}, auth, nil)
+	poolCookies := loginSessionHelper(t, srv, ukey)
 
 	acc1 := model.LoginAccount(model.ProviderGoogle, "g1@example.invalid", "")
 	acc2 := model.LoginAccount(model.ProviderGoogle, "g2@example.invalid", "")
@@ -347,14 +344,14 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/quota-groups/merge", map[string]any{
 		"name":         "BadGroup",
 		"account_keys": []string{acc1.Key, accAPI.Key},
-	}, map[string]string{"X-Pool-Admin-Code": adminCode}, nil)
+	}, auth, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 merging API account, got %d", rec.Code)
 	}
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/quota-groups/merge", map[string]any{
 		"name":         "GoogleFamily",
 		"account_keys": []string{acc1.Key, acc2.Key},
-	}, map[string]string{"X-Pool-Admin-Code": adminCode}, nil)
+	}, auth, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("merge login accounts failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -369,7 +366,7 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 
 	// 拆分 acc2。
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/quota-groups/"+qg.ID+"/split",
-		map[string]any{"account_key": acc2.Key}, map[string]string{"X-Pool-Admin-Code": adminCode}, nil)
+		map[string]any{"account_key": acc2.Key}, auth, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("split quota group failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -423,22 +420,16 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 		t.Fatalf("expected 400 for >2000 items, got %d", rec.Code)
 	}
 
-	// 池管理 Cookie、移出成员与销毁池（不删除个人数据）。
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/session",
-		map[string]string{"admin_code": adminCode}, nil, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("pool admin login failed: %d", rec.Code)
-	}
-	poolAdminCookies := rec.Result().Cookies()
+	// 所有者改名与销毁池（不删除个人数据）。
 	rec = doReq(t, srv, http.MethodPatch, "/api/v1/pools/"+pid+"/admin",
 		map[string]string{"name": "RenamedPool"},
-		map[string]string{"Origin": "http://tokshare.local"}, poolAdminCookies)
+		map[string]string{"Origin": "http://tokshare.local"}, poolCookies)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "RenamedPool") {
 		t.Fatalf("rename pool failed: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, srv, http.MethodDelete, "/api/v1/pools/"+pid+"/admin",
 		map[string]bool{"confirm": true},
-		map[string]string{"Origin": "http://tokshare.local"}, poolAdminCookies)
+		map[string]string{"Origin": "http://tokshare.local"}, poolCookies)
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("destroy pool failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -462,10 +453,10 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 func TestCyclesDefaultWiredAndSPAPlaceholder(t *testing.T) {
 	srv, _ := newTestServer(t)
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, _ := createPoolHelper(t, srv, "PoolWired", "198.51.100.2")
-	pCookies := loginSessionHelper(t, srv, pkey)
+	pid, _ := createPoolHelper(t, srv, ukey, "PoolWired", "Alice", "198.51.100.2")
+	uCookies := loginSessionHelper(t, srv, ukey)
 
-	rec := doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, pCookies)
+	rec := doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/cycles", nil, nil, uCookies)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 when cycles wired by default, got %d %s", rec.Code, rec.Body.String())
 	}

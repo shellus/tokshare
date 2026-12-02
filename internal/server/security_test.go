@@ -138,22 +138,26 @@ func createUserHelper(t *testing.T, srv *Server, name string, ip string) (id, ke
 	return res.ID, res.Key
 }
 
-func createPoolHelper(t *testing.T, srv *Server, name string, ip string) (id, key, adminCode string) {
+func createPoolHelper(t *testing.T, srv *Server, ownerKey, name, nickname, ip string) (id, key string) {
 	t.Helper()
-	headers := map[string]string{}
+	headers := map[string]string{
+		"Authorization": "Bearer " + ownerKey,
+	}
 	if ip != "" {
 		headers["RemoteAddr"] = ip + ":10000"
 	}
-	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": name}, headers, nil)
+	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{
+		"name":     name,
+		"nickname": nickname,
+	}, headers, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create pool failed: %d %s", rec.Code, rec.Body.String())
 	}
 	res := mustDecode[struct {
-		ID        string `json:"id"`
-		Key       string `json:"key"`
-		AdminCode string `json:"admin_code"`
+		ID  string `json:"id"`
+		Key string `json:"key"`
 	}](t, rec)
-	return res.ID, res.Key, res.AdminCode
+	return res.ID, res.Key
 }
 
 func loginSessionHelper(t *testing.T, srv *Server, key string) []*http.Cookie {
@@ -165,27 +169,24 @@ func loginSessionHelper(t *testing.T, srv *Server, key string) []*http.Cookie {
 	return rec.Result().Cookies()
 }
 
-func TestSecurityKeysStoredOnlyAsSHA256(t *testing.T) {
+func TestSecurityKeysHashAndPlainStorage(t *testing.T) {
 	srv, _ := newTestServer(t)
 	uid, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, adminCode := createPoolHelper(t, srv, "PoolA", "198.51.100.2")
+	pid, pkey := createPoolHelper(t, srv, ukey, "PoolA", "Alice", "198.51.100.2")
 
-	var uHash string
-	if err := srv.db.QueryRow(`SELECT key_hash FROM users WHERE id = ?`, uid).Scan(&uHash); err != nil {
+	var uHash, uPlain string
+	if err := srv.db.QueryRow(`SELECT key_hash, key_plain FROM users WHERE id = ?`, uid).Scan(&uHash, &uPlain); err != nil {
 		t.Fatal(err)
 	}
-	if uHash == ukey || uHash != HashSecret(ukey) {
-		t.Fatalf("user key not stored as sha256: got %q", uHash)
+	if uHash == ukey || uHash != HashSecret(ukey) || uPlain != ukey {
+		t.Fatalf("user key storage mismatch: hash=%q plain=%q", uHash, uPlain)
 	}
-	var pHash, aHash string
-	if err := srv.db.QueryRow(`SELECT key_hash, admin_hash FROM pools WHERE id = ?`, pid).Scan(&pHash, &aHash); err != nil {
+	var pHash, pPlain, ownerID string
+	if err := srv.db.QueryRow(`SELECT key_hash, key_plain, owner_user_id FROM pools WHERE id = ?`, pid).Scan(&pHash, &pPlain, &ownerID); err != nil {
 		t.Fatal(err)
 	}
-	if pHash == pkey || pHash != HashSecret(pkey) {
-		t.Fatalf("pool key not stored as sha256")
-	}
-	if aHash == adminCode || aHash != HashSecret(adminCode) {
-		t.Fatalf("admin code not stored as sha256")
+	if pHash == pkey || pHash != HashSecret(pkey) || pPlain != pkey || ownerID != uid {
+		t.Fatalf("pool storage mismatch: hash=%q plain=%q owner=%q", pHash, pPlain, ownerID)
 	}
 
 	// 验证大小写与连字符归一登录均正常。
@@ -235,33 +236,41 @@ func TestSecurityRateLimitsAndTrustedProxies(t *testing.T) {
 		t.Fatalf("expected rate limit reset after 1m, got %d", rec.Code)
 	}
 
-	// 2. 创建空间/池限流：按 IP 5 个/天。
-	for i := 0; i < 5; i++ {
+	// 2. 注册/创建空间/池限流：按 IP 20 个/天。
+	var lastKey string
+	for i := 0; i < 19; i++ {
 		rec = doReq(t, srv, http.MethodPost, "/api/v1/users", map[string]string{"name": "u"},
 			map[string]string{"RemoteAddr": "198.51.100.55:1111"}, nil)
 		if rec.Code != http.StatusCreated {
-			t.Fatalf("create %d failed: %d", i+1, rec.Code)
+			t.Fatalf("create %d failed: %d %s", i+1, rec.Code, rec.Body.String())
 		}
+		lastKey = mustDecode[struct {
+			Key string `json:"key"`
+		}](t, rec).Key
 	}
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p"},
-		map[string]string{"RemoteAddr": "198.51.100.55:1111"}, nil)
+	// 第 20 次创建池仍在配额内。
+	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p", "nickname": "owner"},
+		map[string]string{"RemoteAddr": "198.51.100.55:1111", "Authorization": "Bearer " + lastKey}, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 20th create (pool) to succeed, got %d %s", rec.Code, rec.Body.String())
+	}
+	// 第 21 次触发按 IP 20/天限流。
+	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p2", "nickname": "owner"},
+		map[string]string{"RemoteAddr": "198.51.100.55:1111", "Authorization": "Bearer " + lastKey}, nil)
 	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 6th create from same IP to hit 429, got %d", rec.Code)
+		t.Fatalf("expected 21st create from same IP to hit 429, got %d", rec.Code)
 	}
 
 	// 3. 创建全站 200 个/天限流（通过可信代理模拟不同 IP）。
-	// 已经创建了 5 个，再创建 195 个后第 201 个触发 429。
-	for i := 0; i < 195; i++ {
-		ip := "10.0." + string(rune('0'+(i/50)%10)) + "." + string(rune('1'+i%50))
-		// 使用标准 IP 格式。
+	// 已经创建了 20 个，再创建 180 个后第 201 个触发 429。
+	for i := 0; i < 180; i++ {
 		rec = doReq(t, srv, http.MethodPost, "/api/v1/users", map[string]string{"name": "u"},
 			map[string]string{
 				"RemoteAddr":      "127.0.0.1:8000",
 				"X-Forwarded-For": netip.AddrFrom4([4]byte{192, 0, byte(2 + i/200), byte(1 + i%200)}).String(),
 			}, nil)
-		_ = ip
 		if rec.Code != http.StatusCreated {
-			t.Fatalf("site create %d failed: %d %s", i+6, rec.Code, rec.Body.String())
+			t.Fatalf("site create %d failed: %d %s", i+21, rec.Code, rec.Body.String())
 		}
 	}
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/users", map[string]string{"name": "overflow"},
@@ -311,10 +320,11 @@ func TestSecurityOriginCheckAndTextLimits(t *testing.T) {
 
 func TestSecurityKeyRotationAndPoolKeyMisuse(t *testing.T) {
 	srv, clk := newTestServer(t)
-	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, pkey, adminCode := createPoolHelper(t, srv, "PoolA", "198.51.100.2")
+	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
+	_, bobKey := createUserHelper(t, srv, "Bob", "198.51.100.2")
+	pid, pkey := createPoolHelper(t, srv, aliceKey, "PoolA", "Alice", "198.51.100.3")
 
-	// 误用拼车 KEY 上报必须明确提示 pool_key_not_allowed。
+	// 误用拼车 KEY 上报必须明确提示 pool_key_not_allowed (401)。
 	rec := doReq(t, srv, http.MethodPost, "/api/v1/ingest", protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    clk.Now().UnixMilli(),
@@ -328,19 +338,29 @@ func TestSecurityKeyRotationAndPoolKeyMisuse(t *testing.T) {
 		t.Fatalf("expected pool_key_not_allowed, got %q", errBody.Code)
 	}
 
-	// Alice 加入池。
-	uCookies := loginSessionHelper(t, srv, ukey)
-	pCookies := loginSessionHelper(t, srv, pkey)
+	// 误用拼车 KEY 登录会话返回 400 pool_key_not_allowed。
+	rec = doReq(t, srv, http.MethodPost, "/api/v1/session", map[string]string{"key": pkey}, nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for pool key session login, got %d %s", rec.Code, rec.Body.String())
+	}
+	errBody = mustDecode[protocol.Error](t, rec)
+	if errBody.Code != "pool_key_not_allowed" || !strings.Contains(errBody.Message, "拼车 KEY 用于加入") {
+		t.Fatalf("unexpected pool key login error: %+v", errBody)
+	}
+
+	// Bob 加入池。
+	aliceCookies := loginSessionHelper(t, srv, aliceKey)
+	bobCookies := loginSessionHelper(t, srv, bobKey)
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pkey, "nickname": "Alice"},
-		map[string]string{"Origin": "http://tokshare.local"}, uCookies)
+		map[string]string{"pool_key": pkey, "nickname": "Bob"},
+		map[string]string{"Origin": "http://tokshare.local"}, bobCookies)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("join pool failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 轮换拼车 KEY：旧拼车 KEY 与旧拼车会话立即失效，但已加入成员 Alice 的个人会话仍可正常读池！
+	// 轮换拼车 KEY（所有者 Alice 操作）：旧拼车 KEY 失效，但已加入成员 Bob 不受影响！
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/rotate-key", nil,
-		map[string]string{"X-Pool-Admin-Code": adminCode}, nil)
+		map[string]string{"Origin": "http://tokshare.local"}, aliceCookies)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rotate pool key failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -348,32 +368,26 @@ func TestSecurityKeyRotationAndPoolKeyMisuse(t *testing.T) {
 		Key string `json:"key"`
 	}](t, rec).Key
 
-	// 旧拼车会话失效。
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid, nil, nil, pCookies)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected old pool session invalidated (401), got %d", rec.Code)
+	// 旧拼车 KEY 无法查询邀请或加入。
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/invites/"+pkey, nil, nil, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected old pool key invite 404, got %d", rec.Code)
 	}
-	// 旧拼车 KEY 无法登录。
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/session", map[string]string{"key": pkey}, nil, nil)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("expected old pool key rejected, got %d", rec.Code)
-	}
-	// 已加入成员 Alice 不受拼车 KEY 轮换影响。
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid, nil, nil, uCookies)
+	// 新拼车 KEY 邀请可用。
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/invites/"+newPoolKey, nil, nil, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("joined member must keep access after pool key rotation, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected new pool key invite 200, got %d %s", rec.Code, rec.Body.String())
 	}
-	// 新拼车 KEY 正常登录。
-	newPCookies := loginSessionHelper(t, srv, newPoolKey)
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid, nil, nil, newPCookies)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("new pool key access failed: %d", rec.Code)
+	// 已加入成员 Bob 不受拼车 KEY 轮换影响，且 GET /pools/{id} 返回新拼车 KEY。
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid, nil, nil, bobCookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), newPoolKey) {
+		t.Fatalf("joined member must keep access and see new pool key, got %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 轮换个人 KEY：旧个人 KEY 与旧个人会话立即失效；当前 Cookie 刷新后仍可用。
-	uCookiesOld := loginSessionHelper(t, srv, ukey)
+	// 轮换个人 KEY：旧个人 KEY 与旧个人会话立即失效；当前 Cookie 刷新后仍可用，且保存新 KEY 原文。
+	uCookiesOld := loginSessionHelper(t, srv, aliceKey)
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/me/rotate-key", nil,
-		map[string]string{"Origin": "http://tokshare.local"}, uCookies)
+		map[string]string{"Origin": "http://tokshare.local"}, aliceCookies)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rotate personal key failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -391,14 +405,14 @@ func TestSecurityKeyRotationAndPoolKeyMisuse(t *testing.T) {
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/ingest", protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		Heartbeat: protocol.Heartbeat{HostID: "h1"},
-	}, map[string]string{"Authorization": "Bearer " + ukey}, nil)
+	}, map[string]string{"Authorization": "Bearer " + aliceKey}, nil)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected old user key rejected on ingest, got %d", rec.Code)
 	}
-	// 新 Cookie 与新个人 KEY 可用。
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/me", nil, nil, refreshedCookies)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("refreshed cookie should work, got %d", rec.Code)
+	// 新 Cookie 与新个人 KEY 可用，且 /me/key 返回新 KEY 原文。
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/me/key", nil, nil, refreshedCookies)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), newUserKey) {
+		t.Fatalf("refreshed cookie /me/key should return new key, got %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/me", nil, map[string]string{"Authorization": "Bearer " + newUserKey}, nil)
 	if rec.Code != http.StatusOK {
@@ -412,13 +426,18 @@ func TestSecurityCleanupAndDailyQuota(t *testing.T) {
 		o.HostBackfillQuota = 2
 	})
 
-	// 1. 清理任务测试：创建 2 个个人空间（1 个从未上报，1 个有上报）和 2 个池（1 个空池，1 个有成员）。
+	// 1. 清理任务测试：创建 2 个个人空间（1 个从未上报，1 个有上报）和 2 个池（1 个无成员旧池，1 个有成员池）。
 	uEmptyID, _ := createUserHelper(t, srv, "Empty", "198.51.100.1")
 	uActiveID, uActiveKey := createUserHelper(t, srv, "Active", "198.51.100.2")
-	pEmptyID, _, _ := createPoolHelper(t, srv, "EmptyPool", "198.51.100.3")
-	pActiveID, pActiveKey, _ := createPoolHelper(t, srv, "ActivePool", "198.51.100.4")
+	pActiveID, _ := createPoolHelper(t, srv, uActiveKey, "ActivePool", "Active", "198.51.100.4")
+	// 构造 1 个无成员无共享的空池（例如所有者注销后遗留的旧池）。
+	pEmptyID := "pol_empty_cleanup"
+	if _, err := srv.db.Exec(`INSERT INTO pools (id, key_hash, key_plain, owner_user_id, name, created_at) VALUES (?, ?, '', NULL, 'EmptyPool', ?)`,
+		pEmptyID, HashSecret("EMPT12345678"), clk.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 
-	// Active 上报心跳并加入 ActivePool。
+	// Active 上报心跳。
 	rec := doReq(t, srv, http.MethodPost, "/api/v1/ingest", protocol.IngestRequest{
 		Protocol:  protocol.Version,
 		SentAt:    clk.Now().UnixMilli(),
@@ -426,12 +445,6 @@ func TestSecurityCleanupAndDailyQuota(t *testing.T) {
 	}, map[string]string{"Authorization": "Bearer " + uActiveKey}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ingest failed: %d", rec.Code)
-	}
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/me/pools",
-		map[string]string{"pool_key": pActiveKey, "nickname": "Active"},
-		map[string]string{"Authorization": "Bearer " + uActiveKey}, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("join failed: %d", rec.Code)
 	}
 
 	// 推进 6 天：都不应被清理。
