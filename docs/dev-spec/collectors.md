@@ -77,7 +77,7 @@ App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/
 2. 该客户端的账号时间线。agent 每 10 秒检查 `AccountSource`（Antigravity App 由 sidecar 插件 `tokshare hook plugin` 轮询本机 LS 写入时间线）并记录切换时刻，取匹配时刻有效的账号：`inferred`。
 3. Antigravity CLI 日志的 `applyAuthResult`（邮箱 + 时间）与 `Logging out current user`（登出）行（已验证存在，glog 格式无年份且为本地时区，按文件名年份换算 UTC；缓存各日志文件大小与修改时间避免重复全扫）：`inferred`。
 4. 安装之后，该主机的该客户端只出现过一个账号：取该账号，`inferred`。不适用于安装前的历史，因为当时可能是别的账号。
-5. 以上都没有：`unknown`，单列显示，不猜。只在个人空间可见，不进入任何拼车池；本人可按主机、客户端、时间段指定账号（`manual`），只作用于 `unknown`。
+5. 以上都没有：`unknown`，单列显示，不猜。只在个人空间可见，不进入任何拼车池；本人可按主机、客户端、时间段指定账号（`manual`），只作用于 `unknown`（及已失效的存量错配 `manual`）。手动指定必须与客户端厂商及支持的账号类型匹配（`antigravity-cli`/`antigravity-app` → `google` 登录账号；`codex` → `openai` 登录/API 账号；`claude-code` → `anthropic` 登录/API 账号，统一以 `model.Client.AcceptsAccount` 为准）；存量不匹配的 `manual` 指定不删除原记录，但在所有归属读取入口视为无效（事件按 `unknown` 处理、不进入拼车池），并在个人页提示本人重新指定。
 
 ### 中途换账号
 

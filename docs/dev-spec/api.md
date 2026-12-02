@@ -33,6 +33,7 @@
 | --- | --- | --- |
 | 400 | `bad_request` | JSON 解析失败、缺少必填字段、参数格式或长度不合法 |
 | 400 | `pool_key_not_allowed` | 网页登录（`POST /api/v1/session`）误用了拼车 KEY，提示“拼车 KEY 用于加入，请登录后加入” |
+| 400 | `provider_mismatch` | 手动指定归属时所选账号的厂商或类型（API/登录）与客户端不匹配 |
 | 400 | `unsupported_protocol` | 上报协议版本高于服务端支持范围 |
 | 400 | `too_many_items` | 单次 ingest 超过 2000 条（事件 + 观测） |
 | 401 | `unauthorized` | 未登录、会话已失效、用户名/密码错误、当前密码错误或 Bearer 缺失/无效 |
@@ -374,9 +375,16 @@
   "host_count": 2,
   "pool_count": 1,
   "unshared_new_accounts_count": 1,
-  "unknown_events_count": 12
+  "unknown_events_count": 12,
+  "invalid_assignments_count": 0,
+  "invalid_manual_events_count": 0
 }
 ```
+
+字段补充：
+- `unknown_events_count`：当前个人空间按有效归属口径视为 `unknown` 的未删除事件条数（含因存量厂商/类型不匹配而失效的 `manual` 事件）。
+- `invalid_assignments_count`：存量 `account_assignments` 中因账号厂商或类型与客户端不匹配而已失效的规则条数。
+- `invalid_manual_events_count`：存量未删除事件中因厂商或类型不匹配而已失效的 `manual` 归属事件条数；供个人页向本人提示可重新指定。
 
 ### `PATCH /api/v1/me`
 
@@ -692,7 +700,7 @@
 
 ### `GET /api/v1/me/assignments`
 
-列出本人创建的未知用量手动归属规则。
+列出本人创建的未知用量手动归属规则。存量不匹配的规则不会被删除，原样返回并标注 `valid: false` 与 `invalid_reason`（`provider_mismatch` 或 `api_not_supported`）；其关联的 `manual` 事件在全部个人与拼车池读取入口均按 `unknown` 处理、不进入任何拼车池。
 
 响应 `200`：
 
@@ -710,7 +718,8 @@
       "account_label": "user@example.invalid",
       "provider": "anthropic",
       "kind": "login",
-      "created_at": 1764576000000
+      "created_at": 1764576000000,
+      "valid": true
     }
   ]
 }
@@ -718,7 +727,14 @@
 
 ### `POST /api/v1/me/assignments`
 
-将某主机、某客户端、时间段 `[valid_from, valid_to)` 内的 `unknown` 事件指定给本人的某个账号，标记 `manual`；后续补报的该时段 `unknown` 事件同样生效。
+将某主机、某客户端、时间段 `[valid_from, valid_to)` 内的 `unknown` 事件（以及因存量厂商/类型错配已失效的 `manual` 事件）指定给本人的某个账号，标记 `manual`；后续补报的该时段 `unknown` 事件同样生效（仅套用有效规则）。
+
+厂商与账号类型约束（以 `model.Client.AcceptsAccount` 为唯一口径）：
+- `antigravity-cli`、`antigravity-app` → 仅允许 `google` 登录账号（`kind = "login"`）。
+- `codex` → 允许 `openai` 登录账号或 API 账号（`kind ∈ {"login", "api"}`）。
+- `claude-code` → 允许 `anthropic` 登录账号或 API 账号（`kind ∈ {"login", "api"}`）。
+
+不匹配时返回 `400`（`code: "provider_mismatch"`）及明确提示；`POST /api/v1/ingest` 若收到直接提交的错配 `manual` 事件同样逐条拒绝（`reason: "account provider mismatch"`）。
 
 请求：
 
@@ -736,14 +752,14 @@
 
 ```json
 {
-  "assignment": { "...": "同列表项" },
+  "assignment": { "...": "同列表项（valid: true）" },
   "updated_events": 15
 }
 ```
 
 ### `DELETE /api/v1/me/assignments/{id}`
 
-删除指定归属规则，并将仅由该规则产生的 `manual` 事件还原为 `unknown`（不影响后续已提升为 `inferred`/`exact` 的事件）。响应 `204`。
+删除指定归属规则，并将不再命中其他有效手动规则、且仅由该规则产生的 `manual` 事件还原为 `unknown`（不影响后续已提升为 `inferred`/`exact` 或已重新指定给其他账号的事件）。响应 `204`。
 
 ### `GET /api/v1/me/pools`
 
