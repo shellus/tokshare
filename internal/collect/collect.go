@@ -35,6 +35,13 @@ type SessionAccount struct {
 	Account   model.Account
 }
 
+// ClientAccount 是“某客户端在某时刻处于某账号”的客户端级观测（无会话 ID，如 App 插件轮询）。
+type ClientAccount struct {
+	Client  model.Client
+	At      int64
+	Account model.Account
+}
+
 // Cursor 是一个源文件的读取位置，State 由采集器自定义（如 Codex 的累计值与当前模型）。
 type Cursor struct {
 	Path    string
@@ -49,6 +56,7 @@ type Batch struct {
 	Events       []RawEvent
 	Observations []RawObservation
 	Sessions     []SessionAccount
+	Accounts     []ClientAccount
 	Cursor       Cursor
 	ParseErrors  int
 }
