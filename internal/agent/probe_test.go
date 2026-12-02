@@ -413,14 +413,20 @@ func TestQuotaProbe_TimeoutBackoffAndRecovery(t *testing.T) {
 	if !ag.shouldProbeQuota(ctx) {
 		t.Fatal("should allow retry after 5m backoff")
 	}
-	st2, _ := ag.ProbeQuotaOnce(ctx)
+	st2, err2 := ag.ProbeQuotaOnce(ctx)
+	if !errors.Is(err2, context.DeadlineExceeded) || st2.LastResult != ProbeResultTimeout {
+		t.Fatalf("expected timeout on 2nd failure, got st=%+v err=%v", st2, err2)
+	}
 	if st2.ConsecutiveFailures != 2 || st2.NextAllowedAt != clk.Now().Add(10*time.Minute).UnixMilli() {
 		t.Fatalf("expected 10m backoff on 2nd failure, got %+v", st2)
 	}
 
 	// 推进到 10m -> 第 3 次超时 -> 封顶 15m (MaxBackoff)
 	clk.Advance(10 * time.Minute)
-	st3, _ := ag.ProbeQuotaOnce(ctx)
+	st3, err3 := ag.ProbeQuotaOnce(ctx)
+	if !errors.Is(err3, context.DeadlineExceeded) || st3.LastResult != ProbeResultTimeout {
+		t.Fatalf("expected timeout on 3rd failure, got st=%+v err=%v", st3, err3)
+	}
 	if st3.ConsecutiveFailures != 3 || st3.NextAllowedAt != clk.Now().Add(15*time.Minute).UnixMilli() {
 		t.Fatalf("expected capped 15m backoff on 3rd failure, got %+v", st3)
 	}
@@ -533,5 +539,34 @@ func TestQuotaProbe_AgentShutdownCancelsActiveProbe(t *testing.T) {
 	}
 	if st.ConsecutiveFailures != 0 {
 		t.Fatalf("graceful shutdown should not record failure backoff: %+v", st)
+	}
+}
+
+func TestQuotaProbe_TimeoutWinsOverRunnerError(t *testing.T) {
+	base := time.Date(2026, 12, 2, 16, 0, 0, 0, time.UTC)
+	clk := newFakeClock(base)
+
+	// 模拟执行器在探针超时瞬间立刻返回非 DeadlineExceeded 错误，验证不依赖 select 顺序一律记为 timeout。
+	runner := &fakePTYRunner{
+		runFn: func(ctx context.Context, _ PTYRunOptions) error {
+			<-ctx.Done()
+			return errors.New("signal: killed")
+		},
+	}
+
+	ag, _ := newProbeTestAgent(t, clk, runner, func() (bool, string) { return true, "" }, nil, QuotaProbeOptions{
+		Timeout:        20 * time.Millisecond,
+		PollInterval:   5 * time.Millisecond,
+		InitialBackoff: 5 * time.Minute,
+	})
+
+	for i := 0; i < 10; i++ {
+		st, err := ag.ProbeQuotaOnce(context.Background())
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("iter %d: expected DeadlineExceeded, got %v", i, err)
+		}
+		if st.LastResult != ProbeResultTimeout {
+			t.Fatalf("iter %d: expected timeout, got %+v", i, st)
+		}
 	}
 }

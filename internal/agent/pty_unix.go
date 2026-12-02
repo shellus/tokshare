@@ -67,6 +67,7 @@ func runInPTY(ctx context.Context, binPath, dir string, env []string) error {
 		_, _ = io.Copy(io.Discard, ptmx)
 	}()
 
+	pid := cmd.Process.Pid
 	waitCh := make(chan error, 1)
 	go func() {
 		waitCh <- cmd.Wait()
@@ -78,7 +79,6 @@ func runInPTY(ctx context.Context, binPath, dir string, env []string) error {
 		runErr = err
 		_ = ptmx.Close()
 	case <-ctx.Done():
-		pid := cmd.Process.Pid
 		// 先向整个进程组发 SIGTERM 并关闭主端触发 SIGHUP，短时等待后强杀进程组。
 		_ = syscall.Kill(-pid, syscall.SIGTERM)
 		_ = ptmx.Close()

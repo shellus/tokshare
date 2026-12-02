@@ -377,15 +377,26 @@ func (a *Agent) executeQuotaProbe(ctx context.Context) (QuotaProbeStatus, error)
 		return st, nil
 	}
 
+	finishTimeout := func() (QuotaProbeStatus, error) {
+		st := recordProbeFailure(prev, startMS, a.opts.Now().UnixMilli(), ProbeResultTimeout, "超时未收到 statusLine 配额观测", pOpts)
+		_ = a.store.SetQuotaProbeStatus(ctx, st)
+		a.opts.Logger.Debug("额度探针超时，已结束进程并退避", "failures", st.ConsecutiveFailures)
+		return st, context.DeadlineExceeded
+	}
+
 	for {
 		select {
 		case runErr := <-procDone:
-			// 进程主动退出：再排空一次 spool，若已有观测仍记为成功。
+			// 进程退出：再排空一次 spool，若已有观测仍记为成功。
 			if cnt := checkObs(); cnt > 0 {
 				return finishOK(cnt)
 			}
 			if ctx.Err() != nil {
 				return prev, ctx.Err()
+			}
+			// 探针超时与执行器返回竞态时，一律以探针超时为准，不依赖 select 顺序。
+			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
+				return finishTimeout()
 			}
 			result := ProbeResultExited
 			errMsg := "agy 在产生 statusLine 观测前已退出"
@@ -432,10 +443,7 @@ func (a *Agent) executeQuotaProbe(ctx context.Context) (QuotaProbeStatus, error)
 			if cnt := checkObs(); cnt > 0 {
 				return finishOK(cnt)
 			}
-			st := recordProbeFailure(prev, startMS, a.opts.Now().UnixMilli(), ProbeResultTimeout, "超时未收到 statusLine 配额观测", pOpts)
-			_ = a.store.SetQuotaProbeStatus(ctx, st)
-			a.opts.Logger.Debug("额度探针超时，已结束进程并退避", "failures", st.ConsecutiveFailures)
-			return st, context.DeadlineExceeded
+			return finishTimeout()
 		}
 	}
 }
