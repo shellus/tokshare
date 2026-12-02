@@ -33,13 +33,21 @@ func ToBatch(recs []*Record, parseErrors int) collect.Batch {
 		if r == nil {
 			continue
 		}
-		if r.Account != nil && r.SessionID != "" {
-			batch.Sessions = append(batch.Sessions, collect.SessionAccount{
-				Client:    r.Client,
-				SessionID: r.SessionID,
-				At:        r.At,
-				Account:   *r.Account,
-			})
+		if r.Account != nil && r.Account.Key != "" {
+			if r.SessionID != "" {
+				batch.Sessions = append(batch.Sessions, collect.SessionAccount{
+					Client:    r.Client,
+					SessionID: r.SessionID,
+					At:        r.At,
+					Account:   *r.Account,
+				})
+			} else {
+				batch.Accounts = append(batch.Accounts, collect.ClientAccount{
+					Client:  r.Client,
+					At:      r.At,
+					Account: *r.Account,
+				})
+			}
 		}
 		for _, obs := range r.Observations {
 			var accCopy *model.Account
@@ -262,6 +270,15 @@ type appPluginPayload struct {
 			PlanName  string `json:"planName"`
 			TeamsTier string `json:"teamsTier"`
 		} `json:"planInfo"`
+		PlanStatus *struct {
+			PlanInfo *struct {
+				PlanName  string `json:"planName"`
+				TeamsTier string `json:"teamsTier"`
+			} `json:"planInfo"`
+		} `json:"planStatus"`
+		UserTier *struct {
+			Name string `json:"name"`
+		} `json:"userTier"`
 		CascadeModelConfigData *struct {
 			ClientModelConfigs []struct {
 				Label     string `json:"label"`
@@ -304,6 +321,12 @@ func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
 		}
 		if p.UserStatus.PlanInfo != nil {
 			planTier = firstNonEmpty(p.UserStatus.PlanInfo.PlanName, p.UserStatus.PlanInfo.TeamsTier)
+		}
+		if planTier == "" && p.UserStatus.PlanStatus != nil && p.UserStatus.PlanStatus.PlanInfo != nil {
+			planTier = firstNonEmpty(p.UserStatus.PlanStatus.PlanInfo.PlanName, p.UserStatus.PlanStatus.PlanInfo.TeamsTier)
+		}
+		if planTier == "" && p.UserStatus.UserTier != nil {
+			planTier = strings.TrimSpace(p.UserStatus.UserTier.Name)
 		}
 	}
 	var acc *model.Account

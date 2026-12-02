@@ -31,8 +31,9 @@ CLI：使用官方 [statusLine](https://antigravity.google/docs/cli/statusline/)
 
 statusLine 的限制：仅交互式会话触发，`agy -p` 不触发。同一额度组任一主机的观测都可用于整个拼车池，因此可接受。
 
-App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `sidecars/`，需在 `~/.gemini/config/config.json` 启用，App 自动拉起并重启；据官方文档 `docs/sidecars`）。插件进程读取注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN` 请求本机未公开接口（**未实测**，不改动真实 App 配置）：
+App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/.gemini/config/plugins/tokshare/sidecars/quota/sidecar.json`，需在 `~/.gemini/config/config.json` 启用 `sidecars."tokshare/quota".enabled = true`，App 自动拉起并重启；已按官方文档 `docs/sidecars`、`schemas/v1/plugin.json` 与 `agy plugin validate --strict` 核对）。插件进程（`tokshare hook plugin`）只读取 App 注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`（仅连环回地址，同时携带 `X-Antigravity-Csrf-Token` 与 `X-Codeium-Csrf-Token`，每 20 秒轮询，**待真机启用插件实测**，不改动真实 App 登录态）：
 - `GetUserStatus` 的 `clientModelConfigs[].quotaInfo` 仅按单个模型返回 `remainingFraction`/`resetTime`，不区分 5h 与 7d（也不能靠 `resetTime - now` 反推，7d 临近重置时同样 ≤5h），且与 CLI 分组池名（`gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly`）无法可靠归并。为避免误建按模型的“未知窗口”或重复周期，`GetUserStatus` **仅提取账号（`email`/`planTier`），不产出配额观测**。
+- 插件观测到的账号（无会话 ID）落入本地 spool，经 `agent` 写入 `antigravity-app` 的客户端账号时间线（`source="plugin"`，与其余客户端 10 秒轮询的 `AccountSource` 同等地位，产出 `inferred` 归属；停机或插件停止期间换号插入 `gap` 未知区间），并按既有升级规则把规则允许范围内的既有 `unknown` App 事件提升为 `inferred`；插件未运行或安装前的历史事件仍为 `unknown`。transcript 与本机 LS 响应均无会话 ID 到账号的绑定，不硬升 `exact`。
 - 仅当接口返回带明确分组池名与窗口的 `RetrieveUserQuotaSummary`（`groups[]`，含 `bucketId` 与可判定的 5h/weekly 窗口）时才产出观测，池名直接取 `bucketId` 与 CLI 归并到同一池；窗口不明确的分组一律丢弃。失败时只丢观测，不影响 token 采集，App 配额默认依赖同额度组的 CLI 观测。
 
 ### 接入 statusLine
@@ -69,7 +70,7 @@ App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `si
 事件本身不带账号，按以下顺序确定，同时记录可信度：
 
 1. 同会话的 statusLine 观测（按事件时间取之前最近一次——若客户端跟随切换且其间已发生切换则旧观测失效；没有可用先前观测则取之后第一次，且其间该客户端无切换）：`exact`。
-2. 该客户端的账号时间线。agent 每 10 秒检查账号来源并记录切换时刻，取匹配时刻有效的账号：`inferred`。
+2. 该客户端的账号时间线。agent 每 10 秒检查 `AccountSource`（Antigravity App 由 sidecar 插件 `tokshare hook plugin` 轮询本机 LS 写入时间线）并记录切换时刻，取匹配时刻有效的账号：`inferred`。
 3. Antigravity CLI 日志的 `applyAuthResult`（邮箱 + 时间）与 `Logging out current user`（登出）行（已验证存在，glog 格式无年份且为本地时区，按文件名年份换算 UTC；缓存各日志文件大小与修改时间避免重复全扫）：`inferred`。
 4. 安装之后，该主机的该客户端只出现过一个账号：取该账号，`inferred`。不适用于安装前的历史，因为当时可能是别的账号。
 5. 以上都没有：`unknown`，单列显示，不猜。只在个人空间可见，不进入任何拼车池；本人可按主机、客户端、时间段指定账号（`manual`），只作用于 `unknown`。
@@ -86,7 +87,7 @@ App：官方 App 2.0 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `si
 | `claude-code` | `2.1.333` | **是**（按事件时刻归属） | 仅 API 模式能（statusLine 继承环境变量 + `session_id`） | **实测**：OAuth `.credentials.json` 与 `settings.json` `env` 切换均在旧会话下一轮立即生效；OAuth 模式 statusLine 无 `email` |
 | `codex` | `0.172.0` | **否**（按会话开始时刻归属） | 否 | **实测**：API Key 与 ChatGPT OAuth 均不跟随外部 `auth.json` 切换。**已知误差**：常驻 `codex app-server`（如 managed-daemon / IDE 插件）在外部改写 `auth.json` 未重启前，其内新开会话仍沿用旧凭据，采集器无法感知，接受此误差 |
 | `antigravity-cli` | `1.5.18` / `1.5.20` | **否**（按会话开始时刻归属） | 能（交互式 statusLine 含 `email` + `conversation_id`） | **实测（单账号磁盘凭据移除）+ 推断（双账号跨终端切换）**：单进程内存持有凭据，旧会话不随磁盘变化；双真实账号跨终端切换待用户复核 |
-| `antigravity-app` | — | **否**（保守默认） | 否 | **未实测**：transcript 无账号，按不跟随保守处理 |
+| `antigravity-app` | — | **否**（保守默认） | 否 | **待真机验证**：transcript 无账号；账号来源为 App sidecar 插件（`tokshare hook plugin`）观测写入客户端时间线，证据级别 `inferred`（无会话级绑定，不升 `exact`），按不跟随保守处理；插件未运行时段与安装前历史维持 `unknown` |
 
 - 没有自带账号的配额观测：
   - **不跟随切换的客户端**（如 Codex `rate_limits`）若来自切换前已开始的会话（或会话起点未知且此前发生过切换），切换后一律丢弃，避免把旧账号百分比记给新账号。

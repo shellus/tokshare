@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -400,13 +401,14 @@ INSERT OR IGNORE INTO account_timeline(client, at, account_key, source) VALUES(?
 	return added, tx.Commit()
 }
 
-// LastPollAccount 返回客户端最近一次非 switch_log 时间线记录的账号（用于停机对比）。
+// LastPollAccount 返回客户端最近一次非 gap/plugin 时间线记录的账号（用于 AccountSource 轮询停机对比）。
+// 排除 SourcePlugin，避免 AppAccountSource 占位实现返回 nil 时误把插件写入的账号覆盖为登出。
 func (s *Store) LastPollAccount(ctx context.Context, client model.Client) (key string, ok bool, err error) {
 	err = s.db.QueryRowContext(ctx, `
 SELECT account_key FROM account_timeline
-WHERE client = ? AND source != ?
+WHERE client = ? AND source NOT IN (?, ?)
 ORDER BY at DESC, id DESC LIMIT 1`,
-		string(client), string(attribution.SourceGap),
+		string(client), string(attribution.SourceGap), string(attribution.SourcePlugin),
 	).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
@@ -560,9 +562,10 @@ type BatchResult struct {
 	EventsCorrected int
 	ObsInserted     int
 	SessionsAdded   int
+	TimelineAdded   int
 }
 
-// ApplyBatch 在单个事务内写入事件、观测、会话账号证据、解析失败数并推进游标。
+// ApplyBatch 在单个事务内写入事件、观测、会话账号证据、客户端级账号观测、解析失败数并推进游标。
 func (s *Store) ApplyBatch(
 	ctx context.Context,
 	client model.Client,
@@ -570,6 +573,7 @@ func (s *Store) ApplyBatch(
 	resolver *attribution.Resolver,
 	clockOffset int64,
 	followsSwitch map[model.Client]bool,
+	downtimeThresholdMS int64,
 ) (BatchResult, error) {
 	var res BatchResult
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -578,7 +582,7 @@ func (s *Store) ApplyBatch(
 	}
 	defer tx.Rollback()
 
-	// 1. 先保存本批携带的账号定义与会话账号证据。
+	// 1. 先保存本批携带的账号定义、会话账号证据与客户端级账号观测（如 App 插件轮询）。
 	for _, sa := range batch.Sessions {
 		if err := upsertAccountTx(ctx, tx, sa.Account); err != nil {
 			return res, err
@@ -595,6 +599,13 @@ INSERT OR IGNORE INTO session_accounts(client, session_id, at, account_key) VALU
 			res.SessionsAdded += int(n)
 		}
 	}
+	if len(batch.Accounts) > 0 {
+		added, err := applyClientAccountsTx(ctx, tx, client, batch.Accounts, downtimeThresholdMS)
+		if err != nil {
+			return res, err
+		}
+		res.TimelineAdded += added
+	}
 	for _, re := range batch.Events {
 		if re.AccountHint != nil {
 			if err := upsertAccountTx(ctx, tx, *re.AccountHint); err != nil {
@@ -610,9 +621,9 @@ INSERT OR IGNORE INTO session_accounts(client, session_id, at, account_key) VALU
 		}
 	}
 
-	// 若本批自带新的 session_accounts，用临时增量解析器覆盖（无需跳出事务），保证同批事件立即可用。
+	// 若本批自带新的 session_accounts 或时间线条目，用临时增量解析器覆盖（无需跳出事务），保证同批事件与观测立即可用。
 	activeResolver := resolver
-	if len(batch.Sessions) > 0 && resolver != nil {
+	if (len(batch.Sessions) > 0 || res.TimelineAdded > 0) && resolver != nil {
 		st, err := loadAttributionStateTx(ctx, tx, followsSwitch)
 		if err != nil {
 			return res, err
@@ -732,6 +743,133 @@ ON CONFLICT(client, path) DO UPDATE SET
 		return res, err
 	}
 	return res, nil
+}
+
+// applyClientAccountsTx 将客户端级账号观测（如 App sidecar 插件轮询）按时间顺序写入 account_timeline，
+// 并按与 AccountSource 轮询同等的停机间隔规则处理账号切换与未知缺口。
+func applyClientAccountsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	defaultClient model.Client,
+	accounts []collect.ClientAccount,
+	downtimeThresholdMS int64,
+) (int, error) {
+	if downtimeThresholdMS <= 0 {
+		downtimeThresholdMS = DefaultDowntimeThreshold.Milliseconds()
+	}
+
+	sorted := make([]collect.ClientAccount, len(accounts))
+	copy(sorted, accounts)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].At < sorted[j].At })
+
+	type clientState struct {
+		hasPrev       bool
+		prevAt        int64
+		prevKey       string
+		lastObsAt     int64
+		origLastObsAt int64
+	}
+	states := make(map[model.Client]*clientState)
+
+	loadState := func(c model.Client) (*clientState, error) {
+		if st, ok := states[c]; ok {
+			return st, nil
+		}
+		st := &clientState{}
+		err := tx.QueryRowContext(ctx, `
+SELECT at, account_key FROM account_timeline
+WHERE client = ? AND source != ?
+ORDER BY at DESC, id DESC LIMIT 1`,
+			string(c), string(attribution.SourceGap),
+		).Scan(&st.prevAt, &st.prevKey)
+		if err == nil {
+			st.hasPrev = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+
+		var rawLast string
+		err = tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, "last_plugin_account_at:"+string(c)).Scan(&rawLast)
+		if err == nil {
+			if n, perr := strconv.ParseInt(rawLast, 10, 64); perr == nil {
+				st.lastObsAt = n
+				st.origLastObsAt = n
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if st.lastObsAt == 0 && st.hasPrev {
+			st.lastObsAt = st.prevAt
+		}
+		states[c] = st
+		return st, nil
+	}
+
+	added := 0
+	for _, ca := range sorted {
+		if ca.Account.Key == "" || ca.At <= 0 {
+			continue
+		}
+		c := ca.Client
+		if c == "" {
+			c = defaultClient
+		}
+		if c == "" {
+			continue
+		}
+		if err := upsertAccountTx(ctx, tx, ca.Account); err != nil {
+			return added, err
+		}
+		st, err := loadState(c)
+		if err != nil {
+			return added, err
+		}
+
+		if !st.hasPrev || ca.At >= st.prevAt {
+			acc := ca.Account
+			planned := attribution.PlanPluginUpdate(c, st.lastObsAt, ca.At, downtimeThresholdMS, st.prevKey, st.hasPrev, &acc)
+			for _, e := range planned {
+				r, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO account_timeline(client, at, account_key, source) VALUES(?, ?, ?, ?)`,
+					string(e.Client), e.At, e.AccountKey, string(e.Source),
+				)
+				if err != nil {
+					return added, err
+				}
+				n, _ := r.RowsAffected()
+				added += int(n)
+			}
+			st.hasPrev = true
+			st.prevKey = ca.Account.Key
+			st.prevAt = ca.At
+			if ca.At > st.lastObsAt {
+				st.lastObsAt = ca.At
+			}
+		} else {
+			// 罕见乱序晚到观测：不回退最新状态，仅按原始时刻补充时间线。
+			r, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO account_timeline(client, at, account_key, source) VALUES(?, ?, ?, ?)`,
+				string(c), ca.At, ca.Account.Key, string(attribution.SourcePlugin),
+			)
+			if err != nil {
+				return added, err
+			}
+			n, _ := r.RowsAffected()
+			added += int(n)
+		}
+	}
+
+	for c, st := range states {
+		if st.lastObsAt > st.origLastObsAt {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+				"last_plugin_account_at:"+string(c), strconv.FormatInt(st.lastObsAt, 10),
+			); err != nil {
+				return added, err
+			}
+		}
+	}
+	return added, nil
 }
 
 func loadAttributionStateTx(ctx context.Context, tx *sql.Tx, followsSwitch map[model.Client]bool) (attribution.State, error) {

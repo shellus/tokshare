@@ -305,17 +305,17 @@ func (a *Agent) ScanOnce(ctx context.Context) (ScanSummary, error) {
 	}
 	resolver := attribution.NewResolver(st)
 
-	// 1.5 消费本地 hook spool（statusLine / App 插件落盘的观测与会话账号），使本轮事件立即可用最新 exact 证据。
+	// 1.5 消费本地 hook spool（statusLine / App 插件落盘的观测、会话账号与客户端账号），使本轮事件立即可用最新归属证据。
 	var firstErr error
 	if a.deps.Spool != nil {
-		spoolSessions, spoolErr := a.drainSpool(ctx, resolver, changedClients, &sum)
+		spoolAttributions, spoolErr := a.drainSpool(ctx, resolver, changedClients, &sum)
 		if spoolErr != nil {
 			if ctx.Err() == nil {
 				a.opts.Logger.Warn("读取 hook spool 失败", "err", spoolErr)
 			}
 			firstErr = spoolErr
 		}
-		if spoolSessions > 0 {
+		if spoolAttributions > 0 {
 			if st2, lerr := a.store.LoadAttributionState(ctx, a.deps.FollowsSwitch); lerr == nil {
 				resolver = attribution.NewResolver(st2)
 			}
@@ -385,8 +385,9 @@ func (a *Agent) drainSpool(
 	changedClients map[model.Client]bool,
 	sum *ScanSummary,
 ) (int, error) {
-	totalSessions := 0
+	totalAttributions := 0
 	clockOff := a.clockOffset.Load()
+	thresholdMS := a.opts.DowntimeThreshold.Milliseconds()
 
 	err := a.deps.Spool.Drain(func(batch collect.Batch) error {
 		byClient := make(map[model.Client]collect.Batch)
@@ -397,6 +398,15 @@ func (a *Agent) drainSpool(
 			}
 			b := byClient[c]
 			b.Sessions = append(b.Sessions, sa)
+			byClient[c] = b
+		}
+		for _, ca := range batch.Accounts {
+			c := ca.Client
+			if c == "" {
+				continue
+			}
+			b := byClient[c]
+			b.Accounts = append(b.Accounts, ca)
 			byClient[c] = b
 		}
 		for _, ro := range batch.Observations {
@@ -412,7 +422,7 @@ func (a *Agent) drainSpool(
 		// 若存在无法定位到具体客户端的解析失败数，单独记到 "hook" 键。
 		parseErrs := batch.ParseErrors
 		if len(byClient) == 0 && parseErrs > 0 {
-			_, err := a.store.ApplyBatch(ctx, model.Client("hook"), collect.Batch{ParseErrors: parseErrs}, resolver, clockOff, a.deps.FollowsSwitch)
+			_, err := a.store.ApplyBatch(ctx, model.Client("hook"), collect.Batch{ParseErrors: parseErrs}, resolver, clockOff, a.deps.FollowsSwitch, thresholdMS)
 			return err
 		}
 
@@ -427,19 +437,20 @@ func (a *Agent) drainSpool(
 			if i == 0 && parseErrs > 0 {
 				b.ParseErrors = parseErrs
 			}
-			br, err := a.store.ApplyBatch(ctx, c, b, resolver, clockOff, a.deps.FollowsSwitch)
+			br, err := a.store.ApplyBatch(ctx, c, b, resolver, clockOff, a.deps.FollowsSwitch, thresholdMS)
 			if err != nil {
 				return err
 			}
 			sum.ObsInserted += br.ObsInserted
-			if br.SessionsAdded > 0 {
-				totalSessions += br.SessionsAdded
+			sum.TimelineAdded += br.TimelineAdded
+			if br.SessionsAdded > 0 || br.TimelineAdded > 0 {
+				totalAttributions += br.SessionsAdded + br.TimelineAdded
 				changedClients[c] = true
 			}
 		}
 		return nil
 	})
-	return totalSessions, err
+	return totalAttributions, err
 }
 
 // ReattributeAll 使用当前时间线、会话观测与 manual 规则重算全部客户端未 exact 的事件（如新增 manual 规则后调用）。
@@ -629,7 +640,7 @@ func (a *Agent) scanCollector(
 			if batch.Cursor.Path == "" {
 				batch.Cursor.Path = src.Path
 			}
-			br, err := a.store.ApplyBatch(ctx, client, batch, resolver, clockOff, a.deps.FollowsSwitch)
+			br, err := a.store.ApplyBatch(ctx, client, batch, resolver, clockOff, a.deps.FollowsSwitch, a.opts.DowntimeThreshold.Milliseconds())
 			if err != nil {
 				return err
 			}

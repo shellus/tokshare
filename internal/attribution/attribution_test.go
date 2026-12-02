@@ -481,3 +481,106 @@ func TestCanUpgrade(t *testing.T) {
 		}
 	}
 }
+
+func TestAppPluginTimelineAndConservativePolicy(t *testing.T) {
+	const threshold = 60_000 // 60s
+	appAlice := model.LoginAccount(model.ProviderGoogle, "app-alice@example.invalid", "")
+	appBob := model.LoginAccount(model.ProviderGoogle, "app-bob@example.invalid", "")
+
+	// 1. 首次插件观测 -> SourcePlugin
+	first := PlanPluginUpdate(model.ClientAntigravityApp, 0, 10_000, threshold, "", false, &appAlice)
+	if len(first) != 1 || first[0].Source != SourcePlugin || first[0].AccountKey != appAlice.Key || first[0].At != 10_000 {
+		t.Fatalf("first plugin obs: got %+v", first)
+	}
+	// 2. 相同账号重复观测 -> 不产生新条目
+	if dup := PlanPluginUpdate(model.ClientAntigravityApp, 10_000, 30_000, threshold, appAlice.Key, true, &appAlice); len(dup) != 0 {
+		t.Fatalf("same account should not append: got %+v", dup)
+	}
+	// 3. 正常运行期间切换账号（间隔 <= 阈值）-> 直接记录新账号 SourcePlugin
+	normalSwitch := PlanPluginUpdate(model.ClientAntigravityApp, 30_000, 50_000, threshold, appAlice.Key, true, &appBob)
+	if len(normalSwitch) != 1 || normalSwitch[0].Source != SourcePlugin || normalSwitch[0].AccountKey != appBob.Key {
+		t.Fatalf("normal plugin switch: got %+v", normalSwitch)
+	}
+	// 4. 插件停止超过阈值后切换回 alice -> 插入 SourceGap + SourcePlugin
+	gapSwitch := PlanPluginUpdate(model.ClientAntigravityApp, 50_000, 300_000, threshold, appBob.Key, true, &appAlice)
+	if len(gapSwitch) != 2 || gapSwitch[0].Source != SourceGap || gapSwitch[0].AccountKey != "" || gapSwitch[1].Source != SourcePlugin || gapSwitch[1].AccountKey != appAlice.Key {
+		t.Fatalf("downtime plugin switch: got %+v", gapSwitch)
+	}
+
+	timeline := append(append([]TimelineEntry{}, first...), normalSwitch...)
+	timeline = append(timeline, gapSwitch...)
+
+	policy := collect.PolicyOf(model.ClientAntigravityApp)
+	if policy.FollowsAccountSwitch || policy.SessionProvesAccount {
+		t.Fatalf("App policy must remain conservative (no-follow, no session proof), got %+v", policy)
+	}
+
+	r := NewResolver(State{
+		InstalledAt:   5_000,
+		FollowsSwitch: map[model.Client]bool{model.ClientAntigravityApp: policy.FollowsAccountSwitch},
+		Timeline:      timeline,
+	})
+
+	// 安装前历史事件（早于 InstalledAt）-> unknown
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 2_000},
+		SessionID:    "app-s0",
+		SessionStart: 2_000,
+	}); k != "" || c != model.ConfidenceUnknown {
+		t.Fatalf("pre-install app event must stay unknown, got (%q, %q)", k, c)
+	}
+
+	// 安装后但早于首次插件观测（且安装后已有多个账号）-> unknown
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 8_000},
+		SessionID:    "app-s-pre-plugin",
+		SessionStart: 8_000,
+	}); k != "" || c != model.ConfidenceUnknown {
+		t.Fatalf("pre-plugin app event with multiple accounts must stay unknown, got (%q, %q)", k, c)
+	}
+
+	// 插件观测 alice 后的会话 -> inferred(alice)
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 20_000},
+		SessionID:    "app-s1",
+		SessionStart: 15_000,
+	}); k != appAlice.Key || c != model.ConfidenceInferred {
+		t.Fatalf("post-plugin alice event: got (%q, %q)", k, c)
+	}
+
+	// 不跟随策略：在 alice 期间开始的旧会话，切换 bob 后继续发消息仍归 alice
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 55_000},
+		SessionID:    "app-s1",
+		SessionStart: 15_000,
+	}); k != appAlice.Key || c != model.ConfidenceInferred {
+		t.Fatalf("old app session must not follow switch: got (%q, %q)", k, c)
+	}
+
+	// 切换到 bob 后新开的会话 -> inferred(bob)
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 55_000},
+		SessionID:    "app-s2",
+		SessionStart: 50_000,
+	}); k != appBob.Key || c != model.ConfidenceInferred {
+		t.Fatalf("new session after bob switch: got (%q, %q)", k, c)
+	}
+
+	// 插件停机缺口内开始的会话 -> unknown
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 180_000},
+		SessionID:    "app-s-gap",
+		SessionStart: 180_000,
+	}); k != "" || c != model.ConfidenceUnknown {
+		t.Fatalf("session during plugin gap must stay unknown, got (%q, %q)", k, c)
+	}
+
+	// 插件恢复后新开的会话 -> inferred(alice)
+	if k, c := r.ResolveEvent(collect.RawEvent{
+		Event:        model.Event{Client: model.ClientAntigravityApp, TS: 310_000},
+		SessionID:    "app-s3",
+		SessionStart: 305_000,
+	}); k != appAlice.Key || c != model.ConfidenceInferred {
+		t.Fatalf("session after plugin recovery: got (%q, %q)", k, c)
+	}
+}

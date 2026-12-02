@@ -14,7 +14,9 @@ import (
 
 	"tokshare/internal/attribution"
 	"tokshare/internal/collect"
+	"tokshare/internal/collect/antigravity"
 	"tokshare/internal/config"
+	"tokshare/internal/hook"
 	"tokshare/internal/model"
 	"tokshare/internal/protocol"
 	"tokshare/internal/sqlitedb"
@@ -1767,4 +1769,229 @@ func TestPartialAccept_RetryableRejectNotIsolated(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+// Antigravity App 插件观测（无 session、可无配额观测）-> App 客户端时间线 -> App 事件 inferred 归属；
+// 已有 unknown 事件仅在规则允许范围内升级（unknown->inferred），插件/安装之前的历史维持 unknown；
+// AppAccountSource 返回 nil 不得覆盖插件时间线；切换保持不跟随保守策略。
+func TestAppPluginSpoolToTimelineAndReattribution(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	sp := hook.NewSpool(filepath.Join(dir, "spool"))
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(t0.UnixMilli())
+	nowFn := func() time.Time { return time.UnixMilli(clock.Load()) }
+
+	appAlice := model.LoginAccount(model.ProviderGoogle, "app-alice@example.invalid", "")
+	appAlice.PlanTier = "Pro"
+	appBob := model.LoginAccount(model.ProviderGoogle, "app-bob@example.invalid", "")
+	appCarol := model.LoginAccount(model.ProviderGoogle, "app-carol@example.invalid", "")
+
+	appCol := newFakeCollector(model.ClientAntigravityApp, 1)
+	srcPath := "/synth/antigravity/brain/s/transcript.jsonl"
+	evPreInstall := makeRawEvent("app-pre-install", model.ClientAntigravityApp, t0.Add(-10*time.Minute).UnixMilli(), 100, 20, "s-pre", t0.Add(-10*time.Minute).UnixMilli(), srcPath)
+	evPostInstallPrePlugin := makeRawEvent("app-post-install-pre-plugin", model.ClientAntigravityApp, t0.Add(1*time.Minute).UnixMilli(), 120, 30, "s-post-pre", t0.Add(1*time.Minute).UnixMilli(), srcPath)
+
+	appCol.SetSource(&fakeSourceData{
+		path:    srcPath,
+		modTime: t0.Add(1 * time.Minute).UnixMilli(),
+		events:  []collect.RawEvent{evPreInstall, evPostInstallPrePlugin},
+	})
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{
+		Collectors:     []collect.Collector{appCol},
+		AccountSources: []collect.AccountSource{antigravity.NewAppAccountSource(dir)},
+		FollowsSwitch: map[model.Client]bool{
+			model.ClientAntigravityApp: collect.PolicyOf(model.ClientAntigravityApp).FollowsAccountSwitch,
+		},
+		Spool: sp,
+	}, Options{Now: nowFn, DowntimeThreshold: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+
+	// 阶段 1：插件尚未运行 -> 两条既有 App 事件均按 unknown 上报。
+	clock.Store(t0.Add(2 * time.Minute).UnixMilli())
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, ok := srv.GetEvent("app-pre-install"); !ok || ev.AccountRef != "" || ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("阶段 1 pre-install 应为 unknown，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("app-post-install-pre-plugin"); !ok || ev.AccountRef != "" || ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("阶段 1 post-install 尚未有插件记录时应为 unknown，got %+v ok=%v", ev, ok)
+	}
+
+	// 阶段 2：App 插件落盘（无 session_id，无配额观测，仅账号 appAlice）+ 新 App 事件产生。
+	tPlugin1 := t0.Add(5 * time.Minute).UnixMilli()
+	if err := sp.Append(&hook.Record{
+		Client:  model.ClientAntigravityApp,
+		At:      tPlugin1,
+		Account: &appAlice,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evAfterPlugin1 := makeRawEvent("app-after-plugin-1", model.ClientAntigravityApp, t0.Add(6*time.Minute).UnixMilli(), 200, 40, "s-alice", t0.Add(6*time.Minute).UnixMilli(), srcPath)
+	appCol.SetSource(&fakeSourceData{
+		path:    srcPath,
+		modTime: t0.Add(6 * time.Minute).UnixMilli(),
+		events:  []collect.RawEvent{evPreInstall, evPostInstallPrePlugin, evAfterPlugin1},
+	})
+	clock.Store(t0.Add(6*time.Minute + 5*time.Second).UnixMilli())
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 插件之后的事件归属 appAlice (inferred)。
+	if ev, ok := srv.GetEvent("app-after-plugin-1"); !ok || ev.AccountRef != appAlice.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("插件之后的 App 事件应为 inferred(%s)，got %+v ok=%v", appAlice.Key, ev, ok)
+	}
+	// 安装前的历史事件（插件之前且早于 installed_at）仍保持 unknown，绝不猜测。
+	if ev, ok := srv.GetEvent("app-pre-install"); !ok || ev.AccountRef != "" || ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("安装前 App 历史事件应保持 unknown，got %+v ok=%v", ev, ok)
+	}
+	// 安装后单账号规则（规则 4）允许范围内的已有 unknown 事件自动升级为 inferred 并补发到服务端。
+	if ev, ok := srv.GetEvent("app-post-install-pre-plugin"); !ok || ev.AccountRef != appAlice.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("规则允许范围内的已有 unknown 事件应升级为 inferred(%s)，got %+v ok=%v", appAlice.Key, ev, ok)
+	}
+
+	// 阶段 3：后续多轮扫描（无新 spool 记录，AppAccountSource.Current 持续返回 nil）不得把时间线覆盖为登出。
+	clock.Store(t0.Add(8 * time.Minute).UnixMilli())
+	evAfterNilPoll := makeRawEvent("app-after-nil-poll", model.ClientAntigravityApp, t0.Add(8*time.Minute).UnixMilli(), 150, 30, "s-alice-2", t0.Add(8*time.Minute).UnixMilli(), srcPath)
+	appCol.SetSource(&fakeSourceData{
+		path:    srcPath,
+		modTime: t0.Add(8 * time.Minute).UnixMilli(),
+		events:  []collect.RawEvent{evPreInstall, evPostInstallPrePlugin, evAfterPlugin1, evAfterNilPoll},
+	})
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, ok := srv.GetEvent("app-after-nil-poll"); !ok || ev.AccountRef != appAlice.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("AppAccountSource 返回 nil 不得破坏插件时间线，got %+v ok=%v", ev, ok)
+	}
+
+	// 阶段 4：插件连续运行期间切换账号 appAlice -> appBob（间隔 20s <= 60s 阈值），不跟随策略下旧会话保 alice、新会话归 bob。
+	if err := sp.Append(&hook.Record{Client: model.ClientAntigravityApp, At: t0.Add(9*time.Minute + 30*time.Second).UnixMilli(), Account: &appAlice}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.Append(&hook.Record{Client: model.ClientAntigravityApp, At: t0.Add(9*time.Minute + 50*time.Second).UnixMilli(), Account: &appBob}); err != nil {
+		t.Fatal(err)
+	}
+	evOldSessAfterSwitch := makeRawEvent("app-old-sess-after-switch", model.ClientAntigravityApp, t0.Add(10*time.Minute).UnixMilli(), 80, 20, "s-alice", t0.Add(6*time.Minute).UnixMilli(), srcPath)
+	evNewSessBob := makeRawEvent("app-new-sess-bob", model.ClientAntigravityApp, t0.Add(10*time.Minute+10*time.Second).UnixMilli(), 90, 25, "s-bob", t0.Add(10*time.Minute).UnixMilli(), srcPath)
+	appCol.SetSource(&fakeSourceData{
+		path:    srcPath,
+		modTime: t0.Add(10*time.Minute + 10*time.Second).UnixMilli(),
+		events:  []collect.RawEvent{evPreInstall, evPostInstallPrePlugin, evAfterPlugin1, evAfterNilPoll, evOldSessAfterSwitch, evNewSessBob},
+	})
+	clock.Store(t0.Add(10*time.Minute + 15*time.Second).UnixMilli())
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, ok := srv.GetEvent("app-old-sess-after-switch"); !ok || ev.AccountRef != appAlice.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("不跟随策略下旧会话切换后应保持 alice，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("app-new-sess-bob"); !ok || ev.AccountRef != appBob.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("切换后新会话应归 bob，got %+v ok=%v", ev, ok)
+	}
+
+	// 阶段 5：插件停止超过阈值（10 分钟 > 60s）后以新账号 appCarol 恢复 -> 停机缺口内事件保持 unknown，恢复后事件归 appCarol。
+	if err := sp.Append(&hook.Record{Client: model.ClientAntigravityApp, At: t0.Add(20 * time.Minute).UnixMilli(), Account: &appCarol}); err != nil {
+		t.Fatal(err)
+	}
+	evDuringGap := makeRawEvent("app-during-gap", model.ClientAntigravityApp, t0.Add(15*time.Minute).UnixMilli(), 60, 15, "s-gap", t0.Add(15*time.Minute).UnixMilli(), srcPath)
+	evAfterCarol := makeRawEvent("app-after-carol", model.ClientAntigravityApp, t0.Add(21*time.Minute).UnixMilli(), 70, 20, "s-carol", t0.Add(20*time.Minute+30*time.Second).UnixMilli(), srcPath)
+	appCol.SetSource(&fakeSourceData{
+		path:    srcPath,
+		modTime: t0.Add(21 * time.Minute).UnixMilli(),
+		events:  []collect.RawEvent{evPreInstall, evPostInstallPrePlugin, evAfterPlugin1, evAfterNilPoll, evOldSessAfterSwitch, evNewSessBob, evDuringGap, evAfterCarol},
+	})
+	clock.Store(t0.Add(21*time.Minute + 5*time.Second).UnixMilli())
+	if err := ag.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ev, ok := srv.GetEvent("app-during-gap"); !ok || ev.AccountRef != "" || ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("插件停机换号缺口内的 App 事件应保持 unknown，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("app-after-carol"); !ok || ev.AccountRef != appCarol.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("插件恢复后的 App 事件应归 carol，got %+v ok=%v", ev, ok)
+	}
+}
+
+// 多账号场景下，早于首次插件观测的 App 事件（即使在安装之后）仍保持 unknown，不被规则 4 误归属。
+func TestAppPlugin_PrePluginEventStaysUnknownWithMultipleAccounts(t *testing.T) {
+	srv := newFakeServer("SYNTHKEY1234")
+	defer srv.Close()
+
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "state.db"), filepath.Join(dir, "state.db.bak"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	sp := hook.NewSpool(filepath.Join(dir, "spool"))
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	var clock atomic.Int64
+	clock.Store(t0.UnixMilli())
+	nowFn := func() time.Time { return time.UnixMilli(clock.Load()) }
+
+	appAlice := model.LoginAccount(model.ProviderGoogle, "app-a@example.invalid", "")
+	appBob := model.LoginAccount(model.ProviderGoogle, "app-b@example.invalid", "")
+
+	appCol := newFakeCollector(model.ClientAntigravityApp, 1)
+	srcPath := "/synth/antigravity/brain/m/transcript.jsonl"
+	evBeforePlugin := makeRawEvent("app-before-plugin", model.ClientAntigravityApp, t0.Add(1*time.Minute).UnixMilli(), 100, 10, "s-before", t0.Add(1*time.Minute).UnixMilli(), srcPath)
+	evAfterAlice := makeRawEvent("app-after-alice", model.ClientAntigravityApp, t0.Add(5*time.Minute+5*time.Second).UnixMilli(), 100, 10, "s-a", t0.Add(5*time.Minute+5*time.Second).UnixMilli(), srcPath)
+	evAfterBob := makeRawEvent("app-after-bob", model.ClientAntigravityApp, t0.Add(5*time.Minute+30*time.Second).UnixMilli(), 100, 10, "s-b", t0.Add(5*time.Minute+30*time.Second).UnixMilli(), srcPath)
+	appCol.SetSource(&fakeSourceData{
+		path:    srcPath,
+		modTime: t0.Add(6 * time.Minute).UnixMilli(),
+		events:  []collect.RawEvent{evBeforePlugin, evAfterAlice, evAfterBob},
+	})
+
+	if err := sp.Append(&hook.Record{Client: model.ClientAntigravityApp, At: t0.Add(5 * time.Minute).UnixMilli(), Account: &appAlice}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.Append(&hook.Record{Client: model.ClientAntigravityApp, At: t0.Add(5*time.Minute + 20*time.Second).UnixMilli(), Account: &appBob}); err != nil {
+		t.Fatal(err)
+	}
+
+	target := config.Target{Server: srv.URL(), Key: "SYNTHKEY1234"}
+	ag, err := New(newTestConfig(target), store, Deps{
+		Collectors:     []collect.Collector{appCol},
+		AccountSources: []collect.AccountSource{antigravity.NewAppAccountSource(dir)},
+		FollowsSwitch:  map[model.Client]bool{model.ClientAntigravityApp: false},
+		Spool:          sp,
+	}, Options{Now: nowFn, DowntimeThreshold: 60 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock.Store(t0.Add(6 * time.Minute).UnixMilli())
+	if err := ag.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if ev, ok := srv.GetEvent("app-before-plugin"); !ok || ev.AccountRef != "" || ev.Confidence != model.ConfidenceUnknown {
+		t.Fatalf("多账号场景下首次插件观测前的事件必须保持 unknown，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("app-after-alice"); !ok || ev.AccountRef != appAlice.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("alice 时段事件应归 alice，got %+v ok=%v", ev, ok)
+	}
+	if ev, ok := srv.GetEvent("app-after-bob"); !ok || ev.AccountRef != appBob.Key || ev.Confidence != model.ConfidenceInferred {
+		t.Fatalf("bob 时段事件应归 bob，got %+v ok=%v", ev, ok)
+	}
 }

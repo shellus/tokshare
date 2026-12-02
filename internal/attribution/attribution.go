@@ -16,6 +16,7 @@ type TimelineSource string
 
 const (
 	SourcePoll      TimelineSource = "poll"       // agent 10 秒轮询 AccountSource
+	SourcePlugin    TimelineSource = "plugin"     // 客户端插件观测（如 Antigravity App sidecar）
 	SourceSwitchLog TimelineSource = "switch_log" // 客户端切换日志（如 Antigravity CLI applyAuthResult）
 	SourceGap       TimelineSource = "gap"        // agent 停止期间账号变化且无切换日志的未知区间
 )
@@ -318,6 +319,32 @@ func PlanPollUpdate(
 	curr *model.Account,
 	switchesInGap []collect.AccountSwitch,
 ) []TimelineEntry {
+	return planTimelineUpdate(client, lastActiveAt, now, downtimeThreshold, prevKey, hasPrev, curr, switchesInGap, SourcePoll)
+}
+
+// PlanPluginUpdate 根据上次插件观测时间、上次账号与本次插件观测到的账号，
+// 计算需要追加到账号时间线的条目（与 PlanPollUpdate 同等地位，使用 SourcePlugin）。
+func PlanPluginUpdate(
+	client model.Client,
+	lastObservedAt, observedAt int64,
+	downtimeThreshold int64,
+	prevKey string,
+	hasPrev bool,
+	curr *model.Account,
+) []TimelineEntry {
+	return planTimelineUpdate(client, lastObservedAt, observedAt, downtimeThreshold, prevKey, hasPrev, curr, nil, SourcePlugin)
+}
+
+func planTimelineUpdate(
+	client model.Client,
+	lastActiveAt, now int64,
+	downtimeThreshold int64,
+	prevKey string,
+	hasPrev bool,
+	curr *model.Account,
+	switchesInGap []collect.AccountSwitch,
+	source TimelineSource,
+) []TimelineEntry {
 	currKey := ""
 	if curr != nil {
 		currKey = curr.Key
@@ -331,7 +358,7 @@ func PlanPollUpdate(
 			Client:     client,
 			At:         now,
 			AccountKey: currKey,
-			Source:     SourcePoll,
+			Source:     source,
 		}}
 	}
 
@@ -346,7 +373,7 @@ func PlanPollUpdate(
 			Client:     client,
 			At:         now,
 			AccountKey: currKey,
-			Source:     SourcePoll,
+			Source:     source,
 		}}
 	}
 
@@ -394,7 +421,7 @@ func PlanPollUpdate(
 				Client:     client,
 				At:         now,
 				AccountKey: currKey,
-				Source:     SourcePoll,
+				Source:     source,
 			})
 		}
 		return out
@@ -415,7 +442,7 @@ func PlanPollUpdate(
 			Client:     client,
 			At:         now,
 			AccountKey: currKey,
-			Source:     SourcePoll,
+			Source:     source,
 		},
 	}
 }

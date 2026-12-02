@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	defaultPluginPollInterval   = 60 * time.Second
+	defaultPluginPollInterval   = 20 * time.Second
 	defaultPluginRequestTimeout = 5 * time.Second
 	maxPluginResponseBytes      = 2 << 20
 
@@ -151,6 +151,8 @@ func (r *AppPluginRunner) postLS(ctx context.Context, baseURLs []string, endpoin
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Connect-Protocol-Version", "1")
+		// 同时携带 Antigravity 2.x（x-antigravity-csrf-token）与旧版 LS（X-Codeium-Csrf-Token）CSRF 头，仅发往已校验的环回地址。
+		req.Header.Set("X-Antigravity-Csrf-Token", csrf)
 		req.Header.Set("X-Codeium-Csrf-Token", csrf)
 
 		resp, err := r.httpClient.Do(req)
@@ -200,7 +202,8 @@ func normalizeLoopbackBaseURLs(raw string) ([]string, error) {
 	if hasScheme {
 		return []string{u.Scheme + "://" + u.Host}, nil
 	}
-	return []string{"https://" + u.Host, "http://" + u.Host}, nil
+	// Antigravity 2.x 本机 LS 默认明文 HTTP（host:port 无 scheme），失败时回退自签名 HTTPS。
+	return []string{"http://" + u.Host, "https://" + u.Host}, nil
 }
 
 func isLoopbackHost(host string) bool {

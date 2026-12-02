@@ -417,7 +417,11 @@ func integrateStatusLine(opts IntegrateOptions, manifest *BackupManifest, target
 func integrateAppPlugin(opts IntegrateOptions, manifest *BackupManifest, pluginDir string) (IntegrateResult, error) {
 	existing := manifest.find(TargetAntigravityAppPlugin)
 
-	pluginJSON, err := marshalNoEscapeHTML(map[string]any{"name": "tokshare"}, "", "  ", "\n")
+	pluginJSON, err := marshalNoEscapeHTML(map[string]any{
+		"name":        "tokshare",
+		"version":     "1.0.0",
+		"description": "Report Antigravity App account and quota to tokshare",
+	}, "", "  ", "\n")
 	if err != nil {
 		return IntegrateResult{}, err
 	}
@@ -428,7 +432,7 @@ func integrateAppPlugin(opts IntegrateOptions, manifest *BackupManifest, pluginD
 		"args":           []string{"hook", "plugin"},
 		"restart_policy": "on-failure",
 		"display_name":   "tokshare quota",
-		"description":    "Report Antigravity App quota observations to tokshare",
+		"description":    "Report Antigravity App account and quota observations to tokshare",
 	}, "", "  ", "\n")
 	if err != nil {
 		return IntegrateResult{}, err

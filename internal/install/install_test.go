@@ -96,13 +96,28 @@ func TestThirdParty_ByteForByteRestoreAndUserModificationProtection(t *testing.T
 		t.Fatalf("saved claude statusline = %+v, err=%v", savedClaude, err)
 	}
 
-	// 检查 App 插件已写入正确结构。
+	// 检查 App 插件已写入符合官方 plugin.json / sidecars 文档的正确结构。
 	pluginDir := filepath.Join(home, ".gemini", "config", "plugins", "tokshare")
+	pluginBytes, err := os.ReadFile(filepath.Join(pluginDir, "plugin.json"))
+	if err != nil {
+		t.Fatalf("missing plugin.json: %v", err)
+	}
+	var pluginDoc map[string]any
+	if err := json.Unmarshal(pluginBytes, &pluginDoc); err != nil {
+		t.Fatalf("invalid plugin.json: %v", err)
+	}
+	if pluginDoc["name"] != "tokshare" || pluginDoc["version"] != "1.0.0" {
+		t.Fatalf("unexpected plugin.json: %s", string(pluginBytes))
+	}
 	sidecarBytes, err := os.ReadFile(filepath.Join(pluginDir, "sidecars", "quota", "sidecar.json"))
 	if err != nil {
 		t.Fatalf("missing sidecar.json: %v", err)
 	}
-	if !strings.Contains(string(sidecarBytes), `"hook"`) || !strings.Contains(string(sidecarBytes), `"plugin"`) {
+	var sidecarDoc map[string]any
+	if err := json.Unmarshal(sidecarBytes, &sidecarDoc); err != nil {
+		t.Fatalf("invalid sidecar.json: %v", err)
+	}
+	if sidecarDoc["command"] != tokBin || sidecarDoc["restart_policy"] != "on-failure" || !strings.Contains(string(sidecarBytes), `"hook"`) || !strings.Contains(string(sidecarBytes), `"plugin"`) {
 		t.Fatalf("unexpected sidecar.json: %s", string(sidecarBytes))
 	}
 
