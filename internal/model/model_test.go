@@ -49,3 +49,37 @@ func TestTokensMaxWholeRecordOrderIndependent(t *testing.T) {
 		t.Fatalf("tie on Total+Output should be deterministic and commutative: %+v / %+v", e.Max(f), f.Max(e))
 	}
 }
+
+func TestClientProviderAndAcceptsAccount(t *testing.T) {
+	cases := []struct {
+		client       Client
+		wantProvider Provider
+		wantAPI      bool
+	}{
+		{ClientAntigravityCLI, ProviderGoogle, false},
+		{ClientAntigravityApp, ProviderGoogle, false},
+		{ClientCodex, ProviderOpenAI, true},
+		{ClientClaudeCode, ProviderAnthropic, true},
+		{Client("unknown-client"), "", false},
+	}
+
+	providers := []Provider{ProviderGoogle, ProviderOpenAI, ProviderAnthropic, Provider("")}
+	kinds := []AccountKind{AccountLogin, AccountAPI, AccountKind("")}
+
+	for _, tc := range cases {
+		if got := tc.client.Provider(); got != tc.wantProvider {
+			t.Fatalf("Client(%q).Provider() = %q, want %q", tc.client, got, tc.wantProvider)
+		}
+		if got := tc.client.SupportsAPI(); got != tc.wantAPI {
+			t.Fatalf("Client(%q).SupportsAPI() = %v, want %v", tc.client, got, tc.wantAPI)
+		}
+		for _, p := range providers {
+			for _, k := range kinds {
+				want := tc.wantProvider != "" && p == tc.wantProvider && (k == AccountLogin || (k == AccountAPI && tc.wantAPI))
+				if got := tc.client.AcceptsAccount(p, k); got != want {
+					t.Fatalf("Client(%q).AcceptsAccount(%q, %q) = %v, want %v", tc.client, p, k, got, want)
+				}
+			}
+		}
+	}
+}

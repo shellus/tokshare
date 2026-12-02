@@ -21,6 +21,43 @@ const (
 // Clients 列出 v1 支持的全部客户端。
 var Clients = []Client{ClientAntigravityCLI, ClientAntigravityApp, ClientCodex, ClientClaudeCode}
 
+// Provider 返回客户端对应的模型/额度提供方；未知客户端返回空字符串。
+func (c Client) Provider() Provider {
+	switch c {
+	case ClientAntigravityCLI, ClientAntigravityApp:
+		return ProviderGoogle
+	case ClientCodex:
+		return ProviderOpenAI
+	case ClientClaudeCode:
+		return ProviderAnthropic
+	default:
+		return ""
+	}
+}
+
+// SupportsAPI 报告该客户端是否支持 API 类账号。
+func (c Client) SupportsAPI() bool {
+	switch c {
+	case ClientCodex, ClientClaudeCode:
+		return true
+	default:
+		return false
+	}
+}
+
+// AcceptsAccount 报告给定提供方与账号类型是否可归属于该客户端：
+// 提供方须与客户端厂商一致；若账号为 API 类型，则该客户端须支持 API 模式。
+func (c Client) AcceptsAccount(p Provider, k AccountKind) bool {
+	want := c.Provider()
+	if want == "" || want != p {
+		return false
+	}
+	if k == AccountAPI && !c.SupportsAPI() {
+		return false
+	}
+	return k == AccountLogin || k == AccountAPI
+}
+
 // Confidence 是账号归属可信度。
 type Confidence string
 
