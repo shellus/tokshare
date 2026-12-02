@@ -37,6 +37,20 @@
   --status-offline-bg: #fdecec;
   --status-offline-border: #f2b4b4;
 
+  /* Provider & Account Kind Identity (all >= 4.5:1) */
+  --provider-google: #1d4ed8;
+  --provider-google-bg: #ebf2ff;
+  --provider-google-border: #bfd4fe;
+  --provider-openai: #047857;
+  --provider-openai-bg: #e6f7f1;
+  --provider-openai-border: #a3e0cb;
+  --provider-anthropic: #b45309;
+  --provider-anthropic-bg: #fef3e4;
+  --provider-anthropic-border: #f4c892;
+  --kind-api: #6d28d9;
+  --kind-api-bg: #f3ecff;
+  --kind-api-border: #d5befd;
+
   /* Quota Meter & Gap Hatch */
   --official-bar-bg: #334155;
   --official-bar-warn: #c26a0a;
@@ -133,6 +147,19 @@
   --status-offline: #f87171;
   --status-offline-bg: #2d1417;
   --status-offline-border: #6e282f;
+
+  --provider-google: #7cb3ff;
+  --provider-google-bg: #13233d;
+  --provider-google-border: #2a4d82;
+  --provider-openai: #34d399;
+  --provider-openai-bg: #0e2a20;
+  --provider-openai-border: #1e5c45;
+  --provider-anthropic: #fbbf24;
+  --provider-anthropic-bg: #2d1e0c;
+  --provider-anthropic-border: #664518;
+  --kind-api: #c4b5fd;
+  --kind-api-bg: #23173b;
+  --kind-api-border: #4f3582;
 
   --official-bar-bg: #94a3b8;
   --official-bar-warn: #f59e0b;
@@ -1424,4 +1451,197 @@ a {
 .mantine-SegmentedControl-label[data-active='true'] {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+/* Unified Account Display */
+.account-display {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.account-display-inline {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.account-badges-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.account-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  flex-shrink: 0;
+}
+
+.account-chip.provider-google {
+  color: var(--provider-google);
+  background: var(--provider-google-bg);
+  border-color: var(--provider-google-border);
+}
+
+.account-chip.provider-openai {
+  color: var(--provider-openai);
+  background: var(--provider-openai-bg);
+  border-color: var(--provider-openai-border);
+}
+
+.account-chip.provider-anthropic {
+  color: var(--provider-anthropic);
+  background: var(--provider-anthropic-bg);
+  border-color: var(--provider-anthropic-border);
+}
+
+.account-chip.provider-neutral {
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+}
+
+.account-chip.kind-login {
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-color: var(--border-subtle);
+}
+
+.account-chip.kind-api {
+  font-family: var(--font-mono);
+  color: var(--kind-api);
+  background: var(--kind-api-bg);
+  border-color: var(--kind-api-border);
+}
+
+.account-chip.client {
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
+.account-chip.pool {
+  font-weight: 500;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.account-chip.pool-none {
+  font-weight: 500;
+  color: var(--status-delayed);
+  background: var(--status-delayed-bg);
+  border-color: var(--status-delayed-border);
+}
+
+.account-identifier {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: var(--leading-snug);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.account-identifier.api-mono {
+  font-family: var(--font-mono);
+  font-weight: 500;
+}
+
+/* Account Select Option & Share Preview */
+.account-select-option {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0;
+  width: 100%;
+  min-width: 0;
+}
+
+.account-select-option-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  line-height: var(--leading-snug);
+}
+
+.share-account-preview {
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.share-account-preview.is-warn {
+  border-color: var(--status-delayed-border);
+}
+
+.share-account-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.share-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.share-meta-label {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+}
+
+.share-meta-value {
+  font-size: var(--text-sm);
+  color: var(--text-primary);
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.share-warn-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--status-delayed-bg);
+  border: 1px solid var(--status-delayed-border);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+
+.share-warn-icon {
+  color: var(--status-delayed);
+  flex-shrink: 0;
+  margin-top: 2px;
 }

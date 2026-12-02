@@ -190,6 +190,7 @@ type PoolAccountBreakdown struct {
 	Label      string       `json:"label"`
 	Provider   string       `json:"provider"`
 	Kind       string       `json:"kind"`
+	Clients    []string     `json:"clients"`
 	Usage      UsageSummary `json:"usage"`
 }
 
@@ -223,6 +224,8 @@ type PoolEvent struct {
 	ParserVersion int          `json:"parser_version"`
 	AccountKey    string       `json:"account_key"`
 	AccountLabel  string       `json:"account_label"`
+	Provider      string       `json:"provider"`
+	Kind          string       `json:"kind"`
 	Confidence    string       `json:"account_confidence"`
 	Model         string       `json:"model"`
 	ModelInferred bool         `json:"model_inferred"`
@@ -290,6 +293,9 @@ type PoolAccount struct {
 	Kind           string       `json:"kind"`
 	Label          string       `json:"label"`
 	PlanTier       string       `json:"plan_tier"`
+	Clients        []string     `json:"clients"`
+	QuotaPools     []string     `json:"quota_pools"`
+	LastUsedAt     int64        `json:"last_used_at"`
 	QuotaGroupID   string       `json:"quota_group_id"`
 	QuotaGroupName string       `json:"quota_group_name"`
 	ActiveSharers  []SharerRef  `json:"active_sharers"`
@@ -297,23 +303,27 @@ type PoolAccount struct {
 }
 
 type PoolShare struct {
-	ID            int64  `json:"id"`
-	UserID        string `json:"user_id"`
-	Nickname      string `json:"nickname"`
-	AccountKey    string `json:"account_key"`
-	AccountLabel  string `json:"account_label"`
-	Provider      string `json:"provider"`
-	Kind          string `json:"kind"`
-	CreatedAt     int64  `json:"created_at"`
-	ValidFrom     int64  `json:"valid_from"`
-	ValidTo       *int64 `json:"valid_to"`
-	Active        bool   `json:"active"`
-	StartResolved bool   `json:"start_resolved"`
+	ID            int64    `json:"id"`
+	UserID        string   `json:"user_id"`
+	Nickname      string   `json:"nickname"`
+	AccountKey    string   `json:"account_key"`
+	AccountLabel  string   `json:"account_label"`
+	Provider      string   `json:"provider"`
+	Kind          string   `json:"kind"`
+	Clients       []string `json:"clients"`
+	QuotaPools    []string `json:"quota_pools"`
+	CreatedAt     int64    `json:"created_at"`
+	ValidFrom     int64    `json:"valid_from"`
+	ValidTo       *int64   `json:"valid_to"`
+	Active        bool     `json:"active"`
+	StartResolved bool     `json:"start_resolved"`
 }
 
 type QuotaGroupAccount struct {
 	AccountKey string `json:"account_key"`
 	Label      string `json:"label"`
+	Provider   string `json:"provider"`
+	Kind       string `json:"kind"`
 	ValidFrom  int64  `json:"valid_from"`
 	ValidTo    *int64 `json:"valid_to"`
 }

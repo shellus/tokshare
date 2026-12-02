@@ -15,14 +15,15 @@ import type {
   QuotaGroup,
   RotateKeyResponse,
 } from '../../api/types';
+import { AccountDisplay, AccountSelectOption, ProviderBadge } from '../../components/AccountDisplay';
 import { CopyButton, EmptyState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
-import { formatAccountDisplay } from '../../utils/accountLabel';
-import { formatDateTime, providerLabel } from '../../utils/format';
+import { buildAccountMetaMap, formatAccountDisplay } from '../../utils/accountLabel';
+import { formatDateTime } from '../../utils/format';
 import { usePoolOutlet } from './PoolLayout';
 
 export default function PoolAdminPage() {
-  const { poolId, poolInfo, accountDisplayMap, triggerRefresh } = usePoolOutlet();
+  const { poolId, poolInfo, accountMetaMap: poolMetaMap, triggerRefresh } = usePoolOutlet();
   const { session, refreshPersonalMeta } = useSession();
   const navigate = useNavigate();
 
@@ -90,7 +91,16 @@ export default function PoolAdminPage() {
     void loadData();
   }, [loadData]);
 
+  const accountMetaMap = useMemo(
+    () => ({ ...poolMetaMap, ...buildAccountMetaMap(accounts) }),
+    [poolMetaMap, accounts],
+  );
   const loginAccounts = useMemo(() => accounts.filter((a) => a.kind === 'login'), [accounts]);
+  const loginAccountByKey = useMemo(() => {
+    const map: Record<string, PoolAccount> = {};
+    for (const a of loginAccounts) map[a.account_key] = a;
+    return map;
+  }, [loginAccounts]);
 
   if (!poolInfo.is_owner) {
     return (
@@ -326,11 +336,19 @@ export default function PoolAdminPage() {
                     placeholder="选择账号"
                     data={loginAccounts.map((a) => ({
                       value: a.account_key,
-                      label: `${formatAccountDisplay(a.account_key, accountDisplayMap, a.label)} (${providerLabel(a.provider)})`,
+                      label: formatAccountDisplay(a, accountMetaMap),
                     }))}
                     value={selectedKeys}
                     onChange={setSelectedKeys}
                     searchable
+                    renderOption={({ option }) => {
+                      const acc = loginAccountByKey[option.value];
+                      return acc ? (
+                        <AccountSelectOption account={acc} metaMap={accountMetaMap} />
+                      ) : (
+                        option.label
+                      );
+                    }}
                   />
                 </div>
                 <div className="form-row">
@@ -363,7 +381,6 @@ export default function PoolAdminPage() {
                       <thead>
                         <tr>
                           <th>额度组</th>
-                          <th>提供方</th>
                           <th>成员账号</th>
                           <th>生效时段</th>
                           <th className="right">操作</th>
@@ -376,10 +393,14 @@ export default function PoolAdminPage() {
                             const busyKey = `${g.id}:${a.account_key}`;
                             return (
                               <tr key={`${g.id}:${a.account_key}:${idx}`}>
-                                <td className="table-primary">{g.name}</td>
-                                <td>{providerLabel(g.provider)}</td>
                                 <td>
-                                  {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
+                                  <div className="action-row">
+                                    <ProviderBadge provider={g.provider} />
+                                    <span className="table-primary">{g.name}</span>
+                                  </div>
+                                </td>
+                                <td>
+                                  <AccountDisplay account={a} metaMap={accountMetaMap} />
                                 </td>
                                 <td className="nowrap mono text-caption">
                                   {a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
@@ -416,12 +437,12 @@ export default function PoolAdminPage() {
                           return (
                             <div key={`${g.id}:${a.account_key}:${idx}`} className="mobile-stack-item">
                               <div className="mobile-stack-head">
-                                <span className="table-primary">{g.name}</span>
-                                <span className="text-caption">{providerLabel(g.provider)}</span>
+                                <div className="action-row">
+                                  <ProviderBadge provider={g.provider} />
+                                  <span className="table-primary">{g.name}</span>
+                                </div>
                               </div>
-                              <div className="text-break">
-                                {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
-                              </div>
+                              <AccountDisplay account={a} metaMap={accountMetaMap} />
                               <div className="mobile-stack-head">
                                 <span className="text-caption mono">
                                   {a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}

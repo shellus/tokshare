@@ -1,23 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import { RefreshCw, Settings } from 'lucide-react';
 import { api } from '../../api/client';
 import type { PoolAccount, QuotaGroup } from '../../api/types';
+import { AccountDisplay, ProviderBadge } from '../../components/AccountDisplay';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
-import { formatAccountDisplay } from '../../utils/accountLabel';
+import { buildAccountMetaMap, isAccountQuotaGroupId } from '../../utils/accountLabel';
 import {
   formatDateTime,
   formatInt,
   formatTokens,
   formatUsageCost,
-  providerLabel,
 } from '../../utils/format';
 import { getMemberColor } from '../../utils/memberColors';
 import { usePoolOutlet } from './PoolLayout';
 
 export default function PoolAccountsPage() {
-  const { poolId, poolInfo, accountDisplayMap, refreshTick } = usePoolOutlet();
+  const { poolId, poolInfo, accountMetaMap: poolMetaMap, refreshTick } = usePoolOutlet();
 
   const [groups, setGroups] = useState<QuotaGroup[]>([]);
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
@@ -55,6 +55,10 @@ export default function PoolAccountsPage() {
     if (refreshTick > 0) void fetchData(true);
   }, [refreshTick, fetchData]);
 
+  const accountMetaMap = useMemo(
+    () => ({ ...poolMetaMap, ...buildAccountMetaMap(accounts) }),
+    [poolMetaMap, accounts],
+  );
   const base = `/pools/${encodeURIComponent(poolId)}`;
 
   return (
@@ -110,35 +114,43 @@ export default function PoolAccountsPage() {
                       <tr>
                         <th>额度组名称</th>
                         <th>类型</th>
-                        <th>提供方</th>
                         <th>包含账号及生效时段</th>
                       </tr>
                     </thead>
                     <tbody className="tabular-nums">
                       {groups.map((g) => (
                         <tr key={g.id}>
-                          <td className="table-primary">
-                            {g.is_default
-                              ? formatAccountDisplay(g.id, accountDisplayMap, g.name)
-                              : g.name}
+                          <td>
+                            {g.is_default ? (
+                              <AccountDisplay
+                                account={{ account_key: g.id, label: g.name, provider: g.provider }}
+                                metaMap={accountMetaMap}
+                              />
+                            ) : (
+                              <div className="action-row">
+                                <ProviderBadge provider={g.provider} />
+                                <span className="table-primary">{g.name}</span>
+                              </div>
+                            )}
                           </td>
                           <td>
                             <span className={`status-pill ${g.is_default ? 'neutral' : 'accent'}`}>
                               {g.is_default ? '默认单账号' : '手动合并组'}
                             </span>
                           </td>
-                          <td>{providerLabel(g.provider)}</td>
                           <td>
-                            <div className="form-stack" style={{ gap: 6 }}>
+                            <div className="form-stack" style={{ gap: 8 }}>
                               {g.accounts.map((a, idx) => (
                                 <div key={`${a.account_key}-${idx}`}>
-                                  <span className="table-primary">
-                                    {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
-                                  </span>
-                                  <span className="text-caption mono" style={{ marginLeft: 10 }}>
+                                  <AccountDisplay
+                                    account={a}
+                                    metaMap={accountMetaMap}
+                                    layout="inline"
+                                  />
+                                  <div className="text-caption mono" style={{ marginTop: 2 }}>
                                     生效：{a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
                                     {a.valid_to ? formatDateTime(a.valid_to) : '至今'}
-                                  </span>
+                                  </div>
                                 </div>
                               ))}
                             </div>
@@ -154,21 +166,28 @@ export default function PoolAccountsPage() {
                     {groups.map((g) => (
                       <div key={g.id} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span className="table-primary text-break">
-                            {g.is_default
-                              ? formatAccountDisplay(g.id, accountDisplayMap, g.name)
-                              : g.name}
-                          </span>
+                          {g.is_default ? (
+                            <AccountDisplay
+                              account={{ account_key: g.id, label: g.name, provider: g.provider }}
+                              metaMap={accountMetaMap}
+                            />
+                          ) : (
+                            <div className="action-row">
+                              <ProviderBadge provider={g.provider} />
+                              <span className="table-primary text-break">{g.name}</span>
+                            </div>
+                          )}
                           <span className={`status-pill ${g.is_default ? 'neutral' : 'accent'}`}>
                             {g.is_default ? '默认单账号' : '手动合并组'}
                           </span>
                         </div>
-                        <div className="text-caption">提供方：{providerLabel(g.provider)}</div>
                         {g.accounts.map((a, idx) => (
                           <div key={`${a.account_key}-${idx}`} className="text-secondary">
-                            <span className="table-primary text-break">
-                              {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
-                            </span>
+                            <AccountDisplay
+                              account={a}
+                              metaMap={accountMetaMap}
+                              layout="inline"
+                            />
                             <div className="text-caption mono">
                               {a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
                               {a.valid_to ? formatDateTime(a.valid_to) : '至今'}
@@ -200,7 +219,6 @@ export default function PoolAccountsPage() {
                   <thead>
                     <tr>
                       <th>账号</th>
-                      <th>提供方 / 类型</th>
                       <th>所属额度组</th>
                       <th>当前共享成员</th>
                       <th className="right">共享事件</th>
@@ -211,19 +229,24 @@ export default function PoolAccountsPage() {
                   <tbody>
                     {accounts.map((a) => {
                       const c = formatUsageCost(a.usage);
-                      const groupTitle = a.quota_group_id.startsWith('default:')
-                        ? formatAccountDisplay(a.quota_group_id, accountDisplayMap, a.quota_group_name)
-                        : a.quota_group_name;
+                      const isDefaultGroup = isAccountQuotaGroupId(a.quota_group_id, accountMetaMap);
                       return (
                         <tr key={a.account_key}>
-                          <td className="table-primary">
-                            {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
+                          <td>
+                            <AccountDisplay
+                              account={a}
+                              metaMap={accountMetaMap}
+                              showPlanTier
+                              showQuotaPools
+                            />
                           </td>
-                          <td className="nowrap">
-                            {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
-                            {a.plan_tier ? ` (${a.plan_tier})` : ''}
+                          <td>
+                            {isDefaultGroup ? (
+                              <span className="status-pill neutral">默认单账号</span>
+                            ) : (
+                              <span className="status-pill accent">{a.quota_group_name}</span>
+                            )}
                           </td>
-                          <td>{groupTitle}</td>
                           <td>
                             {a.active_sharers.length > 0 ? (
                               <div className="action-row">
@@ -260,21 +283,22 @@ export default function PoolAccountsPage() {
                 <div className="mobile-stack-list tabular-nums">
                   {accounts.map((a) => {
                     const c = formatUsageCost(a.usage);
-                    const groupTitle = a.quota_group_id.startsWith('default:')
-                      ? formatAccountDisplay(a.quota_group_id, accountDisplayMap, a.quota_group_name)
-                      : a.quota_group_name;
+                    const isDefaultGroup = isAccountQuotaGroupId(a.quota_group_id, accountMetaMap);
                     return (
                       <div key={a.account_key} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span className="table-primary text-break">
-                            {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
-                          </span>
+                          <AccountDisplay
+                            account={a}
+                            metaMap={accountMetaMap}
+                            showPlanTier
+                            showQuotaPools
+                          />
                           <strong className="mono">{c.text}</strong>
                         </div>
                         <div className="mobile-kv-grid">
                           <div>
                             <span className="mobile-kv-label">额度组:</span>
-                            {groupTitle}
+                            {isDefaultGroup ? '默认单账号' : a.quota_group_name}
                           </div>
                           <div>
                             <span className="mobile-kv-label">Token:</span>

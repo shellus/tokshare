@@ -4,9 +4,10 @@
  * 构造完整周期与边界场景：
  * - 3 个成员（Alice、Bob、Carol），4 台主机（含不同 OS、时钟偏差与解析错误提示）
  * - 混合拼车：Alice/Bob 各自登录账号 + Carol 共用席位合并为一个 Google 家庭组
- * - Google 家庭组 gemini_5h：5 个已结束完整周期（K 已校准）+ 1 个当前进行中周期（含估算缺口、可疑区间、Bob 多账号展开、未定价模型、未匹配模型、空模型 "" 事件）
- * - Google 家庭组 gemini_7d：Alice 与 Bob 持续 >30 分钟给出不同重置时间（触发冲突观测）
+ * - Google 家庭组 gemini-5h：5 个已结束完整周期（K 已校准）+ 1 个当前进行中周期（含估算缺口、可疑区间、Bob 多账号展开、未定价模型、未匹配模型、空模型 "" 事件）
+ * - Google 家庭组 gemini-weekly：Alice 与 Bob 持续 >30 分钟给出不同重置时间（触发冲突观测）
  * - 共登 Claude 账号 five_hour：2 个已结束周期（样本不足 2/5）+ 1 个当前周期（官方用量达 99.6%+，含耗尽后用量）
+ * - 同邮箱双厂商账号：alice-fam@example.invalid 同时登录 Google（Antigravity CLI）与 OpenAI（Codex），验证界面清晰区分厂商/客户端/额度池
  * - 共享 API 账号（无官方观测，触发自然窗口 / 非官方周期）
  * - 个人空间：同邮箱双工作空间账号区分（org-alpha / org-beta）、未共享私有 API 账号、未知账号事件
  * - 若提供 --admin-password，同时写入合成站点价格覆盖规则
@@ -108,6 +109,14 @@ async function main() {
     kind: 'login',
     label: 'alice-fam@example.invalid',
     plan_tier: 'ultra',
+  };
+  // 同邮箱不同厂商：alice-fam@example.invalid 在 OpenAI Codex 上的登录账号
+  const accAliceOpenAISameEmail = {
+    key: 'login|openai|alice-fam@example.invalid|',
+    provider: 'openai',
+    kind: 'login',
+    label: 'alice-fam@example.invalid',
+    plan_tier: 'plus',
   };
   const accBobGoogle = {
     key: 'login|google|bob-fam@example.invalid|',
@@ -220,7 +229,7 @@ async function main() {
 
     aliceObs.push({
       account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_5h',
+      quota_pool: 'gemini-5h',
       used_fraction: 0.5,
       reset_at: resetAt,
       window_minutes: 300,
@@ -240,7 +249,7 @@ async function main() {
   aliceObs.push(
     {
       account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_5h',
+      quota_pool: 'gemini-5h',
       used_fraction: 0.2,
       reset_at: activeGeminiReset,
       window_minutes: 300,
@@ -251,7 +260,7 @@ async function main() {
     },
     {
       account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_5h',
+      quota_pool: 'gemini-5h',
       used_fraction: 0.5,
       reset_at: activeGeminiReset,
       window_minutes: 300,
@@ -262,7 +271,7 @@ async function main() {
     },
     {
       account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_5h',
+      quota_pool: 'gemini-5h',
       used_fraction: 0.76,
       reset_at: activeGeminiReset,
       window_minutes: 300,
@@ -274,7 +283,7 @@ async function main() {
   );
   bobObs.push({
     account_ref: accBobGoogle.key,
-    quota_pool: 'gemini_5h',
+    quota_pool: 'gemini-5h',
     used_fraction: 0.75,
     reset_at: activeGeminiReset,
     window_minutes: 300,
@@ -384,7 +393,7 @@ async function main() {
   aliceObs.push(
     {
       account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_7d',
+      quota_pool: 'gemini-weekly',
       used_fraction: 0.52,
       reset_at: gemini7dResetAlice,
       window_minutes: 10080,
@@ -395,7 +404,7 @@ async function main() {
     },
     {
       account_ref: accAliceGoogle.key,
-      quota_pool: 'gemini_7d',
+      quota_pool: 'gemini-weekly',
       used_fraction: 0.55,
       reset_at: gemini7dResetAlice,
       window_minutes: 10080,
@@ -408,7 +417,7 @@ async function main() {
   bobObs.push(
     {
       account_ref: accBobGoogle.key,
-      quota_pool: 'gemini_7d',
+      quota_pool: 'gemini-weekly',
       used_fraction: 0.44,
       reset_at: gemini7dResetBob,
       window_minutes: 10080,
@@ -419,7 +428,7 @@ async function main() {
     },
     {
       account_ref: accBobGoogle.key,
-      quota_pool: 'gemini_7d',
+      quota_pool: 'gemini-weekly',
       used_fraction: 0.46,
       reset_at: gemini7dResetBob,
       window_minutes: 10080,
@@ -431,7 +440,7 @@ async function main() {
     // 让 Bob 共享 accSharedGoogle 时也能按 7d 周期前移起点，在活跃周期展开 Bob 时可见双账号
     {
       account_ref: accSharedGoogle.key,
-      quota_pool: 'gemini_7d',
+      quota_pool: 'gemini-weekly',
       used_fraction: 0.54,
       reset_at: gemini7dResetAlice,
       window_minutes: 10080,
@@ -443,7 +452,7 @@ async function main() {
   );
   carolObs.push({
     account_ref: accSharedGoogle.key,
-    quota_pool: 'gemini_7d',
+    quota_pool: 'gemini-weekly',
     used_fraction: 0.54,
     reset_at: gemini7dResetAlice,
     window_minutes: 10080,
@@ -611,6 +620,58 @@ async function main() {
     }),
   );
 
+  // 同邮箱双厂商：Alice 的 OpenAI Codex 登录账号（与 accAliceGoogle 共用 alice-fam@example.invalid）
+  aliceWsEvents.push(
+    makeEvent({
+      id: 'evt-alice-openai-same-email-1',
+      ts: now - 45 * min,
+      client: 'codex',
+      accountRef: accAliceOpenAISameEmail.key,
+      confidence: 'exact',
+      model: 'gpt-5.2-codex',
+      input: 88_000,
+      cacheRead: 240_000,
+      output: 24_500,
+      reasoning: 6_800,
+    }),
+    makeEvent({
+      id: 'evt-alice-openai-same-email-2',
+      ts: now - 15 * min,
+      client: 'codex',
+      accountRef: accAliceOpenAISameEmail.key,
+      confidence: 'exact',
+      model: 'gpt-5.2-codex',
+      input: 52_000,
+      cacheRead: 165_000,
+      output: 16_200,
+      reasoning: 4_100,
+    }),
+  );
+  aliceObs.push(
+    {
+      account_ref: accAliceOpenAISameEmail.key,
+      quota_pool: 'codex-5h',
+      used_fraction: 0.34,
+      reset_at: now + 3 * hour,
+      window_minutes: 300,
+      observed_at: now - 12 * min,
+      clock_offset: 0,
+      client: 'codex',
+      plan_tier: 'plus',
+    },
+    {
+      account_ref: accAliceOpenAISameEmail.key,
+      quota_pool: 'codex-weekly',
+      used_fraction: 0.22,
+      reset_at: now + 4 * day,
+      window_minutes: 10080,
+      observed_at: now - 12 * min,
+      clock_offset: 0,
+      client: 'codex',
+      plan_tier: 'plus',
+    },
+  );
+
   // Alice 个人私有 API 账号 + 同邮箱双工作空间账号用量（不共享）
   for (let d = 3; d >= 0; d--) {
     aliceWsEvents.push(
@@ -672,6 +733,7 @@ async function main() {
       },
       accounts: [
         accAliceGoogle,
+        accAliceOpenAISameEmail,
         accSharedClaude,
         accSharedApi,
         accAlicePrivateApi,
@@ -787,8 +849,13 @@ async function main() {
     body: { pool_key: pool.key, nickname: 'Carol' },
   });
 
-  // 5. 各自共享拼车账号（Alice 保留私有 API 与双工作空间账号不共享）
-  const aliceShareKeys = new Set([accAliceGoogle.key, accSharedClaude.key, accSharedApi.key]);
+  // 5. 各自共享拼车账号（Alice 共享 Google/OpenAI 同邮箱双厂商账号、共登 Claude 与共享 API；保留私有 API 与双工作空间账号不共享）
+  const aliceShareKeys = new Set([
+    accAliceGoogle.key,
+    accAliceOpenAISameEmail.key,
+    accSharedClaude.key,
+    accSharedApi.key,
+  ]);
   const aliceAccs = (await req('GET', '/api/v1/me/accounts', { bearer: alice.key })).json.accounts;
   for (const acc of aliceAccs) {
     if (aliceShareKeys.has(acc.key)) {

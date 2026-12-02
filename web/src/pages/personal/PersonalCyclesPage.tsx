@@ -3,12 +3,12 @@ import { Button, SegmentedControl } from '@mantine/core';
 import { RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
 import type { CyclesResult, PersonalAccount, PersonalObservation } from '../../api/types';
+import { AccountDisplay } from '../../components/AccountDisplay';
 import { CycleShareBar } from '../../components/CycleShareBar';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
 import {
-  buildAccountDisplayMap,
-  formatAccountDisplay,
+  buildAccountMetaMap,
   formatModelName,
 } from '../../utils/accountLabel';
 import {
@@ -21,7 +21,6 @@ import {
   formatTokens,
   formatUSD,
   getTzOffsetMinutes,
-  providerLabel,
   resolveTimeRange,
   tokensTotal,
 } from '../../utils/format';
@@ -89,7 +88,7 @@ export default function PersonalCyclesPage() {
     if (refreshTick > 0) void fetchData(true);
   }, [refreshTick, fetchData]);
 
-  const accountDisplayMap = useMemo(() => buildAccountDisplayMap(accounts), [accounts]);
+  const accountMetaMap = useMemo(() => buildAccountMetaMap(accounts), [accounts]);
 
   return (
     <div className="page-stack">
@@ -137,22 +136,22 @@ export default function PersonalCyclesPage() {
           ) : (
             <>
               {cyclesData.cycles.map((cyc) => {
-                const groupLabel = formatAccountDisplay(
-                  cyc.quota_group_id,
-                  accountDisplayMap,
-                  cyc.quota_group_name,
-                );
                 const unpriced = cyc.unpriced_models || [];
                 const unmatched = cyc.unmatched_models || [];
                 return (
                   <section key={cyc.id} className="panel">
                     <div className="panel-header">
                       <div className="action-row">
-                        <h2 className="panel-title">{groupLabel}</h2>
+                        <AccountDisplay
+                          account={{
+                            account_key: cyc.quota_group_id,
+                            label: cyc.quota_group_name,
+                            provider: cyc.provider,
+                          }}
+                          metaMap={accountMetaMap}
+                          layout="inline"
+                        />
                         <span className="status-pill neutral" title={cyc.quota_pool}>{quotaPoolLabel(cyc.quota_pool)}</span>
-                        {cyc.provider && (
-                          <span className="text-caption">{providerLabel(cyc.provider)}</span>
-                        )}
                         {cyc.plan_tier && <span className="status-pill accent">{cyc.plan_tier}</span>}
                         <span
                           className={`status-pill ${
@@ -285,10 +284,18 @@ export default function PersonalCyclesPage() {
                       <tbody>
                         {cyclesData.natural_windows.map((w, idx) => (
                           <tr key={`${w.quota_group_id || 'all'}-${w.kind}-${idx}`}>
-                            <td className="table-primary">
-                              {w.quota_group_id
-                                ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
-                                : w.quota_group_name || '全部'}
+                            <td>
+                              {w.quota_group_id ? (
+                                <AccountDisplay
+                                  account={{
+                                    account_key: w.quota_group_id,
+                                    label: w.quota_group_name,
+                                  }}
+                                  metaMap={accountMetaMap}
+                                />
+                              ) : (
+                                <span className="table-primary">{w.quota_group_name || '全部'}</span>
+                              )}
                             </td>
                             <td>
                               {w.label}{' '}
@@ -313,11 +320,17 @@ export default function PersonalCyclesPage() {
                       {cyclesData.natural_windows.map((w, idx) => (
                         <div key={`${w.quota_group_id || 'all'}-${w.kind}-${idx}`} className="mobile-stack-item">
                           <div className="mobile-stack-head">
-                            <span className="table-primary text-break">
-                              {w.quota_group_id
-                                ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
-                                : w.quota_group_name || '全部'}
-                            </span>
+                            {w.quota_group_id ? (
+                              <AccountDisplay
+                                account={{
+                                  account_key: w.quota_group_id,
+                                  label: w.quota_group_name,
+                                }}
+                                metaMap={accountMetaMap}
+                              />
+                            ) : (
+                              <span className="table-primary text-break">{w.quota_group_name || '全部'}</span>
+                            )}
                             <span className="status-pill neutral">{w.label} · 非官方周期</span>
                           </div>
                           <div className="mobile-kv-grid">
@@ -370,8 +383,15 @@ export default function PersonalCyclesPage() {
                   {observations.slice(0, 30).map((ob) => (
                     <tr key={ob.id}>
                       <td className="nowrap mono">{formatDateTime(ob.effective_observed_at, true)}</td>
-                      <td className="table-primary">
-                        {formatAccountDisplay(ob.account_key, accountDisplayMap)}
+                      <td>
+                        <AccountDisplay
+                          account={{
+                            account_key: ob.account_key,
+                            clients: ob.client ? [ob.client] : undefined,
+                          }}
+                          metaMap={accountMetaMap}
+                          layout="inline"
+                        />
                       </td>
                       <td>{clientLabel(ob.client)}</td>
                       <td title={ob.quota_pool}>{quotaPoolLabel(ob.quota_pool)}</td>
@@ -391,9 +411,13 @@ export default function PersonalCyclesPage() {
                 {observations.slice(0, 20).map((ob) => (
                   <div key={ob.id} className="mobile-stack-item">
                     <div className="mobile-stack-head">
-                      <span className="table-primary text-break">
-                        {formatAccountDisplay(ob.account_key, accountDisplayMap)}
-                      </span>
+                      <AccountDisplay
+                        account={{
+                          account_key: ob.account_key,
+                          clients: ob.client ? [ob.client] : undefined,
+                        }}
+                        metaMap={accountMetaMap}
+                      />
                       <span className="mono text-strong">{formatPercent(ob.used_fraction * 100, 1)}</span>
                     </div>
                     <div className="mobile-kv-grid">

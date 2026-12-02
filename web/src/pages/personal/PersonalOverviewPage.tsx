@@ -10,6 +10,7 @@ import type {
   PersonalOverviewResponse,
 } from '../../api/types';
 import { AddMachinePanel } from '../../components/AddMachinePanel';
+import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import {
   EmptyState,
   ErrorState,
@@ -28,11 +29,10 @@ import {
   formatUsageCost,
   formatUSD,
   getTzOffsetMinutes,
-  providerLabel,
   resolveTimeRange,
 } from '../../utils/format';
 import {
-  buildAccountDisplayMap,
+  buildAccountMetaMap,
   formatAccountDisplay,
   formatModelName,
 } from '../../utils/accountLabel';
@@ -147,7 +147,15 @@ export default function PersonalOverviewPage() {
     [hosts],
   );
 
-  const accountDisplayMap = useMemo(() => buildAccountDisplayMap(accounts), [accounts]);
+  const accountMetaMap = useMemo(
+    () => buildAccountMetaMap([...accounts, ...(overview?.by_account || [])]),
+    [accounts, overview?.by_account],
+  );
+  const accountById = useMemo(() => {
+    const map: Record<string, PersonalAccount> = {};
+    for (const a of accounts) map[String(a.id)] = a;
+    return map;
+  }, [accounts]);
 
   const accountOptions = useMemo(
     () => [
@@ -155,10 +163,10 @@ export default function PersonalOverviewPage() {
       { value: 'unknown', label: '未知账号 (unknown)' },
       ...accounts.map((a) => ({
         value: String(a.id),
-        label: formatAccountDisplay(a.key, accountDisplayMap, a.label),
+        label: formatAccountDisplay(a, accountMetaMap),
       })),
     ],
-    [accounts, accountDisplayMap],
+    [accounts, accountMetaMap],
   );
 
   const onlineHosts = hosts.filter((h) => h.online_status === 'online').length;
@@ -262,9 +270,17 @@ export default function PersonalOverviewPage() {
           data={accountOptions}
           value={filters.account_id}
           onChange={(v) => setFilters({ account_id: v ?? '' })}
-          style={{ width: 200, maxWidth: '100%' }}
+          style={{ width: 240, maxWidth: '100%' }}
           allowDeselect={false}
           searchable
+          renderOption={({ option }) => {
+            const acc = accountById[option.value];
+            return acc ? (
+              <AccountSelectOption account={acc} metaMap={accountMetaMap} />
+            ) : (
+              option.label
+            );
+          }}
         />
 
         <KeywordFilterInput
@@ -554,7 +570,6 @@ export default function PersonalOverviewPage() {
                         <thead>
                           <tr>
                             <th>账号</th>
-                            <th>提供方 / 类型</th>
                             <th className="right">事件</th>
                             <th className="right">总 Token</th>
                             <th className="right">折算费用</th>
@@ -570,19 +585,11 @@ export default function PersonalOverviewPage() {
                                 className="clickable"
                                 onClick={() => setFilters({ account_id: idVal })}
                               >
-                                <td className="table-primary">
-                                  {item.account_id === null
-                                    ? '未知账号'
-                                    : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                                </td>
                                 <td>
-                                  {item.account_id === null ? (
-                                    <span className="status-pill delayed">未归属</span>
-                                  ) : (
-                                    <span className="text-secondary">
-                                      {providerLabel(item.provider)} · {item.kind === 'api' ? 'API' : '登录'}
-                                    </span>
-                                  )}
+                                  <AccountDisplay
+                                    account={item.account_id === null ? null : item}
+                                    metaMap={accountMetaMap}
+                                  />
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
                                 <td className="right text-strong">
@@ -610,11 +617,10 @@ export default function PersonalOverviewPage() {
                               onClick={() => setFilters({ account_id: idVal })}
                             >
                               <div className="mobile-stack-head">
-                                <span className="table-primary text-break">
-                                  {item.account_id === null
-                                    ? '未知账号'
-                                    : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                                </span>
+                                <AccountDisplay
+                                  account={item.account_id === null ? null : item}
+                                  metaMap={accountMetaMap}
+                                />
                                 <span className="mono text-strong">{c.text}</span>
                               </div>
                               <div className="mobile-kv-grid">
@@ -749,14 +755,26 @@ export default function PersonalOverviewPage() {
                               <td>{ev.hostname || ev.host_id}</td>
                               <td className="nowrap">{clientLabel(ev.client)}</td>
                               <td>
-                                <span>
-                                  {ev.account_id === null
-                                    ? '未知账号'
-                                    : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
-                                </span>{' '}
-                                <span className="text-caption">
-                                  ({confidenceLabel(ev.account_confidence)})
-                                </span>
+                                <AccountDisplay
+                                  account={
+                                    ev.account_id === null
+                                      ? null
+                                      : {
+                                          account_key: ev.account_key,
+                                          label: ev.account_label,
+                                          provider: ev.provider,
+                                          kind: ev.kind,
+                                          clients: ev.client ? [ev.client] : undefined,
+                                        }
+                                  }
+                                  metaMap={accountMetaMap}
+                                  layout="inline"
+                                  extraBadges={
+                                    <span className="text-caption">
+                                      ({confidenceLabel(ev.account_confidence)})
+                                    </span>
+                                  }
+                                />
                               </td>
                               <td className={ev.model ? 'mono' : undefined}>
                                 {formatModelName(ev.model)}
@@ -784,10 +802,21 @@ export default function PersonalOverviewPage() {
                             </div>
                             <div className="mobile-kv-grid">
                               <div className="text-break">
-                                <span className="mobile-kv-label">账号:</span>
-                                {ev.account_id === null
-                                  ? '未知账号'
-                                  : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                                <AccountDisplay
+                                  account={
+                                    ev.account_id === null
+                                      ? null
+                                      : {
+                                          account_key: ev.account_key,
+                                          label: ev.account_label,
+                                          provider: ev.provider,
+                                          kind: ev.kind,
+                                          clients: ev.client ? [ev.client] : undefined,
+                                        }
+                                  }
+                                  metaMap={accountMetaMap}
+                                  layout="inline"
+                                />
                               </div>
                               <div>
                                 <span className="mobile-kv-label">Token:</span>

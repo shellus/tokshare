@@ -3,6 +3,7 @@ import { Button, Select, Switch } from '@mantine/core';
 import { RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { PoolMember, PoolShare } from '../../api/types';
+import { AccountDisplay } from '../../components/AccountDisplay';
 import {
   EmptyState,
   ErrorState,
@@ -10,8 +11,8 @@ import {
   PanelSkeleton,
 } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
-import { formatAccountDisplay } from '../../utils/accountLabel';
-import { formatDateTime, providerLabel } from '../../utils/format';
+import { buildAccountMetaMap, formatAccountDisplay } from '../../utils/accountLabel';
+import { formatDateTime } from '../../utils/format';
 import { getMemberColor } from '../../utils/memberColors';
 import { usePoolOutlet } from './PoolLayout';
 
@@ -27,7 +28,7 @@ const POOL_SHARES_SCHEMA = {
 };
 
 export default function PoolSharesPage() {
-  const { poolId, poolInfo, accountDisplayMap, refreshTick } = usePoolOutlet();
+  const { poolId, poolInfo, accountMetaMap: poolMetaMap, refreshTick } = usePoolOutlet();
   const { filters, setFilters, clearFilters, hasActiveFilters } = useUrlFilterState(
     `tokshare:pool:${poolId}:shares:v1`,
     POOL_SHARES_SCHEMA,
@@ -69,19 +70,24 @@ export default function PoolSharesPage() {
     if (refreshTick > 0) void fetchData(true);
   }, [refreshTick, fetchData]);
 
+  const mergedMetaMap = useMemo(() => {
+    const shareMeta = buildAccountMetaMap(shares);
+    return { ...shareMeta, ...poolMetaMap };
+  }, [poolMetaMap, shares]);
+
   const filtered = useMemo(() => {
     const q = filters.q.toLowerCase();
     return shares.filter((s) => {
       if (filters.member_id && s.user_id !== filters.member_id) return false;
       if (filters.active_only === 'true' && !s.active) return false;
       if (q) {
-        const display = formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label);
+        const display = formatAccountDisplay(s, mergedMetaMap);
         const hay = `${s.nickname} ${display} ${s.provider}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [shares, filters, accountDisplayMap]);
+  }, [shares, filters, mergedMetaMap]);
 
   return (
     <div className="page-stack">
@@ -89,7 +95,7 @@ export default function PoolSharesPage() {
         <div>
           <h1 className="page-title">{poolInfo.name} · 共享记录</h1>
           <p className="page-subtitle">
-            池内公开全部账号共享的起止时段，便于核对周期覆盖完整性。
+            池内公开全部账号共享的起止时段，以及各账号的厂商、类型、客户端与对应额度池，便于核对周期覆盖完整性。
           </p>
         </div>
         <Button
@@ -115,11 +121,11 @@ export default function PoolSharesPage() {
           allowDeselect={false}
         />
         <KeywordFilterInput
-          label="搜索账号 / 成员（回车确认）"
-          placeholder="邮箱 / API 标签 / 昵称"
+          label="搜索账号 / 厂商 / 成员（回车确认）"
+          placeholder="厂商 / 客户端 / 邮箱 / API / 昵称"
           value={filters.q}
           onCommit={(v) => setFilters({ q: v })}
-          width={240}
+          width={260}
         />
         <div style={{ paddingBottom: 6 }}>
           <Switch
@@ -151,8 +157,7 @@ export default function PoolSharesPage() {
               <thead>
                 <tr>
                   <th>成员</th>
-                  <th>账号</th>
-                  <th>提供方 / 类型</th>
+                  <th>账号（厂商 / 类型 / 客户端 / 额度池）</th>
                   <th>状态</th>
                   <th>共享起点</th>
                   <th>共享终点</th>
@@ -162,8 +167,8 @@ export default function PoolSharesPage() {
               <tbody className="tabular-nums">
                 {filtered.map((s) => (
                   <tr key={s.id}>
-                    <td>
-                      <span className="action-row table-primary">
+                    <td className="nowrap">
+                      <span className="action-row table-primary" style={{ flexWrap: 'nowrap' }}>
                         <span
                           className="member-swatch"
                           style={{ background: getMemberColor(s.user_id) }}
@@ -171,11 +176,12 @@ export default function PoolSharesPage() {
                         <span>{s.nickname}</span>
                       </span>
                     </td>
-                    <td className="table-primary">
-                      {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
-                    </td>
-                    <td className="nowrap">
-                      {providerLabel(s.provider)} · {s.kind === 'api' ? 'API' : '登录'}
+                    <td>
+                      <AccountDisplay
+                        account={s}
+                        metaMap={mergedMetaMap}
+                        showQuotaPools
+                      />
                     </td>
                     <td>
                       <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
@@ -216,9 +222,11 @@ export default function PoolSharesPage() {
                       {s.active ? '共享中' : '已停止'}
                     </span>
                   </div>
-                  <div className="table-primary text-break">
-                    {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
-                  </div>
+                  <AccountDisplay
+                    account={s}
+                    metaMap={mergedMetaMap}
+                    showQuotaPools
+                  />
                   <div className="mobile-kv-grid">
                     <div>
                       <span className="mobile-kv-label">起点:</span>

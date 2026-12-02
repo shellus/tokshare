@@ -11,6 +11,7 @@ import type {
   PoolOverviewResponse,
   QuotaGroup,
 } from '../../api/types';
+import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import {
   EmptyState,
   ErrorState,
@@ -33,7 +34,11 @@ import {
   providerLabel,
   resolveTimeRange,
 } from '../../utils/format';
-import { formatAccountDisplay, formatModelName } from '../../utils/accountLabel';
+import {
+  buildAccountMetaMap,
+  formatAccountDisplay,
+  formatModelName,
+} from '../../utils/accountLabel';
 import { getMemberColor } from '../../utils/memberColors';
 import { usePoolOutlet } from './PoolLayout';
 
@@ -63,7 +68,7 @@ const POOL_OVERVIEW_SCHEMA = {
 };
 
 export default function PoolOverviewPage() {
-  const { poolId, poolInfo, accountDisplayMap, refreshTick } = usePoolOutlet();
+  const { poolId, poolInfo, accountMetaMap: poolMetaMap, refreshTick } = usePoolOutlet();
   const { filters, setFilters, clearFilters, hasActiveFilters } = useUrlFilterState(
     `tokshare:pool:${poolId}:overview:v1`,
     POOL_OVERVIEW_SCHEMA,
@@ -139,6 +144,19 @@ export default function PoolOverviewPage() {
   useEffect(() => {
     if (refreshTick > 0) void fetchData(true);
   }, [refreshTick, fetchData]);
+
+  const accountMetaMap = useMemo(
+    () => ({
+      ...poolMetaMap,
+      ...buildAccountMetaMap([...accounts, ...(overview?.by_account || [])]),
+    }),
+    [poolMetaMap, accounts, overview?.by_account],
+  );
+  const accountByKey = useMemo(() => {
+    const map: Record<string, PoolAccount> = {};
+    for (const a of accounts) map[a.account_key] = a;
+    return map;
+  }, [accounts]);
 
   const offlineHosts = useMemo(() => hosts.filter((h) => h.online_status === 'offline'), [hosts]);
   const delayedHosts = useMemo(() => hosts.filter((h) => h.online_status === 'delayed'), [hosts]);
@@ -289,13 +307,13 @@ export default function PoolOverviewPage() {
             ...groups.map((g) => ({
               value: g.id,
               label: g.is_default
-                ? formatAccountDisplay(g.id, accountDisplayMap, g.name)
-                : g.name,
+                ? formatAccountDisplay(g.id, accountMetaMap, g.name)
+                : `${g.name}${g.provider ? ` (${providerLabel(g.provider)})` : ''}`,
             })),
           ]}
           value={filters.quota_group_id}
           onChange={(v) => setFilters({ quota_group_id: v ?? '' })}
-          style={{ width: 165, maxWidth: '100%' }}
+          style={{ width: 210, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -305,14 +323,22 @@ export default function PoolOverviewPage() {
             { value: '', label: '全部账号' },
             ...accounts.map((a) => ({
               value: a.account_key,
-              label: formatAccountDisplay(a.account_key, accountDisplayMap, a.label),
+              label: formatAccountDisplay(a, accountMetaMap),
             })),
           ]}
           value={filters.account_key}
           onChange={(v) => setFilters({ account_key: v ?? '' })}
-          style={{ width: 185, maxWidth: '100%' }}
+          style={{ width: 240, maxWidth: '100%' }}
           allowDeselect={false}
           searchable
+          renderOption={({ option }) => {
+            const acc = accountByKey[option.value];
+            return acc ? (
+              <AccountSelectOption account={acc} metaMap={accountMetaMap} />
+            ) : (
+              option.label
+            );
+          }}
         />
 
         <KeywordFilterInput
@@ -721,7 +747,6 @@ export default function PoolOverviewPage() {
                         <thead>
                           <tr>
                             <th>共享账号</th>
-                            <th>提供方 / 类型</th>
                             <th className="right">事件</th>
                             <th className="right">总 Token</th>
                             <th className="right">折算费用</th>
@@ -736,11 +761,8 @@ export default function PoolOverviewPage() {
                                 className="clickable"
                                 onClick={() => setFilters({ account_key: item.account_key })}
                               >
-                                <td className="table-primary">
-                                  {formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                                </td>
-                                <td className="text-secondary">
-                                  {providerLabel(item.provider)} · {item.kind === 'api' ? 'API' : '登录'}
+                                <td>
+                                  <AccountDisplay account={item} metaMap={accountMetaMap} />
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
                                 <td className="right text-strong">
@@ -768,9 +790,7 @@ export default function PoolOverviewPage() {
                               onClick={() => setFilters({ account_key: item.account_key })}
                             >
                               <div className="mobile-stack-head">
-                                <span className="table-primary text-break">
-                                  {formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                                </span>
+                                <AccountDisplay account={item} metaMap={accountMetaMap} />
                                 <span className="mono text-strong">{c.text}</span>
                               </div>
                               <div className="mobile-kv-grid">
@@ -907,7 +927,19 @@ export default function PoolOverviewPage() {
                               </td>
                               <td>{ev.hostname || ev.host_id}</td>
                               <td className="nowrap">{clientLabel(ev.client)}</td>
-                              <td>{formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}</td>
+                              <td>
+                                <AccountDisplay
+                                  account={{
+                                    account_key: ev.account_key,
+                                    label: ev.account_label,
+                                    provider: ev.provider,
+                                    kind: ev.kind,
+                                    clients: ev.client ? [ev.client] : undefined,
+                                  }}
+                                  metaMap={accountMetaMap}
+                                  layout="inline"
+                                />
+                              </td>
                               <td className={ev.model ? 'mono' : undefined}>{formatModelName(ev.model)}</td>
                               <td className="right text-strong">{formatTokens(ev.total_tokens)}</td>
                               <td className="right">{formatUSD(ev.cost_usd, ev.priced)}</td>
@@ -938,8 +970,17 @@ export default function PoolOverviewPage() {
                             </div>
                             <div className="mobile-kv-grid">
                               <div className="text-break">
-                                <span className="mobile-kv-label">账号:</span>
-                                {formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                                <AccountDisplay
+                                  account={{
+                                    account_key: ev.account_key,
+                                    label: ev.account_label,
+                                    provider: ev.provider,
+                                    kind: ev.kind,
+                                    clients: ev.client ? [ev.client] : undefined,
+                                  }}
+                                  metaMap={accountMetaMap}
+                                  layout="inline"
+                                />
                               </div>
                               <div>
                                 <span className="mobile-kv-label">Token:</span>

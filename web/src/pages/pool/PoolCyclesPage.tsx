@@ -3,10 +3,16 @@ import { Button, SegmentedControl, Select } from '@mantine/core';
 import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { Cycle, CyclesResult, QuotaGroup } from '../../api/types';
+import { AccountDisplay, ProviderBadge } from '../../components/AccountDisplay';
 import { CycleShareBar } from '../../components/CycleShareBar';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
-import { formatAccountDisplay, formatModelName } from '../../utils/accountLabel';
+import {
+  type AccountMetaMap,
+  formatAccountDisplay,
+  formatModelName,
+  isAccountQuotaGroupId,
+} from '../../utils/accountLabel';
 import {
   cycleStatusLabel,
   formatDateTime,
@@ -43,7 +49,7 @@ const POOL_CYCLES_SCHEMA = {
 };
 
 export default function PoolCyclesPage() {
-  const { poolId, poolInfo, accountDisplayMap, refreshTick } = usePoolOutlet();
+  const { poolId, poolInfo, accountMetaMap, refreshTick } = usePoolOutlet();
   const { filters, setFilters, clearFilters, hasActiveFilters } = useUrlFilterState(
     `tokshare:pool:${poolId}:cycles:v1`,
     POOL_CYCLES_SCHEMA,
@@ -171,13 +177,13 @@ export default function PoolCyclesPage() {
             ...groups.map((g) => ({
               value: g.id,
               label: g.is_default
-                ? formatAccountDisplay(g.id, accountDisplayMap, g.name)
-                : g.name,
+                ? formatAccountDisplay(g.id, accountMetaMap, g.name)
+                : `${g.name}${g.provider ? ` (${providerLabel(g.provider)})` : ''}`,
             })),
           ]}
           value={filters.quota_group_id}
           onChange={(v) => setFilters({ quota_group_id: v ?? '' })}
-          style={{ width: 190, maxWidth: '100%' }}
+          style={{ width: 220, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -232,7 +238,7 @@ export default function PoolCyclesPage() {
               <CycleDetailPanel
                 key={cyc.id}
                 cycle={cyc}
-                accountDisplayMap={accountDisplayMap}
+                accountMetaMap={accountMetaMap}
                 expandedRows={expandedRows}
                 onToggleExpand={toggleExpand}
               />
@@ -322,12 +328,22 @@ export default function PoolCyclesPage() {
                   </thead>
                   <tbody>
                     {cyclesData.natural_windows.map((w, idx) => {
-                      const groupTitle = w.quota_group_id
-                        ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
-                        : w.quota_group_name || '全池';
+                      const isAccGroup = isAccountQuotaGroupId(w.quota_group_id, accountMetaMap);
                       return (
                         <tr key={`${w.quota_group_id || 'pool'}-${w.kind}-${idx}`}>
-                          <td className="table-primary">{groupTitle}</td>
+                          <td>
+                            {isAccGroup && w.quota_group_id ? (
+                              <AccountDisplay
+                                account={{
+                                  account_key: w.quota_group_id,
+                                  label: w.quota_group_name,
+                                }}
+                                metaMap={accountMetaMap}
+                              />
+                            ) : (
+                              <span className="table-primary">{w.quota_group_name || '全池'}</span>
+                            )}
+                          </td>
                           <td>
                             {w.label}{' '}
                             <span className="status-pill neutral">
@@ -356,13 +372,23 @@ export default function PoolCyclesPage() {
               <div className="mobile-only-cards" style={{ padding: 12 }}>
                 <div className="mobile-stack-list tabular-nums">
                   {cyclesData.natural_windows.map((w, idx) => {
-                    const groupTitle = w.quota_group_id
-                      ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
-                      : w.quota_group_name || '全池';
+                    const isAccGroup = isAccountQuotaGroupId(w.quota_group_id, accountMetaMap);
                     return (
                       <div key={`${w.quota_group_id || 'pool'}-${w.kind}-${idx}`} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span className="table-primary text-break">{groupTitle}</span>
+                          {isAccGroup && w.quota_group_id ? (
+                            <AccountDisplay
+                              account={{
+                                account_key: w.quota_group_id,
+                                label: w.quota_group_name,
+                              }}
+                              metaMap={accountMetaMap}
+                            />
+                          ) : (
+                            <span className="table-primary text-break">
+                              {w.quota_group_name || '全池'}
+                            </span>
+                          )}
                           <span className="status-pill neutral">{w.label} · 非官方周期</span>
                         </div>
                         <div className="mobile-kv-grid">
@@ -401,12 +427,12 @@ export default function PoolCyclesPage() {
 
 function CycleDetailPanel({
   cycle,
-  accountDisplayMap,
+  accountMetaMap,
   expandedRows,
   onToggleExpand,
 }: {
   cycle: Cycle;
-  accountDisplayMap: Record<string, string>;
+  accountMetaMap: AccountMetaMap;
   expandedRows: Record<string, boolean>;
   onToggleExpand: (key: string) => void;
 }) {
@@ -417,22 +443,30 @@ function CycleDetailPanel({
   const unmatched = cycle.unmatched_models || [];
   const incompleteReasons = cycle.incomplete_reasons || [];
 
-  const cycleGroupTitle = formatAccountDisplay(
-    cycle.quota_group_id,
-    accountDisplayMap,
-    cycle.quota_group_name,
-  );
+  const isSingleAccountGroup = isAccountQuotaGroupId(cycle.quota_group_id, accountMetaMap);
 
   return (
     <section className="panel">
       {/* Cycle Header */}
       <div className="panel-header">
         <div className="action-row">
-          <h2 className="panel-title">{cycleGroupTitle}</h2>
-          <span className="status-pill neutral" title={cycle.quota_pool}>{quotaPoolLabel(cycle.quota_pool)}</span>
-          {cycle.provider && (
-            <span className="text-caption">{providerLabel(cycle.provider)}</span>
+          {isSingleAccountGroup ? (
+            <AccountDisplay
+              account={{
+                account_key: cycle.quota_group_id,
+                label: cycle.quota_group_name,
+                provider: cycle.provider,
+              }}
+              metaMap={accountMetaMap}
+              layout="inline"
+            />
+          ) : (
+            <>
+              {cycle.provider && <ProviderBadge provider={cycle.provider} />}
+              <h2 className="panel-title">{cycle.quota_group_name}</h2>
+            </>
           )}
+          <span className="status-pill neutral" title={cycle.quota_pool}>{quotaPoolLabel(cycle.quota_pool)}</span>
           {cycle.plan_tier && <span className="status-pill accent">{cycle.plan_tier}</span>}
           <span
             className={`status-pill ${
@@ -548,8 +582,12 @@ function CycleDetailPanel({
                         {expanded &&
                           m.accounts?.map((acc) => (
                             <tr key={`${m.user_id}:${acc.account_key}`} className="row-inset">
-                              <td style={{ paddingLeft: 44 }} className="text-secondary">
-                                {formatAccountDisplay(acc.account_key, accountDisplayMap)}
+                              <td style={{ paddingLeft: 44 }}>
+                                <AccountDisplay
+                                  account={acc.account_key}
+                                  metaMap={accountMetaMap}
+                                  layout="inline"
+                                />
                               </td>
                               <td className="right text-caption">账号明细</td>
                               <td className="right">{formatUSD(acc.usd, true)}</td>
@@ -633,9 +671,10 @@ function CycleDetailPanel({
                       {expanded &&
                         m.accounts?.map((acc) => (
                           <div key={`${m.user_id}:${acc.account_key}`} className="inset-box">
-                            <div className="table-primary text-break">
-                              {formatAccountDisplay(acc.account_key, accountDisplayMap)}
-                            </div>
+                            <AccountDisplay
+                              account={acc.account_key}
+                              metaMap={accountMetaMap}
+                            />
                             <div className="text-caption mono" style={{ marginTop: 4 }}>
                               {formatUSD(acc.usd, true)} · {formatTokens(tokensTotal(acc.tokens))} Token ·{' '}
                               {formatInt(acc.event_count)} 条
@@ -782,8 +821,12 @@ function CycleDetailPanel({
                 <tbody>
                   {conflicts.map((co, idx) => (
                     <tr key={idx}>
-                      <td className="table-primary">
-                        {formatAccountDisplay(co.account_key, accountDisplayMap)}
+                      <td>
+                        <AccountDisplay
+                          account={co.account_key}
+                          metaMap={accountMetaMap}
+                          layout="inline"
+                        />
                       </td>
                       <td className="mono">{co.host_id}</td>
                       <td className="right">{formatPercent(co.used_fraction * 100, 1)}</td>
@@ -802,9 +845,10 @@ function CycleDetailPanel({
                 {conflicts.map((co, idx) => (
                   <div key={idx} className="mobile-stack-item">
                     <div className="mobile-stack-head">
-                      <span className="table-primary text-break">
-                        {formatAccountDisplay(co.account_key, accountDisplayMap)}
-                      </span>
+                      <AccountDisplay
+                        account={co.account_key}
+                        metaMap={accountMetaMap}
+                      />
                       <span className="mono text-strong">{formatPercent(co.used_fraction * 100, 1)}</span>
                     </div>
                     <div className="mobile-kv-grid">

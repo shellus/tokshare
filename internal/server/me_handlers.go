@@ -28,6 +28,8 @@ type PersonalEvent struct {
 	AccountID     *int64       `json:"account_id"`
 	AccountKey    string       `json:"account_key"`
 	AccountLabel  string       `json:"account_label"`
+	Provider      string       `json:"provider"`
+	Kind          string       `json:"kind"`
 	Confidence    string       `json:"account_confidence"`
 	Model         string       `json:"model"`
 	ModelInferred bool         `json:"model_inferred"`
@@ -924,6 +926,7 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 		Label      string                `json:"label"`
 		Provider   string                `json:"provider"`
 		Kind       string                `json:"kind"`
+		Clients    []string              `json:"clients"`
 		Usage      poolread.UsageSummary `json:"usage"`
 	}
 
@@ -932,6 +935,7 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 	hostMap := map[string]*hostItem{}
 	clientMap := map[string]*poolread.ClientBreakdown{}
 	accMap := map[int64]*accItem{} // -1 表示 unknown
+	accClients := map[int64]map[string]bool{}
 	modelMap := map[string]*poolread.ModelBreakdown{}
 
 	for rows.Next() {
@@ -986,6 +990,10 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 				ai.AccountID = &v
 			}
 			accMap[aidKey] = ai
+			accClients[aidKey] = map[string]bool{}
+		}
+		if client != "" {
+			accClients[aidKey][client] = true
 		}
 		ai.Usage.Add(tok, pr)
 
@@ -1020,7 +1028,13 @@ func (s *Server) handleMeOverview(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(byClient, func(i, j int) bool { return byClient[i].Usage.TotalTokens > byClient[j].Usage.TotalTokens })
 
 	byAccount := make([]accItem, 0, len(accMap))
-	for _, v := range accMap {
+	for aidKey, v := range accMap {
+		clients := make([]string, 0, len(accClients[aidKey]))
+		for c := range accClients[aidKey] {
+			clients = append(clients, c)
+		}
+		sort.Strings(clients)
+		v.Clients = clients
 		byAccount = append(byAccount, *v)
 	}
 	sort.Slice(byAccount, func(i, j int) bool { return byAccount[i].Usage.TotalTokens > byAccount[j].Usage.TotalTokens })
@@ -1078,6 +1092,7 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 			e.host_id, COALESCE(h.hostname, ''),
 			e.client, e.client_version, e.parser_version,
 			e.account_id, COALESCE(a.account_key, ''), COALESCE(a.label, 'unknown'),
+			COALESCE(a.provider, ''), COALESCE(a.kind, ''),
 			e.account_confidence, e.model, e.model_inferred, e.session,
 			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
@@ -1104,6 +1119,7 @@ func (s *Server) handleMeEvents(w http.ResponseWriter, r *http.Request) {
 			&ev.HostID, &ev.Hostname,
 			&ev.Client, &ev.ClientVersion, &ev.ParserVersion,
 			&accID, &ev.AccountKey, &ev.AccountLabel,
+			&ev.Provider, &ev.Kind,
 			&ev.Confidence, &ev.Model, &modelInf, &ev.Session,
 			&ev.Input, &ev.CacheRead, &ev.CacheWrite5m,
 			&ev.CacheWrite1h, &ev.Output, &ev.Reasoning,
@@ -1225,16 +1241,20 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 		StartResolved bool   `json:"start_resolved"`
 	}
 	type accResp struct {
-		ID           int64            `json:"id"`
-		Key          string           `json:"key"`
-		Provider     string           `json:"provider"`
-		Kind         string           `json:"kind"`
-		Label        string           `json:"label"`
-		PlanTier     string           `json:"plan_tier"`
-		FirstSeen    int64            `json:"first_seen"`
-		LastSeen     int64            `json:"last_seen"`
-		EverShared   bool             `json:"ever_shared"`
-		ActiveShares []activeShareRef `json:"active_shares"`
+		ID           int64                 `json:"id"`
+		Key          string                `json:"key"`
+		Provider     string                `json:"provider"`
+		Kind         string                `json:"kind"`
+		Label        string                `json:"label"`
+		PlanTier     string                `json:"plan_tier"`
+		FirstSeen    int64                 `json:"first_seen"`
+		LastSeen     int64                 `json:"last_seen"`
+		LastUsedAt   int64                 `json:"last_used_at"`
+		Clients      []string              `json:"clients"`
+		QuotaPools   []string              `json:"quota_pools"`
+		RecentUsage  poolread.UsageSummary `json:"recent_usage"`
+		EverShared   bool                  `json:"ever_shared"`
+		ActiveShares []activeShareRef      `json:"active_shares"`
 	}
 	accounts := make([]accResp, 0)
 	byID := map[int64]int{}
@@ -1246,6 +1266,8 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.EverShared = ever != 0
+		a.Clients = make([]string, 0)
+		a.QuotaPools = make([]string, 0)
 		a.ActiveShares = make([]activeShareRef, 0)
 		byID[a.ID] = len(accounts)
 		accounts = append(accounts, a)
@@ -1253,6 +1275,157 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取账号失败")
 		return
+	}
+
+	if len(accounts) > 0 {
+		clientSets := make(map[int64]map[string]bool, len(accounts))
+		poolSets := make(map[int64]map[string]bool, len(accounts))
+
+		// 1. 从全部未删除事件汇总用过的客户端与最近使用时间。
+		cRows, err := s.readDB.QueryContext(ctx, `
+			SELECT account_id, client, MAX(effective_ts)
+			FROM events
+			WHERE user_id = ? AND deleted = 0 AND account_id IS NOT NULL
+			GROUP BY account_id, client
+		`, userID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号客户端失败")
+			return
+		}
+		for cRows.Next() {
+			var aid, maxTS int64
+			var client string
+			if err := cRows.Scan(&aid, &client, &maxTS); err != nil {
+				cRows.Close()
+				writeError(w, http.StatusInternalServerError, "internal_error", "扫描账号客户端失败")
+				return
+			}
+			idx, ok := byID[aid]
+			if !ok {
+				continue
+			}
+			if maxTS > accounts[idx].LastUsedAt {
+				accounts[idx].LastUsedAt = maxTS
+			}
+			if client != "" {
+				if clientSets[aid] == nil {
+					clientSets[aid] = map[string]bool{}
+				}
+				clientSets[aid][client] = true
+			}
+		}
+		if err := cRows.Err(); err != nil {
+			cRows.Close()
+			writeError(w, http.StatusInternalServerError, "internal_error", "读取账号客户端失败")
+			return
+		}
+		cRows.Close()
+
+		// 2. 从配额观测汇总对应的官方额度池，并补充仅有观测的客户端。
+		oRows, err := s.readDB.QueryContext(ctx, `
+			SELECT DISTINCT account_id, client, quota_pool, disabled
+			FROM quota_observations
+			WHERE user_id = ?
+		`, userID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号额度池失败")
+			return
+		}
+		for oRows.Next() {
+			var aid int64
+			var client, qpool string
+			var disabled int
+			if err := oRows.Scan(&aid, &client, &qpool, &disabled); err != nil {
+				oRows.Close()
+				writeError(w, http.StatusInternalServerError, "internal_error", "扫描账号额度池失败")
+				return
+			}
+			if _, ok := byID[aid]; !ok {
+				continue
+			}
+			if client != "" {
+				if clientSets[aid] == nil {
+					clientSets[aid] = map[string]bool{}
+				}
+				clientSets[aid][client] = true
+			}
+			if disabled == 0 && qpool != "" {
+				if poolSets[aid] == nil {
+					poolSets[aid] = map[string]bool{}
+				}
+				poolSets[aid][qpool] = true
+			}
+		}
+		if err := oRows.Err(); err != nil {
+			oRows.Close()
+			writeError(w, http.StatusInternalServerError, "internal_error", "读取账号额度池失败")
+			return
+		}
+		oRows.Close()
+
+		// 3. 动态计算最近 7 天用量汇总（金额不落库）。
+		pricer, prices, err := s.activePricer(ctx)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
+			return
+		}
+		since7d := s.now().UnixMilli() - 7*24*3600*1000
+		uRows, err := s.readDB.QueryContext(ctx, `
+			SELECT account_id, effective_ts, model,
+				input_tokens, cache_read_tokens, cache_write_5m_tokens,
+				cache_write_1h_tokens, output_tokens, reasoning_tokens
+			FROM events
+			WHERE user_id = ? AND deleted = 0 AND account_id IS NOT NULL AND effective_ts >= ?
+		`, userID, since7d)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询账号近期用量失败")
+			return
+		}
+		for uRows.Next() {
+			var aid, effTS int64
+			var mod string
+			var tok model.Tokens
+			if err := uRows.Scan(
+				&aid, &effTS, &mod,
+				&tok.Input, &tok.CacheRead, &tok.CacheWrite5m,
+				&tok.CacheWrite1h, &tok.Output, &tok.Reasoning,
+			); err != nil {
+				uRows.Close()
+				writeError(w, http.StatusInternalServerError, "internal_error", "扫描账号近期用量失败")
+				return
+			}
+			idx, ok := byID[aid]
+			if !ok {
+				continue
+			}
+			accounts[idx].RecentUsage.Add(tok, pricer.PriceEvent(mod, effTS, tok, prices))
+		}
+		if err := uRows.Err(); err != nil {
+			uRows.Close()
+			writeError(w, http.StatusInternalServerError, "internal_error", "读取账号近期用量失败")
+			return
+		}
+		uRows.Close()
+
+		for i := range accounts {
+			aid := accounts[i].ID
+			if cs := clientSets[aid]; len(cs) > 0 {
+				list := make([]string, 0, len(cs))
+				for c := range cs {
+					list = append(list, c)
+				}
+				sort.Strings(list)
+				accounts[i].Clients = list
+			}
+			if ps := poolSets[aid]; len(ps) > 0 {
+				list := make([]string, 0, len(ps))
+				for p := range ps {
+					list = append(list, p)
+				}
+				sort.Strings(list)
+				accounts[i].QuotaPools = list
+			}
+		}
 	}
 
 	sRows, err := s.readDB.QueryContext(ctx, `
@@ -1571,7 +1744,7 @@ func (s *Server) handleListAssignments(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.readDB.QueryContext(r.Context(), `
 		SELECT aa.id, aa.host_id, aa.client, aa.valid_from, aa.valid_to,
-			aa.account_id, a.label, aa.created_at
+			aa.account_id, a.account_key, a.label, a.provider, a.kind, aa.created_at
 		FROM account_assignments aa
 		JOIN accounts a ON a.id = aa.account_id
 		WHERE aa.user_id = ?
@@ -1589,13 +1762,16 @@ func (s *Server) handleListAssignments(w http.ResponseWriter, r *http.Request) {
 		ValidFrom    int64  `json:"valid_from"`
 		ValidTo      int64  `json:"valid_to"`
 		AccountID    int64  `json:"account_id"`
+		AccountKey   string `json:"account_key"`
 		AccountLabel string `json:"account_label"`
+		Provider     string `json:"provider"`
+		Kind         string `json:"kind"`
 		CreatedAt    int64  `json:"created_at"`
 	}
 	out := make([]item, 0)
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.ID, &it.HostID, &it.Client, &it.ValidFrom, &it.ValidTo, &it.AccountID, &it.AccountLabel, &it.CreatedAt); err != nil {
+		if err := rows.Scan(&it.ID, &it.HostID, &it.Client, &it.ValidFrom, &it.ValidTo, &it.AccountID, &it.AccountKey, &it.AccountLabel, &it.Provider, &it.Kind, &it.CreatedAt); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描归属规则失败")
 			return
 		}
@@ -1628,8 +1804,8 @@ func (s *Server) handleCreateAssignment(w http.ResponseWriter, r *http.Request) 
 
 	ctx := r.Context()
 	now := s.now().UnixMilli()
-	var accLabel string
-	err := s.db.QueryRowContext(ctx, `SELECT label FROM accounts WHERE id = ? AND user_id = ?`, req.AccountID, userID).Scan(&accLabel)
+	var accKey, accLabel, accProvider, accKind string
+	err := s.db.QueryRowContext(ctx, `SELECT account_key, label, provider, kind FROM accounts WHERE id = ? AND user_id = ?`, req.AccountID, userID).Scan(&accKey, &accLabel, &accProvider, &accKind)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "账号不存在")
 		return
@@ -1694,7 +1870,10 @@ func (s *Server) handleCreateAssignment(w http.ResponseWriter, r *http.Request) 
 			"valid_from":    req.ValidFrom,
 			"valid_to":      req.ValidTo,
 			"account_id":    req.AccountID,
+			"account_key":   accKey,
 			"account_label": accLabel,
+			"provider":      accProvider,
+			"kind":          accKind,
 			"created_at":    now,
 		},
 		"updated_events": updatedEvents,
@@ -2024,7 +2203,7 @@ func (s *Server) handleListMeShares(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := s.readDB.QueryContext(r.Context(), `
-		SELECT s.id, s.pool_id, p.name, s.account_id, a.account_key, a.label,
+		SELECT s.id, s.pool_id, p.name, s.account_id, a.account_key, a.label, a.provider, a.kind,
 			s.created_at, s.valid_from, s.valid_to, s.start_resolved
 		FROM shares s
 		JOIN pools p ON p.id = s.pool_id
@@ -2045,6 +2224,8 @@ func (s *Server) handleListMeShares(w http.ResponseWriter, r *http.Request) {
 		AccountID     int64  `json:"account_id"`
 		AccountKey    string `json:"account_key"`
 		AccountLabel  string `json:"account_label"`
+		Provider      string `json:"provider"`
+		Kind          string `json:"kind"`
 		CreatedAt     int64  `json:"created_at"`
 		ValidFrom     int64  `json:"valid_from"`
 		ValidTo       *int64 `json:"valid_to"`
@@ -2056,7 +2237,7 @@ func (s *Server) handleListMeShares(w http.ResponseWriter, r *http.Request) {
 		var it item
 		var vt sql.NullInt64
 		var res int
-		if err := rows.Scan(&it.ID, &it.PoolID, &it.PoolName, &it.AccountID, &it.AccountKey, &it.AccountLabel,
+		if err := rows.Scan(&it.ID, &it.PoolID, &it.PoolName, &it.AccountID, &it.AccountKey, &it.AccountLabel, &it.Provider, &it.Kind,
 			&it.CreatedAt, &it.ValidFrom, &vt, &res); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描共享记录失败")
 			return
@@ -2117,10 +2298,10 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. 账号必须属于本人。
-	var accKey, accKind, accLabel string
+	var accKey, accProvider, accKind, accLabel string
 	err = s.db.QueryRowContext(ctx, `
-		SELECT account_key, kind, label FROM accounts WHERE id = ? AND user_id = ?
-	`, req.AccountID, userID).Scan(&accKey, &accKind, &accLabel)
+		SELECT account_key, provider, kind, label FROM accounts WHERE id = ? AND user_id = ?
+	`, req.AccountID, userID).Scan(&accKey, &accProvider, &accKind, &accLabel)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "账号不存在")
 		return
@@ -2192,6 +2373,8 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		"account_id":     req.AccountID,
 		"account_key":    accKey,
 		"account_label":  accLabel,
+		"provider":       accProvider,
+		"kind":           accKind,
 		"created_at":     now,
 		"valid_from":     validFrom,
 		"valid_to":       nil,
@@ -2252,18 +2435,18 @@ func (s *Server) handleStopShare(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.now().UnixMilli()
 
-	var poolID, poolName, accKey, accLabel string
+	var poolID, poolName, accKey, accLabel, accProvider, accKind string
 	var accID, createdAt, validFrom int64
 	var validTo sql.NullInt64
 	var resolved int
 	err = s.db.QueryRowContext(ctx, `
-		SELECT s.pool_id, p.name, s.account_id, a.account_key, a.label,
+		SELECT s.pool_id, p.name, s.account_id, a.account_key, a.label, a.provider, a.kind,
 			s.created_at, s.valid_from, s.valid_to, s.start_resolved
 		FROM shares s
 		JOIN pools p ON p.id = s.pool_id
 		JOIN accounts a ON a.id = s.account_id
 		WHERE s.id = ? AND s.user_id = ?
-	`, sid, userID).Scan(&poolID, &poolName, &accID, &accKey, &accLabel, &createdAt, &validFrom, &validTo, &resolved)
+	`, sid, userID).Scan(&poolID, &poolName, &accID, &accKey, &accLabel, &accProvider, &accKind, &createdAt, &validFrom, &validTo, &resolved)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "not_found", "共享记录不存在")
 		return
@@ -2292,6 +2475,8 @@ func (s *Server) handleStopShare(w http.ResponseWriter, r *http.Request) {
 		"account_id":     accID,
 		"account_key":    accKey,
 		"account_label":  accLabel,
+		"provider":       accProvider,
+		"kind":           accKind,
 		"created_at":     createdAt,
 		"valid_from":     validFrom,
 		"valid_to":       now,

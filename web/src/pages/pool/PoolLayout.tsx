@@ -15,12 +15,17 @@ import { ErrorState, PanelSkeleton } from '../../components/States';
 import { useWorkspaceShell } from '../../components/WorkspaceShell';
 import { useSession } from '../../context/SessionContext';
 import { useEventStream } from '../../hooks/useEventStream';
-import { buildAccountDisplayMap } from '../../utils/accountLabel';
+import {
+  type AccountMetaMap,
+  buildAccountDisplayMap,
+  buildAccountMetaMap,
+} from '../../utils/accountLabel';
 
 export interface PoolOutletContext {
   poolId: string;
   poolInfo: PoolInfo;
   accountDisplayMap: Record<string, string>;
+  accountMetaMap: AccountMetaMap;
   refreshTick: number;
   triggerRefresh: () => void;
 }
@@ -89,6 +94,10 @@ export default function PoolLayout() {
     return () => setStreamStatus(undefined);
   }, [streamStatus, setStreamStatus]);
 
+  const accountMetaMap = useMemo(
+    () => buildAccountMetaMap(poolAccounts),
+    [poolAccounts],
+  );
   const accountDisplayMap = useMemo(
     () => buildAccountDisplayMap(poolAccounts),
     [poolAccounts],
@@ -142,6 +151,7 @@ export default function PoolLayout() {
           poolId,
           poolInfo,
           accountDisplayMap,
+          accountMetaMap,
           refreshTick,
           triggerRefresh: handleChanged,
         }}

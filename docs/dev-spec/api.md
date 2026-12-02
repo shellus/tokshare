@@ -510,6 +510,7 @@
       "label": "user@example.invalid",
       "provider": "anthropic",
       "kind": "login",
+      "clients": ["claude-code"],
       "usage": { "...": "同 summary" }
     }
   ],
@@ -549,6 +550,8 @@
       "account_id": 1,
       "account_key": "login|anthropic|user@example.invalid|org-1",
       "account_label": "user@example.invalid",
+      "provider": "anthropic",
+      "kind": "login",
       "account_confidence": "exact",
       "model": "claude-sonnet-4-5",
       "model_inferred": false,
@@ -604,7 +607,7 @@
 
 ### `GET /api/v1/me/accounts`
 
-返回个人空间全部账号及共享状态。
+返回个人空间全部账号、客户端、观测到的官方额度池、最近 7 天动态计价用量与共享状态。
 
 响应 `200`：
 
@@ -620,6 +623,10 @@
       "plan_tier": "pro",
       "first_seen": 1764500000000,
       "last_seen": 1764575980000,
+      "last_used_at": 1764575980000,
+      "clients": ["claude-code"],
+      "quota_pools": ["five_hour", "seven_day"],
+      "recent_usage": { "...": "最近 7 天未删除事件聚合，结构同 overview.summary" },
       "ever_shared": true,
       "active_shares": [
         {
@@ -634,6 +641,12 @@
   ]
 }
 ```
+
+字段补充：
+- `last_used_at`：该账号最近一条未删除事件的校正时间（UTC 毫秒；尚无事件时为 `0`）。
+- `clients`：该账号在个人空间未删除事件或配额观测中出现过的客户端列表（去重升序）。
+- `quota_pools`：该账号采集到的非禁用官方额度池名称列表（去重升序；API 类账号通常为空数组 `[]`）。
+- `recent_usage`：最近 7 天内未删除事件的 token 与动态计价汇总（结构同 `overview.summary`）。
 
 ### `GET /api/v1/me/observations`
 
@@ -693,7 +706,10 @@
       "valid_from": 1764000000000,
       "valid_to": 1764576000000,
       "account_id": 1,
+      "account_key": "login|anthropic|user@example.invalid|org-1",
       "account_label": "user@example.invalid",
+      "provider": "anthropic",
+      "kind": "login",
       "created_at": 1764576000000
     }
   ]
@@ -797,6 +813,8 @@
       "account_id": 1,
       "account_key": "login|anthropic|user@example.invalid|org-1",
       "account_label": "user@example.invalid",
+      "provider": "anthropic",
+      "kind": "login",
       "created_at": 1764576000000,
       "valid_from": 1764000000000,
       "valid_to": null,
@@ -885,7 +903,7 @@
 
 ### `GET /api/v1/pools/{id}/events`
 
-分页查询池内共享事件明细。支持与 `overview` 相同的筛选参数及 `limit`（默认 50，上限 200）、`offset`。每条事件附带 `user_id`、`nickname`、`host_id`、`hostname` 及统一事件与计价字段。
+分页查询池内共享事件明细。支持与 `overview` 相同的筛选参数及 `limit`（默认 50，上限 200）、`offset`。每条事件附带 `user_id`、`nickname`、`host_id`、`hostname`、`provider`、`kind` 及统一事件与计价字段。
 
 ### `GET /api/v1/pools/{id}/members`
 
@@ -945,7 +963,7 @@
 
 ### `GET /api/v1/pools/{id}/accounts`
 
-返回该池中存在共享记录的账号，按 `account_key` 聚合（池内按 `account_key` 视为同一账号）。可选 `from`、`to`。
+返回该池中存在共享记录的账号，按 `account_key` 聚合（池内按 `account_key` 视为同一账号）。可选 `from`、`to`。`clients`、`quota_pools`、`last_used_at` 均严格经 `shares` 过滤，仅反映本池已共享时段内的客户端、官方额度池与最近使用时间。
 
 响应 `200`：
 
@@ -958,6 +976,9 @@
       "kind": "login",
       "label": "user@example.invalid",
       "plan_tier": "pro",
+      "clients": ["claude-code"],
+      "quota_pools": ["five_hour", "seven_day"],
+      "last_used_at": 1764575980000,
       "quota_group_id": "default:login|anthropic|user@example.invalid|org-1",
       "quota_group_name": "user@example.invalid",
       "active_sharers": [
@@ -971,7 +992,7 @@
 
 ### `GET /api/v1/pools/{id}/shares`
 
-公开展示该池的全部共享起止记录。
+公开展示该池的全部共享起止记录；`clients`、`quota_pools` 严格经 `shares` 过滤，仅包含本池共享时段内出现过的客户端与官方额度池。
 
 响应 `200`：
 
@@ -986,6 +1007,8 @@
       "account_label": "user@example.invalid",
       "provider": "anthropic",
       "kind": "login",
+      "clients": ["claude-code"],
+      "quota_pools": ["five_hour", "seven_day"],
       "created_at": 1764576000000,
       "valid_from": 1764000000000,
       "valid_to": null,
@@ -1014,6 +1037,8 @@
         {
           "account_key": "login|google|a@example.invalid|",
           "label": "a@example.invalid",
+          "provider": "google",
+          "kind": "login",
           "valid_from": 0,
           "valid_to": null
         }

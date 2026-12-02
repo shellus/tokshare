@@ -159,6 +159,85 @@ func buildEventWhere(poolID string, f PoolFilter) (string, []any) {
 	return strings.Join(conds, " AND "), args
 }
 
+func sortedStringKeys(set map[string]bool) []string {
+	if len(set) == 0 {
+		return make([]string, 0)
+	}
+	out := make([]string, 0, len(set))
+	for k := range set {
+		if k != "" {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// loadSharedAccountMeta 严格经 shares 过滤，按 account_key 汇总本池共享过的客户端与官方额度池。
+func (r *Reader) loadSharedAccountMeta(ctx context.Context, poolID string) (map[string]map[string]bool, map[string]map[string]bool, error) {
+	clientsByKey := map[string]map[string]bool{}
+	poolsByKey := map[string]map[string]bool{}
+
+	evRows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT a.account_key, e.client
+		FROM events e
+		JOIN accounts a ON a.id = e.account_id
+		WHERE `+shareEventFilterSQL, poolID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer evRows.Close()
+	for evRows.Next() {
+		var accKey, client string
+		if err := evRows.Scan(&accKey, &client); err != nil {
+			return nil, nil, err
+		}
+		if client == "" {
+			continue
+		}
+		if clientsByKey[accKey] == nil {
+			clientsByKey[accKey] = map[string]bool{}
+		}
+		clientsByKey[accKey][client] = true
+	}
+	if err := evRows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	obsRows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT a.account_key, o.client, o.quota_pool, o.disabled
+		FROM quota_observations o
+		JOIN accounts a ON a.id = o.account_id
+		WHERE `+shareObsFilterSQL, poolID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer obsRows.Close()
+	for obsRows.Next() {
+		var accKey, client, qpool string
+		var disabled int
+		if err := obsRows.Scan(&accKey, &client, &qpool, &disabled); err != nil {
+			return nil, nil, err
+		}
+		if client != "" {
+			if clientsByKey[accKey] == nil {
+				clientsByKey[accKey] = map[string]bool{}
+			}
+			clientsByKey[accKey][client] = true
+		}
+		if disabled == 0 && qpool != "" {
+			if poolsByKey[accKey] == nil {
+				poolsByKey[accKey] = map[string]bool{}
+			}
+			poolsByKey[accKey][qpool] = true
+		}
+	}
+	if err := obsRows.Err(); err != nil {
+		return nil, nil, err
+	}
+	return clientsByKey, poolsByKey, nil
+}
+
 func priceOf(pricer Pricer, modelName string, ts int64, tok model.Tokens, prices []PriceRule) PriceResult {
 	if pricer == nil {
 		return PriceResult{}
@@ -207,6 +286,7 @@ func (r *Reader) Overview(ctx context.Context, poolID string, f PoolFilter, pric
 	hostMap := map[hostKey]*PoolHostBreakdown{}
 	clientMap := map[string]*ClientBreakdown{}
 	accountMap := map[string]*PoolAccountBreakdown{}
+	accountClients := map[string]map[string]bool{}
 	modelMap := map[string]*ModelBreakdown{}
 
 	for rows.Next() {
@@ -260,6 +340,10 @@ func (r *Reader) Overview(ctx context.Context, poolID string, f PoolFilter, pric
 		if !ok {
 			ab = &PoolAccountBreakdown{AccountKey: accKey, Label: accLabel, Provider: provider, Kind: kind}
 			accountMap[accKey] = ab
+			accountClients[accKey] = map[string]bool{}
+		}
+		if client != "" {
+			accountClients[accKey][client] = true
 		}
 		ab.Usage.Add(tok, pr)
 
@@ -309,7 +393,8 @@ func (r *Reader) Overview(ctx context.Context, poolID string, f PoolFilter, pric
 		return ov.ByClient[i].Client < ov.ByClient[j].Client
 	})
 
-	for _, v := range accountMap {
+	for k, v := range accountMap {
+		v.Clients = sortedStringKeys(accountClients[k])
 		ov.ByAccount = append(ov.ByAccount, *v)
 	}
 	sort.Slice(ov.ByAccount, func(i, j int) bool {
@@ -366,7 +451,7 @@ func (r *Reader) Events(ctx context.Context, poolID string, f PoolFilter, pricer
 			e.user_id, COALESCE(pm.nickname, ''),
 			e.host_id, COALESCE(h.hostname, ''),
 			e.client, e.client_version, e.parser_version,
-			a.account_key, a.label, e.account_confidence,
+			a.account_key, a.label, a.provider, a.kind, e.account_confidence,
 			e.model, e.model_inferred, e.session,
 			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
@@ -392,7 +477,7 @@ func (r *Reader) Events(ctx context.Context, poolID string, f PoolFilter, pricer
 			&ev.UserID, &ev.Nickname,
 			&ev.HostID, &ev.Hostname,
 			&ev.Client, &ev.ClientVersion, &ev.ParserVersion,
-			&ev.AccountKey, &ev.AccountLabel, &ev.Confidence,
+			&ev.AccountKey, &ev.AccountLabel, &ev.Provider, &ev.Kind, &ev.Confidence,
 			&ev.Model, &modelInferred, &ev.Session,
 			&ev.Input, &ev.CacheRead, &ev.CacheWrite5m,
 			&ev.CacheWrite1h, &ev.Output, &ev.Reasoning,
@@ -577,9 +662,24 @@ func (r *Reader) Shares(ctx context.Context, poolID string) ([]PoolShare, error)
 			ps.Active = true
 		}
 		ps.StartResolved = resolved != 0
+		ps.Clients = make([]string, 0)
+		ps.QuotaPools = make([]string, 0)
 		out = append(out, ps)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		clientsByKey, poolsByKey, err := r.loadSharedAccountMeta(ctx, poolID)
+		if err != nil {
+			return nil, err
+		}
+		for i := range out {
+			out[i].Clients = sortedStringKeys(clientsByKey[out[i].AccountKey])
+			out[i].QuotaPools = sortedStringKeys(poolsByKey[out[i].AccountKey])
+		}
+	}
+	return out, nil
 }
 
 // Accounts 返回池中已共享过的账号（按 account_key 归并）及其共享用量。
@@ -614,6 +714,8 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 				Kind:           kind,
 				Label:          label,
 				PlanTier:       planTier,
+				Clients:        make([]string, 0),
+				QuotaPools:     make([]string, 0),
 				QuotaGroupID:   "default:" + key,
 				QuotaGroupName: label,
 				ActiveSharers:  make([]SharerRef, 0),
@@ -658,10 +760,10 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 		return nil, err
 	}
 
-	// 经 shares 过滤累加账号用量。
+	// 经 shares 过滤累加账号用量、客户端与最近使用时间。
 	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to})
 	evRows, err := r.db.QueryContext(ctx, `
-		SELECT a.account_key, e.effective_ts, e.model,
+		SELECT a.account_key, e.client, e.effective_ts, e.model,
 			e.input_tokens, e.cache_read_tokens, e.cache_write_5m_tokens,
 			e.cache_write_1h_tokens, e.output_tokens, e.reasoning_tokens
 		FROM events e
@@ -671,21 +773,50 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 		return nil, err
 	}
 	defer evRows.Close()
+	clientsByKey := map[string]map[string]bool{}
 	for evRows.Next() {
-		var accKey, modelName string
+		var accKey, client, modelName string
 		var effTS int64
 		var tok model.Tokens
-		if err := evRows.Scan(&accKey, &effTS, &modelName,
+		if err := evRows.Scan(&accKey, &client, &effTS, &modelName,
 			&tok.Input, &tok.CacheRead, &tok.CacheWrite5m,
 			&tok.CacheWrite1h, &tok.Output, &tok.Reasoning); err != nil {
 			return nil, err
 		}
 		if pa, ok := accMap[accKey]; ok {
 			pa.Usage.Add(tok, priceOf(pricer, modelName, effTS, tok, prices))
+			if effTS > pa.LastUsedAt {
+				pa.LastUsedAt = effTS
+			}
+			if client != "" {
+				if clientsByKey[accKey] == nil {
+					clientsByKey[accKey] = map[string]bool{}
+				}
+				clientsByKey[accKey][client] = true
+			}
 		}
 	}
 	if err := evRows.Err(); err != nil {
 		return nil, err
+	}
+
+	// 经 shares 过滤补充共享观测中的客户端与官方额度池（若存在 from/to 区间筛选，客户端和额度池仍反映本池共享账号元数据）。
+	if len(accMap) > 0 {
+		obsClients, obsPools, err := r.loadSharedAccountMeta(ctx, poolID)
+		if err != nil {
+			return nil, err
+		}
+		for k, pa := range accMap {
+			mergedClients := clientsByKey[k]
+			if mergedClients == nil {
+				mergedClients = map[string]bool{}
+			}
+			for c := range obsClients[k] {
+				mergedClients[c] = true
+			}
+			pa.Clients = sortedStringKeys(mergedClients)
+			pa.QuotaPools = sortedStringKeys(obsPools[k])
+		}
 	}
 
 	out := make([]PoolAccount, 0, len(accMap))
@@ -706,10 +837,11 @@ func (r *Reader) QuotaGroups(ctx context.Context, poolID string) ([]QuotaGroup, 
 	// 先取出池内已共享过的账号元数据（严格来自 shares）。
 	accMeta := map[string]struct {
 		provider string
+		kind     string
 		label    string
 	}{}
 	sRows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT a.account_key, a.provider, a.label
+		SELECT DISTINCT a.account_key, a.provider, a.kind, a.label
 		FROM shares s
 		JOIN accounts a ON a.id = s.account_id
 		WHERE s.pool_id = ?
@@ -719,11 +851,11 @@ func (r *Reader) QuotaGroups(ctx context.Context, poolID string) ([]QuotaGroup, 
 	}
 	defer sRows.Close()
 	for sRows.Next() {
-		var key, prov, label string
-		if err := sRows.Scan(&key, &prov, &label); err != nil {
+		var key, prov, kind, label string
+		if err := sRows.Scan(&key, &prov, &kind, &label); err != nil {
 			return nil, err
 		}
-		accMeta[key] = struct{ provider, label string }{prov, label}
+		accMeta[key] = struct{ provider, kind, label string }{prov, kind, label}
 	}
 	if err := sRows.Err(); err != nil {
 		return nil, err
@@ -780,6 +912,8 @@ func (r *Reader) QuotaGroups(ctx context.Context, poolID string) ([]QuotaGroup, 
 		qga := QuotaGroupAccount{
 			AccountKey: accKey,
 			Label:      accMeta[accKey].label,
+			Provider:   accMeta[accKey].provider,
+			Kind:       accMeta[accKey].kind,
 			ValidFrom:  vf,
 		}
 		if vt.Valid {
@@ -812,6 +946,8 @@ func (r *Reader) QuotaGroups(ctx context.Context, poolID string) ([]QuotaGroup, 
 			Accounts: []QuotaGroupAccount{{
 				AccountKey: k,
 				Label:      m.label,
+				Provider:   m.provider,
+				Kind:       m.kind,
 				ValidFrom:  0,
 			}},
 		})

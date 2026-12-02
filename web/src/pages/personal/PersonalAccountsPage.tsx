@@ -1,21 +1,25 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Select, TextInput } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import type { AccountAssignment, PersonalAccount, PersonalHost } from '../../api/types';
+import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
 import {
   clientLabel,
   formatDateTime,
   formatInt,
-  providerLabel,
+  formatRelativeTime,
+  formatTokens,
+  formatUsageCost,
 } from '../../utils/format';
 import {
-  buildAccountDisplayMap,
+  buildAccountMetaMap,
   formatAccountDisplay,
 } from '../../utils/accountLabel';
+import { quotaPoolLabel } from '../../utils/quotaPool';
 import { usePersonalOutlet } from './PersonalLayout';
 
 function toDatetimeLocalValue(ts: number): string {
@@ -133,7 +137,12 @@ export default function PersonalAccountsPage() {
     }
   };
 
-  const accountDisplayMap = buildAccountDisplayMap(accounts);
+  const accountMetaMap = useMemo(() => buildAccountMetaMap(accounts), [accounts]);
+  const accountById = useMemo(() => {
+    const map: Record<string, PersonalAccount> = {};
+    for (const a of accounts) map[String(a.id)] = a;
+    return map;
+  }, [accounts]);
 
   return (
     <div className="page-stack">
@@ -178,62 +187,105 @@ export default function PersonalAccountsPage() {
                     <thead>
                       <tr>
                         <th>账号</th>
-                        <th>提供方 / 类型</th>
-                        <th>档位</th>
-                        <th>首次 / 最近活跃</th>
+                        <th>对应额度池</th>
+                        <th className="right">近 7 天用量</th>
+                        <th>最近使用 / 发现</th>
                         <th>当前共享状态</th>
                       </tr>
                     </thead>
                     <tbody className="tabular-nums">
-                      {accounts.map((a) => (
-                        <tr key={a.id}>
-                          <td className="table-primary">
-                            {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
-                          </td>
-                          <td className="nowrap">
-                            {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
-                          </td>
-                          <td>{a.plan_tier || '—'}</td>
-                          <td className="nowrap">
-                            <div className="mono">首：{formatDateTime(a.first_seen)}</div>
-                            <div className="table-meta mono">近：{formatDateTime(a.last_seen)}</div>
-                          </td>
-                          <td>
-                            {a.active_shares.length > 0 ? (
-                              <div className="action-row">
-                                {a.active_shares.map((s) => (
-                                  <Link
-                                    key={s.share_id}
-                                    to={`/pools/${encodeURIComponent(s.pool_id)}`}
-                                    className="status-pill accent"
-                                  >
-                                    {s.pool_name}
-                                  </Link>
-                                ))}
+                      {accounts.map((a) => {
+                        const recentCost = formatUsageCost(a.recent_usage);
+                        const qPools = a.quota_pools || [];
+                        return (
+                          <tr key={a.id}>
+                            <td>
+                              <AccountDisplay
+                                account={a}
+                                metaMap={accountMetaMap}
+                                showPlanTier
+                              />
+                            </td>
+                            <td>
+                              <div className="account-badges-row">
+                                {qPools.length > 0 ? (
+                                  qPools.map((pool) => (
+                                    <span key={pool} className="account-chip pool" title={pool}>
+                                      {quotaPoolLabel(pool)}
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="account-chip pool-none">
+                                    {a.kind === 'api' ? '无官方额度池' : '暂无观测'}
+                                  </span>
+                                )}
                               </div>
-                            ) : !a.ever_shared ? (
-                              <span className="status-pill delayed">新发现 · 未共享</span>
-                            ) : (
-                              <span className="status-pill neutral">未共享</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+                            <td className="right nowrap">
+                              {a.recent_usage && a.recent_usage.events > 0 ? (
+                                <>
+                                  <div className="text-strong">
+                                    {formatTokens(a.recent_usage.total_tokens)}
+                                  </div>
+                                  <div className="table-meta">{recentCost.text}</div>
+                                </>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </td>
+                            <td className="nowrap">
+                              <div>
+                                {a.last_used_at && a.last_used_at > 0
+                                  ? formatRelativeTime(a.last_used_at)
+                                  : '暂无使用'}
+                              </div>
+                              <div className="table-meta mono">
+                                首：{formatDateTime(a.first_seen)}
+                              </div>
+                            </td>
+                            <td>
+                              {a.active_shares.length > 0 ? (
+                                <div className="action-row">
+                                  {a.active_shares.map((s) => (
+                                    <Link
+                                      key={s.share_id}
+                                      to={`/pools/${encodeURIComponent(s.pool_id)}`}
+                                      className="status-pill accent"
+                                    >
+                                      {s.pool_name}
+                                    </Link>
+                                  ))}
+                                </div>
+                              ) : !a.ever_shared ? (
+                                <span className="status-pill delayed">新发现 · 未共享</span>
+                              ) : (
+                                <span className="status-pill neutral">未共享</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
                 <div className="mobile-only-cards" style={{ padding: 12 }}>
                   <div className="mobile-stack-list tabular-nums">
-                    {accounts.map((a) => (
-                      <div key={a.id} className="mobile-stack-item">
-                        <div className="mobile-stack-head">
-                          <span className="table-primary text-break">
-                            {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
-                          </span>
-                          {a.active_shares.length > 0 ? (
-                            <div className="action-row">
-                              {a.active_shares.map((s) => (
+                    {accounts.map((a) => {
+                      const recentCost = formatUsageCost(a.recent_usage);
+                      return (
+                        <div key={a.id} className="mobile-stack-item">
+                          <div className="mobile-stack-head">
+                            <AccountDisplay
+                              account={a}
+                              metaMap={accountMetaMap}
+                              showPlanTier
+                              showQuotaPools
+                            />
+                          </div>
+                          <div className="action-row">
+                            {a.active_shares.length > 0 ? (
+                              a.active_shares.map((s) => (
                                 <Link
                                   key={s.share_id}
                                   to={`/pools/${encodeURIComponent(s.pool_id)}`}
@@ -241,24 +293,34 @@ export default function PersonalAccountsPage() {
                                 >
                                   {s.pool_name}
                                 </Link>
-                              ))}
-                            </div>
-                          ) : !a.ever_shared ? (
-                            <span className="status-pill delayed">新发现 · 未共享</span>
-                          ) : (
-                            <span className="status-pill neutral">未共享</span>
-                          )}
-                        </div>
-                        <div className="mobile-kv-grid">
-                          <div>
-                            {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
+                              ))
+                            ) : !a.ever_shared ? (
+                              <span className="status-pill delayed">新发现 · 未共享</span>
+                            ) : (
+                              <span className="status-pill neutral">未共享</span>
+                            )}
                           </div>
-                          <div>档位：{a.plan_tier || '—'}</div>
-                          <div>首：{formatDateTime(a.first_seen)}</div>
-                          <div>近：{formatDateTime(a.last_seen)}</div>
+                          <div className="mobile-kv-grid">
+                            <div>
+                              <span className="mobile-kv-label">近 7 天:</span>
+                              <span className="mono">
+                                {a.recent_usage && a.recent_usage.events > 0
+                                  ? `${formatTokens(a.recent_usage.total_tokens)} · ${recentCost.text}`
+                                  : '无用量'}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="mobile-kv-label">最近使用:</span>
+                              {a.last_used_at && a.last_used_at > 0
+                                ? formatRelativeTime(a.last_used_at)
+                                : '暂无'}
+                            </div>
+                            <div>首：{formatDateTime(a.first_seen)}</div>
+                            <div>近：{formatDateTime(a.last_seen)}</div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               </>
@@ -314,12 +376,20 @@ export default function PersonalAccountsPage() {
                     label="指定给账号"
                     data={accounts.map((a) => ({
                       value: String(a.id),
-                      label: formatAccountDisplay(a.key, accountDisplayMap, a.label),
+                      label: formatAccountDisplay(a, accountMetaMap),
                     }))}
                     value={accountId}
                     onChange={(v) => setAccountId(v ?? '')}
                     allowDeselect={false}
                     searchable
+                    renderOption={({ option }) => {
+                      const acc = accountById[option.value];
+                      return acc ? (
+                        <AccountSelectOption account={acc} metaMap={accountMetaMap} />
+                      ) : (
+                        option.label
+                      );
+                    }}
                   />
                   <TextInput
                     label="开始时间（本地）"
@@ -369,11 +439,12 @@ export default function PersonalAccountsPage() {
                         <tbody className="tabular-nums">
                           {assignments.map((r) => {
                             const matchedAcc = accounts.find((a) => a.id === r.account_id);
-                            const accLabel = formatAccountDisplay(
-                              matchedAcc?.key,
-                              accountDisplayMap,
-                              r.account_label,
-                            );
+                            const accSrc = matchedAcc ?? {
+                              account_key: r.account_key,
+                              label: r.account_label,
+                              provider: r.provider,
+                              kind: r.kind,
+                            };
                             return (
                               <tr key={r.id}>
                                 <td className="mono">
@@ -383,7 +454,9 @@ export default function PersonalAccountsPage() {
                                 <td className="nowrap mono">
                                   {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
                                 </td>
-                                <td className="table-primary">{accLabel}</td>
+                                <td>
+                                  <AccountDisplay account={accSrc} metaMap={accountMetaMap} />
+                                </td>
                                 <td className="nowrap mono text-caption">
                                   {formatDateTime(r.created_at)}
                                 </td>
@@ -408,15 +481,16 @@ export default function PersonalAccountsPage() {
                     <div className="mobile-only-cards mobile-stack-list tabular-nums">
                       {assignments.map((r) => {
                         const matchedAcc = accounts.find((a) => a.id === r.account_id);
-                        const accLabel = formatAccountDisplay(
-                          matchedAcc?.key,
-                          accountDisplayMap,
-                          r.account_label,
-                        );
+                        const accSrc = matchedAcc ?? {
+                          account_key: r.account_key,
+                          label: r.account_label,
+                          provider: r.provider,
+                          kind: r.kind,
+                        };
                         return (
                           <div key={r.id} className="mobile-stack-item">
                             <div className="mobile-stack-head">
-                              <span className="table-primary text-break">{accLabel}</span>
+                              <AccountDisplay account={accSrc} metaMap={accountMetaMap} />
                               <Button
                                 variant="subtle"
                                 color="red"

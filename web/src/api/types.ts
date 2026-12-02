@@ -111,6 +111,7 @@ export interface PersonalAccountBreakdown {
   label: string;
   provider: string;
   kind: string;
+  clients?: string[];
   usage: UsageSummary;
 }
 
@@ -142,6 +143,8 @@ export interface PersonalEvent {
   account_id: number | null;
   account_key: string;
   account_label: string;
+  provider?: string;
+  kind?: string;
   account_confidence: ConfidenceType;
   model: string;
   model_inferred: boolean;
@@ -202,6 +205,10 @@ export interface PersonalAccount {
   plan_tier: string;
   first_seen: number;
   last_seen: number;
+  last_used_at?: number;
+  clients?: string[];
+  quota_pools?: string[];
+  recent_usage?: UsageSummary;
   ever_shared: boolean;
   active_shares: ActiveShareRef[];
 }
@@ -229,7 +236,10 @@ export interface AccountAssignment {
   valid_from: number;
   valid_to: number;
   account_id: number;
+  account_key?: string;
   account_label: string;
+  provider?: string;
+  kind?: string;
   created_at: number;
 }
 
@@ -263,6 +273,8 @@ export interface MeShare {
   account_id: number;
   account_key: string;
   account_label: string;
+  provider?: string;
+  kind?: string;
   created_at: number;
   valid_from: number;
   valid_to: number | null;
@@ -314,6 +326,7 @@ export interface PoolAccountBreakdown {
   label: string;
   provider: string;
   kind: string;
+  clients?: string[];
   usage: UsageSummary;
 }
 
@@ -342,6 +355,8 @@ export interface PoolEvent {
   parser_version: number;
   account_key: string;
   account_label: string;
+  provider?: string;
+  kind?: string;
   account_confidence: ConfidenceType;
   model: string;
   model_inferred: boolean;
@@ -404,6 +419,9 @@ export interface PoolAccount {
   kind: AccountKind;
   label: string;
   plan_tier: string;
+  clients?: string[];
+  quota_pools?: string[];
+  last_used_at?: number;
   quota_group_id: string;
   quota_group_name: string;
   active_sharers: SharerRef[];
@@ -418,6 +436,8 @@ export interface PoolShare {
   account_label: string;
   provider: string;
   kind: string;
+  clients?: string[];
+  quota_pools?: string[];
   created_at: number;
   valid_from: number;
   valid_to: number | null;
@@ -428,6 +448,8 @@ export interface PoolShare {
 export interface QuotaGroupAccount {
   account_key: string;
   label: string;
+  provider?: string;
+  kind?: string;
   valid_from: number;
   valid_to: number | null;
 }

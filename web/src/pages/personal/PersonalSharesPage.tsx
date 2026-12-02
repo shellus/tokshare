@@ -1,14 +1,26 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Select, Switch } from '@mantine/core';
 import { Link } from 'react-router-dom';
-import { RefreshCw, Users, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, Users, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
 import type { MePoolMembership, MeShare, PersonalAccount } from '../../api/types';
+import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
-import { formatDateTime } from '../../utils/format';
-import { buildAccountDisplayMap, formatAccountDisplay } from '../../utils/accountLabel';
+import {
+  formatDateTime,
+  formatInt,
+  formatRelativeTime,
+  formatTokens,
+  formatUsageCost,
+} from '../../utils/format';
+import {
+  buildAccountMetaMap,
+  formatAccountDisplay,
+  getAccountShareWarning,
+} from '../../utils/accountLabel';
+import { quotaPoolLabel } from '../../utils/quotaPool';
 import { usePersonalOutlet } from './PersonalLayout';
 
 const SHARES_SCHEMA = {
@@ -83,6 +95,34 @@ export default function PersonalSharesPage() {
     if (refreshTick > 0) void fetchData(true);
   }, [refreshTick, fetchData]);
 
+  const activePools = useMemo(() => pools.filter((p) => p.active), [pools]);
+
+  const accountMetaMap = useMemo(
+    () => buildAccountMetaMap([...accounts, ...shares]),
+    [accounts, shares],
+  );
+
+  const accountById = useMemo(() => {
+    const map: Record<string, PersonalAccount> = {};
+    for (const a of accounts) {
+      map[String(a.id)] = a;
+    }
+    return map;
+  }, [accounts]);
+
+  const selectedAccount = shareAccountId ? accountById[shareAccountId] ?? null : null;
+  const selectedPool = activePools.find((p) => p.pool_id === sharePoolId) ?? null;
+
+  const isAlreadySharedToSelectedPool = useMemo(() => {
+    if (!selectedAccount || !sharePoolId) return false;
+    return selectedAccount.active_shares.some((s) => s.pool_id === sharePoolId);
+  }, [selectedAccount, sharePoolId]);
+
+  const shareWarning = useMemo(
+    () => getAccountShareWarning(selectedAccount),
+    [selectedAccount],
+  );
+
   const handleStartShare = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
@@ -94,9 +134,10 @@ export default function PersonalSharesPage() {
     setShareBusy(true);
     try {
       const res = await api.createMeShare(sharePoolId, aid);
+      const displayLabel = formatAccountDisplay(res, accountMetaMap);
       setNotice({
         kind: 'info',
-        text: `已开始将账号「${res.account_label}」共享到「${res.pool_name}」（起点：${formatDateTime(res.valid_from)}）`,
+        text: `已开始将账号「${displayLabel}」共享到「${res.pool_name}」（起点：${formatDateTime(res.valid_from)}）`,
       });
       await Promise.all([fetchData(true), refreshPersonalMeta()]);
     } catch (err) {
@@ -120,11 +161,8 @@ export default function PersonalSharesPage() {
     }
   };
 
-  const activePools = pools.filter((p) => p.active);
-  const accountDisplayMap = buildAccountDisplayMap([
-    ...accounts,
-    ...shares.map((s) => ({ account_key: s.account_key, label: s.account_label })),
-  ]);
+  const selectedCost = formatUsageCost(selectedAccount?.recent_usage);
+  const selectedPools = selectedAccount?.quota_pools || [];
 
   return (
     <div className="page-stack">
@@ -132,7 +170,7 @@ export default function PersonalSharesPage() {
         <div>
           <h1 className="page-title">账号共享</h1>
           <p className="page-subtitle">
-            按账号自主开关共享给指定拼车池；登录账号起点自动前移至当前 7d 周期起点，停止共享后历史保留、新数据不再进池。
+            按账号自主开关共享给指定拼车池；请核对厂商、账号类型、客户端与额度池后再共享。登录账号起点自动前移至当前 7 天周期起点，停止共享后历史保留。
           </p>
         </div>
         <div className="action-row">
@@ -176,7 +214,7 @@ export default function PersonalSharesPage() {
               <h2 className="panel-title">新增账号共享</h2>
               <span className="text-caption">未勾选的账号及未知账号用量绝不进池</span>
             </div>
-            <div className="panel-body">
+            <div className="panel-body-stack">
               {activePools.length === 0 ? (
                 <EmptyState
                   title="尚未加入任何拼车池"
@@ -192,30 +230,155 @@ export default function PersonalSharesPage() {
                   尚未采集到任何 AI 账号，客户端上报后即可在此勾选共享。
                 </div>
               ) : (
-                <form onSubmit={handleStartShare} className="form-row">
-                  <Select
-                    label="目标拼车池"
-                    data={activePools.map((p) => ({ value: p.pool_id, label: p.pool_name }))}
-                    value={sharePoolId}
-                    onChange={(v) => setSharePoolId(v ?? '')}
-                    style={{ width: 220, maxWidth: '100%' }}
-                    allowDeselect={false}
-                  />
-                  <Select
-                    label="要共享的账号"
-                    data={accounts.map((a) => ({
-                      value: String(a.id),
-                      label: formatAccountDisplay(a.key, accountDisplayMap, a.label),
-                    }))}
-                    value={shareAccountId}
-                    onChange={(v) => setShareAccountId(v ?? '')}
-                    style={{ width: 280, maxWidth: '100%' }}
-                    allowDeselect={false}
-                    searchable
-                  />
-                  <Button type="submit" loading={shareBusy}>
-                    开始共享
-                  </Button>
+                <form onSubmit={handleStartShare} className="form-stack">
+                  <div className="form-row">
+                    <Select
+                      label="目标拼车池"
+                      data={activePools.map((p) => ({ value: p.pool_id, label: p.pool_name }))}
+                      value={sharePoolId}
+                      onChange={(v) => setSharePoolId(v ?? '')}
+                      style={{ width: 220, maxWidth: '100%' }}
+                      allowDeselect={false}
+                    />
+                    <Select
+                      label="要共享的账号"
+                      data={accounts.map((a) => ({
+                        value: String(a.id),
+                        label: formatAccountDisplay(a, accountMetaMap),
+                      }))}
+                      value={shareAccountId}
+                      onChange={(v) => setShareAccountId(v ?? '')}
+                      style={{ flex: 1, minWidth: 260, maxWidth: '100%' }}
+                      allowDeselect={false}
+                      searchable
+                      renderOption={({ option }) => {
+                        const acc = accountById[option.value];
+                        if (!acc) return option.label;
+                        const already = Boolean(
+                          sharePoolId && acc.active_shares.some((s) => s.pool_id === sharePoolId),
+                        );
+                        return (
+                          <AccountSelectOption
+                            account={acc}
+                            metaMap={accountMetaMap}
+                            showShareDetails
+                            alreadySharedToPool={already}
+                          />
+                        );
+                      }}
+                    />
+                    <Button
+                      type="submit"
+                      loading={shareBusy}
+                      disabled={isAlreadySharedToSelectedPool}
+                      color={selectedAccount?.kind === 'api' ? 'orange' : undefined}
+                    >
+                      {isAlreadySharedToSelectedPool
+                        ? '已共享到此池'
+                        : selectedAccount?.kind === 'api'
+                          ? '仍要共享此 API 账号'
+                          : '开始共享'}
+                    </Button>
+                  </div>
+
+                  {selectedAccount && (
+                    <div
+                      className={`share-account-preview${shareWarning ? ' is-warn' : ''}`}
+                      data-testid="share-account-preview"
+                    >
+                      <div className="setting-row">
+                        <AccountDisplay
+                          account={selectedAccount}
+                          metaMap={accountMetaMap}
+                          layout="stacked"
+                          showPlanTier
+                        />
+                        {isAlreadySharedToSelectedPool && selectedPool && (
+                          <span className="status-pill online">
+                            已共享到「{selectedPool.pool_name}」
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="share-account-meta-grid tabular-nums">
+                        <div className="share-meta-item">
+                          <span className="share-meta-label">最近 7 天用量</span>
+                          <span className="share-meta-value mono">
+                            {selectedAccount.recent_usage && selectedAccount.recent_usage.events > 0 ? (
+                              <>
+                                {formatTokens(selectedAccount.recent_usage.total_tokens)} Token ·{' '}
+                                {selectedCost.text}
+                                <span className="text-caption" style={{ marginLeft: 6 }}>
+                                  ({formatInt(selectedAccount.recent_usage.events)} 条)
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-muted">近 7 天暂无用量</span>
+                            )}
+                          </span>
+                          {selectedCost.note && (
+                            <span className="text-caption">{selectedCost.note}</span>
+                          )}
+                        </div>
+
+                        <div className="share-meta-item">
+                          <span className="share-meta-label">最近使用时间</span>
+                          <span className="share-meta-value">
+                            {selectedAccount.last_used_at && selectedAccount.last_used_at > 0 ? (
+                              <>
+                                {formatRelativeTime(selectedAccount.last_used_at)}
+                                <span className="text-caption mono" style={{ marginLeft: 6 }}>
+                                  {formatDateTime(selectedAccount.last_used_at)}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-muted">
+                                暂无使用记录
+                                {selectedAccount.last_seen > 0
+                                  ? `（最近发现 ${formatRelativeTime(selectedAccount.last_seen)}）`
+                                  : ''}
+                              </span>
+                            )}
+                          </span>
+                        </div>
+
+                        <div className="share-meta-item">
+                          <span className="share-meta-label">对应额度池</span>
+                          <div className="account-badges-row">
+                            {selectedPools.length > 0 ? (
+                              selectedPools.map((pool) => (
+                                <span key={pool} className="account-chip pool" title={pool}>
+                                  {quotaPoolLabel(pool)}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="account-chip pool-none">
+                                {selectedAccount.kind === 'api'
+                                  ? '无官方额度池'
+                                  : '暂未采集到额度池'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {shareWarning && (
+                        <div
+                          className="share-warn-banner"
+                          role="alert"
+                          data-testid="share-account-warning"
+                        >
+                          <AlertTriangle size={18} className="share-warn-icon" />
+                          <div>
+                            <div className="text-strong">{shareWarning.title}</div>
+                            <div className="text-secondary" style={{ marginTop: 2 }}>
+                              {shareWarning.message}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </form>
               )}
             </div>
@@ -272,7 +435,7 @@ export default function PersonalSharesPage() {
                     <tbody className="tabular-nums">
                       {shares.map((s) => (
                         <tr key={s.id}>
-                          <td>
+                          <td className="nowrap">
                             <Link
                               to={`/pools/${encodeURIComponent(s.pool_id)}`}
                               className="table-primary"
@@ -281,8 +444,12 @@ export default function PersonalSharesPage() {
                               {s.pool_name}
                             </Link>
                           </td>
-                          <td className="table-primary">
-                            {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
+                          <td>
+                            <AccountDisplay
+                              account={s}
+                              metaMap={accountMetaMap}
+                              showQuotaPools
+                            />
                           </td>
                           <td>
                             <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
@@ -321,14 +488,16 @@ export default function PersonalSharesPage() {
                     {shares.map((s) => (
                       <div key={s.id} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span className="table-primary text-break">
-                            {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
-                          </span>
+                          <span className="text-secondary">池：{s.pool_name}</span>
                           <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
                             {s.active ? '共享中' : '已停止'}
                           </span>
                         </div>
-                        <div className="text-secondary">池：{s.pool_name}</div>
+                        <AccountDisplay
+                          account={s}
+                          metaMap={accountMetaMap}
+                          showQuotaPools
+                        />
                         <div className="text-caption">
                           {formatDateTime(s.valid_from)} ~ {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
                         </div>
