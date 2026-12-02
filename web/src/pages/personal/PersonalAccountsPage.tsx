@@ -136,8 +136,8 @@ export default function PersonalAccountsPage() {
   const accountDisplayMap = buildAccountDisplayMap(accounts);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">账号与未知用量指定</h1>
           <p className="page-subtitle">
@@ -145,10 +145,9 @@ export default function PersonalAccountsPage() {
           </p>
         </div>
         <Button
-          size="xs"
           variant="default"
           loading={refreshing}
-          leftSection={<RefreshCw size={13} />}
+          leftSection={<RefreshCw size={15} />}
           onClick={() => void fetchData(true)}
         >
           刷新
@@ -164,16 +163,14 @@ export default function PersonalAccountsPage() {
           {/* Accounts List */}
           <section className="panel">
             <div className="panel-header">
-              <span style={{ fontWeight: 600, fontSize: 14 }}>已发现账号（{accounts.length}）</span>
-              <Button component={Link} to="/me/shares" size="xs" variant="default">
+              <h2 className="panel-title">已发现账号（{accounts.length}）</h2>
+              <Button component={Link} to="/me/shares" variant="default">
                 管理共享
               </Button>
             </div>
 
             {accounts.length === 0 ? (
-              <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-                尚未发现任何账号，等待客户端上报。
-              </div>
+              <div className="panel-empty">尚未发现任何账号，等待客户端上报。</div>
             ) : (
               <>
                 <div className="data-table-wrap desktop-only-table">
@@ -190,28 +187,25 @@ export default function PersonalAccountsPage() {
                     <tbody className="tabular-nums">
                       {accounts.map((a) => (
                         <tr key={a.id}>
-                          <td>
-                            <div style={{ fontWeight: 600 }}>
-                              {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
-                            </div>
+                          <td className="table-primary">
+                            {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
                           </td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
+                          <td className="nowrap">
                             {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
                           </td>
                           <td>{a.plan_tier || '—'}</td>
-                          <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                            <div>首：{formatDateTime(a.first_seen)}</div>
-                            <div style={{ color: 'var(--text-muted)' }}>近：{formatDateTime(a.last_seen)}</div>
+                          <td className="nowrap">
+                            <div className="mono">首：{formatDateTime(a.first_seen)}</div>
+                            <div className="table-meta mono">近：{formatDateTime(a.last_seen)}</div>
                           </td>
                           <td>
                             {a.active_shares.length > 0 ? (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              <div className="action-row">
                                 {a.active_shares.map((s) => (
                                   <Link
                                     key={s.share_id}
-                                    to={`/pool/${encodeURIComponent(s.pool_id)}`}
+                                    to={`/pools/${encodeURIComponent(s.pool_id)}`}
                                     className="status-pill accent"
-                                    style={{ textDecoration: 'none' }}
                                   >
                                     {s.pool_name}
                                   </Link>
@@ -228,42 +222,44 @@ export default function PersonalAccountsPage() {
                     </tbody>
                   </table>
                 </div>
-                <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                  {accounts.map((a) => (
-                    <div key={a.id} className="mobile-stack-item">
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>
-                          {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
-                        </strong>
-                        {a.active_shares.length > 0 ? (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                            {a.active_shares.map((s) => (
-                              <Link
-                                key={s.share_id}
-                                to={`/pool/${encodeURIComponent(s.pool_id)}`}
-                                className="status-pill accent"
-                                style={{ textDecoration: 'none' }}
-                              >
-                                {s.pool_name}
-                              </Link>
-                            ))}
-                          </div>
-                        ) : !a.ever_shared ? (
-                          <span className="status-pill delayed">新发现 · 未共享</span>
-                        ) : (
-                          <span className="status-pill neutral">未共享</span>
-                        )}
-                      </div>
-                      <div className="mobile-kv-grid">
-                        <div>
-                          {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
+
+                <div className="mobile-only-cards" style={{ padding: 12 }}>
+                  <div className="mobile-stack-list tabular-nums">
+                    {accounts.map((a) => (
+                      <div key={a.id} className="mobile-stack-item">
+                        <div className="mobile-stack-head">
+                          <span className="table-primary text-break">
+                            {formatAccountDisplay(a.key, accountDisplayMap, a.label)}
+                          </span>
+                          {a.active_shares.length > 0 ? (
+                            <div className="action-row">
+                              {a.active_shares.map((s) => (
+                                <Link
+                                  key={s.share_id}
+                                  to={`/pools/${encodeURIComponent(s.pool_id)}`}
+                                  className="status-pill accent"
+                                >
+                                  {s.pool_name}
+                                </Link>
+                              ))}
+                            </div>
+                          ) : !a.ever_shared ? (
+                            <span className="status-pill delayed">新发现 · 未共享</span>
+                          ) : (
+                            <span className="status-pill neutral">未共享</span>
+                          )}
                         </div>
-                        <div>档位：{a.plan_tier || '—'}</div>
-                        <div>首：{formatDateTime(a.first_seen)}</div>
-                        <div>近：{formatDateTime(a.last_seen)}</div>
+                        <div className="mobile-kv-grid">
+                          <div>
+                            {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
+                          </div>
+                          <div>档位：{a.plan_tier || '—'}</div>
+                          <div>首：{formatDateTime(a.first_seen)}</div>
+                          <div>近：{formatDateTime(a.last_seen)}</div>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
               </>
             )}
@@ -272,8 +268,8 @@ export default function PersonalAccountsPage() {
           {/* Unknown Usage Assignment */}
           <section className="panel">
             <div className="panel-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 14 }}>未知用量手动归属</span>
+              <div className="action-row">
+                <h2 className="panel-title">未知用量手动归属</h2>
                 {meProfile && (
                   <span
                     className={`status-pill ${meProfile.unknown_events_count > 0 ? 'delayed' : 'online'}`}
@@ -282,27 +278,19 @@ export default function PersonalAccountsPage() {
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                仅作用于 unknown 事件，标记为 manual；后续补报的同区间未知事件同样生效
+              <span className="text-caption">
+                仅作用于 unknown 事件并标记 manual；后续补报的同区间未知事件同样生效
               </span>
             </div>
 
-            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="panel-body-stack">
               {hosts.length === 0 || accounts.length === 0 ? (
                 <EmptyState
                   title="暂无法创建归属规则"
                   description="需要至少有一台已上报的主机和一个已知账号后，才能将未知用量指定给对应账号。"
                 />
               ) : (
-                <form
-                  onSubmit={handleAssignSubmit}
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-                    gap: 10,
-                    alignItems: 'end',
-                  }}
-                >
+                <form onSubmit={handleAssignSubmit} className="form-grid">
                   <Select
                     label="主机"
                     data={hosts.map((h) => ({ value: h.host_id, label: h.hostname || h.host_id }))}
@@ -345,9 +333,11 @@ export default function PersonalAccountsPage() {
                     value={toLocal}
                     onChange={(e) => setToLocal(e.currentTarget.value)}
                   />
-                  <Button type="submit" loading={submitting}>
-                    应用归属规则
-                  </Button>
+                  <div>
+                    <Button type="submit" loading={submitting} fullWidth>
+                      应用归属规则
+                    </Button>
+                  </div>
                 </form>
               )}
 
@@ -359,17 +349,12 @@ export default function PersonalAccountsPage() {
 
               {/* Existing assignments */}
               <div>
-                <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 8 }}>
-                  已有手动归属规则（{assignments.length}）
-                </div>
+                <div className="section-label">已有手动归属规则（{assignments.length}）</div>
                 {assignments.length === 0 ? (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>暂无手动归属规则。</div>
+                  <div className="text-muted">暂无手动归属规则。</div>
                 ) : (
                   <>
-                    <div
-                      className="data-table-wrap desktop-only-table"
-                      style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
-                    >
+                    <div className="data-table-wrap desktop-only-table data-table-framed">
                       <table className="data-table">
                         <thead>
                           <tr>
@@ -391,24 +376,23 @@ export default function PersonalAccountsPage() {
                             );
                             return (
                               <tr key={r.id}>
-                                <td className="mono" style={{ fontSize: 12 }}>
+                                <td className="mono">
                                   {hosts.find((h) => h.host_id === r.host_id)?.hostname || r.host_id}
                                 </td>
                                 <td>{clientLabel(r.client)}</td>
-                                <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                                <td className="nowrap mono">
                                   {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
                                 </td>
-                                <td style={{ fontWeight: 500 }}>{accLabel}</td>
-                                <td style={{ whiteSpace: 'nowrap', fontSize: 12.5, color: 'var(--text-muted)' }}>
+                                <td className="table-primary">{accLabel}</td>
+                                <td className="nowrap mono text-caption">
                                   {formatDateTime(r.created_at)}
                                 </td>
                                 <td className="right">
                                   <Button
-                                    size="xs"
                                     variant="subtle"
                                     color="red"
                                     loading={deletingId === r.id}
-                                    leftSection={<Trash2 size={13} />}
+                                    leftSection={<Trash2 size={15} />}
                                     onClick={() => void handleDeleteAssignment(r.id)}
                                   >
                                     删除并还原
@@ -420,10 +404,8 @@ export default function PersonalAccountsPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div
-                      className="mobile-only-cards mobile-stack-list tabular-nums"
-                      style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
-                    >
+
+                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
                       {assignments.map((r) => {
                         const matchedAcc = accounts.find((a) => a.id === r.account_id);
                         const accLabel = formatAccountDisplay(
@@ -433,10 +415,9 @@ export default function PersonalAccountsPage() {
                         );
                         return (
                           <div key={r.id} className="mobile-stack-item">
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
-                              <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>{accLabel}</strong>
+                            <div className="mobile-stack-head">
+                              <span className="table-primary text-break">{accLabel}</span>
                               <Button
-                                size="xs"
                                 variant="subtle"
                                 color="red"
                                 loading={deletingId === r.id}
@@ -445,10 +426,10 @@ export default function PersonalAccountsPage() {
                                 删除
                               </Button>
                             </div>
-                            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                            <div className="text-secondary">
                               {hosts.find((h) => h.host_id === r.host_id)?.hostname || r.host_id} · {clientLabel(r.client)}
                             </div>
-                            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            <div className="text-caption mono">
                               {formatDateTime(r.valid_from)} ~ {formatDateTime(r.valid_to)}
                             </div>
                           </div>

@@ -75,7 +75,7 @@ export default function SiteAdminLayout() {
 
   if (checking) {
     return (
-      <div style={{ maxWidth: 680, margin: '40px auto', padding: '0 16px' }}>
+      <div className="centered-card-wrap" style={{ maxWidth: 680 }}>
         <PanelSkeleton rows={4} />
       </div>
     );
@@ -83,60 +83,54 @@ export default function SiteAdminLayout() {
 
   if (!authenticated) {
     return (
-      <div style={{ minHeight: '100vh', background: 'var(--bg-canvas)' }}>
+      <div className="app-shell">
         <header className="app-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="topbar-left">
             <Button
               component={Link}
               to="/"
-              size="xs"
               variant="subtle"
               color="gray"
-              leftSection={<ArrowLeft size={13} />}
-              style={{ color: 'var(--text-secondary)' }}
+              leftSection={<ArrowLeft size={15} />}
             >
-              返回入口
+              返回首页
             </Button>
-            <span style={{ color: 'var(--border-strong)' }}>/</span>
-            <Shield size={15} style={{ color: 'var(--accent-text)' }} />
-            <span style={{ fontWeight: 600, fontSize: 14 }}>站点管理登录</span>
+            <span className="topbar-divider">/</span>
+            <Shield size={17} style={{ color: 'var(--accent-text)' }} />
+            <span className="topbar-context">站点管理登录</span>
           </div>
           <ActionIcon
             variant="subtle"
             color="gray"
-            size="sm"
             aria-label="切换主题"
             onClick={() => setColorScheme(colorScheme === 'dark' ? 'light' : 'dark')}
           >
-            {colorScheme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            {colorScheme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
           </ActionIcon>
         </header>
 
-        <main style={{ maxWidth: 420, margin: '56px auto', padding: '0 16px' }}>
-          <section className="panel">
+        <main className="centered-card-wrap" style={{ maxWidth: 460 }}>
+          <section className="auth-card">
             <div className="panel-header">
-              <span style={{ fontWeight: 600, fontSize: 14 }}>站点管理员认证</span>
+              <h1 className="panel-title">站点管理员认证</h1>
               <span className="status-pill neutral">独立会话</span>
             </div>
-            <form
-              className="panel-body"
-              onSubmit={handleLogin}
-              style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
-            >
+            <form className="auth-card-body" onSubmit={handleLogin}>
               <PasswordInput
+                size="md"
                 label="管理员密码"
-                description="与服务端 config.yaml 中的 admin.password 校验；站点管理与池管理是两个独立角色"
+                description="与服务端 config.yaml 中的 admin.password 校验；站点管理与拼车池所有者是两个独立角色"
                 placeholder="输入站点管理员密码"
                 value={password}
                 onChange={(e) => setPassword(e.currentTarget.value)}
                 autoFocus
               />
               {loginError && (
-                <div className="notice-bar error" role="alert" style={{ padding: '7px 10px', fontSize: 12.5 }}>
+                <div className="notice-bar error" role="alert">
                   {loginError}
                 </div>
               )}
-              <Button type="submit" loading={loginBusy} fullWidth>
+              <Button type="submit" size="md" loading={loginBusy} fullWidth>
                 登录站点管理
               </Button>
             </form>
@@ -147,15 +141,15 @@ export default function SiteAdminLayout() {
   }
 
   const navItems: NavItem[] = [
-    { to: '/site-admin', label: '概览与开关', icon: <Sliders size={15} />, end: true },
-    { to: '/site-admin/prices', label: '价格表', icon: <DollarSign size={15} /> },
-    { to: '/site-admin/spaces', label: '空间与拼车池', icon: <Layers size={15} /> },
+    { to: '/site-admin', label: '概览与开关', icon: <Sliders size={17} />, end: true },
+    { to: '/site-admin/prices', label: '价格表', icon: <DollarSign size={17} /> },
+    { to: '/site-admin/spaces', label: '空间与拼车池', icon: <Layers size={17} /> },
   ];
 
   return (
     <AppShellLayout
       spaceLabel="站点管理"
-      spaceKind="site-admin"
+      sectionTitle="站点管理"
       navItems={navItems}
       onLogout={handleLogout}
     >

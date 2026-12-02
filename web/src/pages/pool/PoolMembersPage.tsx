@@ -90,11 +90,11 @@ export default function PoolMembersPage() {
     });
   }, [hosts, filters]);
 
-  const base = `/pool/${encodeURIComponent(poolId)}`;
+  const base = `/pools/${encodeURIComponent(poolId)}`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">{poolInfo.name} · 成员与主机</h1>
           <p className="page-subtitle">
@@ -102,10 +102,9 @@ export default function PoolMembersPage() {
           </p>
         </div>
         <Button
-          size="xs"
           variant="default"
           loading={refreshing}
-          leftSection={<RefreshCw size={13} />}
+          leftSection={<RefreshCw size={15} />}
           onClick={() => void fetchData(true)}
         >
           刷新
@@ -121,15 +120,11 @@ export default function PoolMembersPage() {
           {/* Members Section */}
           <section className="panel">
             <div className="panel-header">
-              <span style={{ fontWeight: 600, fontSize: 14 }}>池成员（{members.length}）</span>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                点击成员可前往总览查看其共享用量
-              </span>
+              <h2 className="panel-title">池成员（{members.length}）</h2>
+              <span className="text-caption">点击成员可前往概览查看其共享用量</span>
             </div>
             {members.length === 0 ? (
-              <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-                暂无成员加入此拼车池
-              </div>
+              <div className="panel-empty">暂无成员加入此拼车池</div>
             ) : (
               <>
                 <div className="desktop-only-table data-table-wrap">
@@ -151,27 +146,22 @@ export default function PoolMembersPage() {
                         return (
                           <tr key={m.user_id}>
                             <td>
-                              <Link
-                                to={`${base}?member_id=${encodeURIComponent(m.user_id)}`}
-                                style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: 7,
-                                  fontWeight: 600,
-                                  color: 'var(--text-primary)',
-                                  textDecoration: 'none',
-                                }}
-                              >
-                                <span
-                                  style={{
-                                    width: 9,
-                                    height: 9,
-                                    borderRadius: 2,
-                                    background: getMemberColor(m.user_id),
-                                  }}
-                                />
-                                {m.nickname}
-                              </Link>
+                              <div className="action-row">
+                                <Link
+                                  to={`${base}?member_id=${encodeURIComponent(m.user_id)}`}
+                                  className="action-row table-primary"
+                                  style={{ textDecoration: 'none' }}
+                                >
+                                  <span
+                                    className="member-swatch"
+                                    style={{ background: getMemberColor(m.user_id) }}
+                                  />
+                                  <span>{m.nickname}</span>
+                                </Link>
+                                {poolInfo.owner_user_id && m.user_id === poolInfo.owner_user_id && (
+                                  <span className="status-pill accent">所有者</span>
+                                )}
+                              </div>
                             </td>
                             <td>
                               <span className={`status-pill ${m.active ? 'online' : 'neutral'}`}>
@@ -179,24 +169,24 @@ export default function PoolMembersPage() {
                               </span>
                             </td>
                             <td className="right">{formatInt(m.active_share_count)}</td>
-                            <td style={{ whiteSpace: 'nowrap' }}>
+                            <td className="nowrap">
                               <div>{m.last_shared_event_at ? formatRelativeTime(m.last_shared_event_at) : '暂无'}</div>
-                              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                              <div className="table-meta mono">
                                 {m.last_shared_event_at ? formatDateTime(m.last_shared_event_at) : '—'}
                               </div>
                             </td>
-                            <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                              <div>入：{formatDateTime(m.joined_at)}</div>
+                            <td className="nowrap">
+                              <div className="mono">入：{formatDateTime(m.joined_at)}</div>
                               {m.left_at && (
-                                <div style={{ color: 'var(--text-muted)' }}>退：{formatDateTime(m.left_at)}</div>
+                                <div className="table-meta mono">退：{formatDateTime(m.left_at)}</div>
                               )}
                             </td>
-                            <td className="right" style={{ fontWeight: 600 }}>
+                            <td className="right text-strong">
                               {formatTokens(m.usage.total_tokens)}
                             </td>
                             <td className="right">
                               <div>{c.text}</div>
-                              {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                              {c.note && <div className="table-meta">{c.note}</div>}
                             </td>
                           </tr>
                         );
@@ -205,34 +195,29 @@ export default function PoolMembersPage() {
                   </table>
                 </div>
 
-                <div className="mobile-only-cards" style={{ padding: 10 }}>
+                <div className="mobile-only-cards" style={{ padding: 12 }}>
                   <div className="mobile-stack-list tabular-nums">
                     {members.map((m) => {
                       const c = formatUsageCost(m.usage);
                       return (
                         <div key={m.user_id} className="mobile-stack-item">
                           <div className="mobile-stack-head">
-                            <Link
-                              to={`${base}?member_id=${encodeURIComponent(m.user_id)}`}
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 6,
-                                fontWeight: 600,
-                                color: 'var(--text-primary)',
-                                textDecoration: 'none',
-                              }}
-                            >
-                              <span
-                                style={{
-                                  width: 9,
-                                  height: 9,
-                                  borderRadius: 2,
-                                  background: getMemberColor(m.user_id),
-                                }}
-                              />
-                              {m.nickname}
-                            </Link>
+                            <div className="action-row">
+                              <Link
+                                to={`${base}?member_id=${encodeURIComponent(m.user_id)}`}
+                                className="action-row table-primary"
+                                style={{ textDecoration: 'none' }}
+                              >
+                                <span
+                                  className="member-swatch"
+                                  style={{ background: getMemberColor(m.user_id) }}
+                                />
+                                <span>{m.nickname}</span>
+                              </Link>
+                              {poolInfo.owner_user_id && m.user_id === poolInfo.owner_user_id && (
+                                <span className="status-pill accent">所有者</span>
+                              )}
+                            </div>
                             <span className={`status-pill ${m.active ? 'online' : 'neutral'}`}>
                               {m.active ? '活跃' : '已退出'}
                             </span>
@@ -240,11 +225,11 @@ export default function PoolMembersPage() {
                           <div className="mobile-kv-grid">
                             <div>
                               <span className="mobile-kv-label">折算费用:</span>
-                              <strong>{c.text}</strong>
+                              <strong className="mono">{c.text}</strong>
                             </div>
                             <div>
                               <span className="mobile-kv-label">总 Token:</span>
-                              {formatTokens(m.usage.total_tokens)}
+                              <span className="mono">{formatTokens(m.usage.total_tokens)}</span>
                             </div>
                             <div>
                               <span className="mobile-kv-label">最后共享用量:</span>
@@ -252,7 +237,7 @@ export default function PoolMembersPage() {
                             </div>
                             <div>
                               <span className="mobile-kv-label">共享账号:</span>
-                              {formatInt(m.active_share_count)} 个
+                              <span className="mono">{formatInt(m.active_share_count)}</span> 个
                             </div>
                           </div>
                         </div>
@@ -276,7 +261,7 @@ export default function PoolMembersPage() {
               ]}
               value={filters.status}
               onChange={(v) => setFilters({ status: v ?? '' })}
-              style={{ width: 125 }}
+              style={{ width: 145, maxWidth: '100%' }}
               allowDeselect={false}
             />
             <Select
@@ -287,7 +272,7 @@ export default function PoolMembersPage() {
               ]}
               value={filters.member_id}
               onChange={(v) => setFilters({ member_id: v ?? '' })}
-              style={{ width: 140 }}
+              style={{ width: 165, maxWidth: '100%' }}
               allowDeselect={false}
             />
             <KeywordFilterInput
@@ -295,16 +280,10 @@ export default function PoolMembersPage() {
               placeholder="主机名 / host_id / 成员"
               value={filters.q}
               onCommit={(v) => setFilters({ q: v })}
-              width={210}
+              width={230}
             />
             {hasActiveFilters && (
-              <Button
-                size="xs"
-                variant="subtle"
-                color="gray"
-                leftSection={<X size={13} />}
-                onClick={clearFilters}
-              >
+              <Button variant="subtle" color="gray" leftSection={<X size={15} />} onClick={clearFilters}>
                 清除筛选
               </Button>
             )}
@@ -318,7 +297,7 @@ export default function PoolMembersPage() {
           ) : (
             <section className="panel">
               <div className="panel-header">
-                <span style={{ fontWeight: 600, fontSize: 14 }}>共享主机状态（{filteredHosts.length}）</span>
+                <h2 className="panel-title">共享主机状态（{filteredHosts.length}）</h2>
               </div>
 
               <div className="desktop-only-table data-table-wrap">
@@ -338,24 +317,20 @@ export default function PoolMembersPage() {
                     {filteredHosts.map((h) => (
                       <tr key={`${h.user_id}:${h.host_id}`}>
                         <td>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
+                          <span className="action-row table-primary">
                             <span
-                              style={{
-                                width: 8,
-                                height: 8,
-                                borderRadius: 2,
-                                background: getMemberColor(h.user_id),
-                              }}
+                              className="member-swatch"
+                              style={{ background: getMemberColor(h.user_id) }}
                             />
-                            {h.nickname}
+                            <span>{h.nickname}</span>
                           </span>
                         </td>
                         <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                            <span style={{ fontWeight: 600 }}>{h.hostname || h.host_id}</span>
+                          <div className="action-row">
+                            <span className="table-primary">{h.hostname || h.host_id}</span>
                             {h.duplicate_host && <span className="status-pill delayed">重复 host_id</span>}
                           </div>
-                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          <div className="table-meta mono">
                             {h.host_id} · {h.os}/{h.arch}
                           </div>
                         </td>
@@ -365,27 +340,21 @@ export default function PoolMembersPage() {
                             {onlineStatusLabel(h.online_status)}
                           </span>
                         </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
+                        <td className="nowrap">
                           <div>{formatRelativeTime(h.last_heartbeat)}</div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {formatDateTime(h.last_heartbeat, true)}
-                          </div>
+                          <div className="table-meta mono">{formatDateTime(h.last_heartbeat, true)}</div>
                         </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
+                        <td className="nowrap">
                           <div>{formatRelativeTime(h.last_shared_event_at)}</div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {formatDateTime(h.last_shared_event_at, true)}
-                          </div>
+                          <div className="table-meta mono">{formatDateTime(h.last_shared_event_at, true)}</div>
                         </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          <div className="mono" style={{ fontSize: 12.5 }}>
+                        <td className="nowrap">
+                          <div className="mono">
                             {h.agent_version || '—'} ({h.channel || 'stable'})
                           </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            升级：{h.update_status || 'ok'}
-                          </div>
+                          <div className="table-meta">升级：{h.update_status || 'ok'}</div>
                         </td>
-                        <td style={{ whiteSpace: 'nowrap' }}>
+                        <td className="nowrap">
                           <span className={h.clock_skew_warning ? 'status-pill delayed' : 'mono'}>
                             {formatClockOffset(h.clock_offset)}
                           </span>
@@ -396,19 +365,15 @@ export default function PoolMembersPage() {
                 </table>
               </div>
 
-              <div className="mobile-only-cards" style={{ padding: 10 }}>
+              <div className="mobile-only-cards" style={{ padding: 12 }}>
                 <div className="mobile-stack-list tabular-nums">
                   {filteredHosts.map((h) => (
                     <div key={`${h.user_id}:${h.host_id}`} className="mobile-stack-item">
                       <div className="mobile-stack-head">
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                        <div className="action-row table-primary">
                           <span
-                            style={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: 2,
-                              background: getMemberColor(h.user_id),
-                            }}
+                            className="member-swatch"
+                            style={{ background: getMemberColor(h.user_id) }}
                           />
                           <span>{h.nickname} / {h.hostname || h.host_id}</span>
                         </div>

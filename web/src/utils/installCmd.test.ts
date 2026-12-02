@@ -4,6 +4,7 @@ import {
   buildAgentInstallPrompt,
   buildDirectBinaryInstallCommand,
   buildOneLineInstallCommand,
+  detectDefaultOs,
 } from './installCmd';
 
 describe('install command generation aligned with scripts/install.sh & install.ps1', () => {
@@ -107,5 +108,13 @@ describe('install command generation aligned with scripts/install.sh & install.p
     );
     const existing = buildAgentInstallPrompt({ ...base, mode: 'invite_existing' });
     expect(existing).toContain('个人 KEY <你的个人KEY>，拼车 KEY <拼车KEY>，昵称 <池内昵称>');
+  });
+
+  it('detects default OS from navigator hints (Windows vs macOS/Linux)', () => {
+    expect(detectDefaultOs({ platform: 'Win32', userAgent: 'Mozilla/5.0 (Windows NT 10.0)' })).toBe('windows');
+    expect(detectDefaultOs({ userAgentData: { platform: 'Windows' } })).toBe('windows');
+    expect(detectDefaultOs({ platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh)' })).toBe('unix');
+    expect(detectDefaultOs({ platform: 'Linux x86_64', userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' })).toBe('unix');
+    expect(detectDefaultOs(null)).toBe('unix');
   });
 });

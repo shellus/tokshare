@@ -214,19 +214,19 @@ export default function SiteAdminPricesPage() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">站点价格表（USD / 1M Tokens）</h1>
           <p className="page-subtitle">
             金额不落库，所有查询均按事件时刻生效的单价动态计算；站点覆盖规则优先级高于内置官方列表价。
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button size="xs" leftSection={<Plus size={13} />} onClick={openCreate}>
+        <div className="action-row">
+          <Button leftSection={<Plus size={15} />} onClick={openCreate}>
             新增覆盖规则
           </Button>
-          <Button size="xs" variant="default" leftSection={<RefreshCw size={13} />} onClick={() => void load()}>
+          <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={() => void load()}>
             刷新
           </Button>
         </div>
@@ -239,10 +239,9 @@ export default function SiteAdminPricesPage() {
       )}
 
       <div className="filter-bar">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>列表视图</span>
+        <div>
+          <span className="filter-field-label">列表视图</span>
           <SegmentedControl
-            size="xs"
             value={filters.tab}
             onChange={(v) => setFilters({ tab: v })}
             data={[
@@ -256,16 +255,10 @@ export default function SiteAdminPricesPage() {
           placeholder="例如 claude-sonnet / gemini / openai"
           value={filters.q}
           onCommit={(v) => setFilters({ q: v })}
-          width={240}
+          width={260}
         />
         {hasActiveFilters && (
-          <Button
-            size="xs"
-            variant="subtle"
-            color="gray"
-            leftSection={<X size={13} />}
-            onClick={clearFilters}
-          >
+          <Button variant="subtle" color="gray" leftSection={<X size={15} />} onClick={clearFilters}>
             清除筛选
           </Button>
         )}
@@ -282,7 +275,7 @@ export default function SiteAdminPricesPage() {
             description="系统已内置全部官方列表价（可切换到「内置官方价」查看并一键创建覆盖）。"
             action={
               prices.length === 0 ? (
-                <Button size="xs" leftSection={<Plus size={13} />} onClick={openCreate}>
+                <Button leftSection={<Plus size={15} />} onClick={openCreate}>
                   新增覆盖规则
                 </Button>
               ) : undefined
@@ -305,58 +298,44 @@ export default function SiteAdminPricesPage() {
                     <th className="right">操作</th>
                   </tr>
                 </thead>
-                <tbody className="tabular-nums">
+                <tbody>
                   {filteredOverrides.map((p) => (
                     <tr key={p.id}>
                       <td>
-                        <div className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>
-                          {p.model_pattern}
-                        </div>
-                        {p.note && (
-                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{p.note}</div>
-                        )}
+                        <div className="mono table-primary">{p.model_pattern}</div>
+                        {p.note && <div className="table-meta">{p.note}</div>}
                       </td>
                       <td>{p.provider ? providerLabel(p.provider) : '—'}</td>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                        <div>{toDateInputValue(p.effective_from)}</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          更新 {formatDateTime(p.updated_at)}
-                        </div>
+                      <td className="nowrap">
+                        <div className="mono">{toDateInputValue(p.effective_from)}</div>
+                        <div className="table-meta mono">更新 {formatDateTime(p.updated_at)}</div>
                       </td>
                       <td className="right">${p.input_per_mtok}</td>
                       <td className="right">${p.cache_read_per_mtok}</td>
                       <td className="right">
                         ${p.cache_write_5m_per_mtok} / ${p.cache_write_1h_per_mtok}
                       </td>
-                      <td className="right" style={{ fontWeight: 600 }}>
-                        ${p.output_per_mtok}
-                      </td>
-                      <td style={{ fontSize: 12 }}>
+                      <td className="right text-strong">${p.output_per_mtok}</td>
+                      <td className="text-caption mono">
                         {p.long_context_threshold > 0 ? (
                           <div>
                             &gt; {formatInt(p.long_context_threshold)}：In ${p.long_input_per_mtok} / Out $
                             {p.long_output_per_mtok}
                           </div>
                         ) : (
-                          <span style={{ color: 'var(--text-muted)' }}>无</span>
+                          '无'
                         )}
                       </td>
-                      <td className="right" style={{ whiteSpace: 'nowrap' }}>
-                        <div style={{ display: 'inline-flex', gap: 4 }}>
-                          <Button
-                            size="xs"
-                            variant="subtle"
-                            leftSection={<Pencil size={12} />}
-                            onClick={() => openEdit(p)}
-                          >
+                      <td className="right nowrap">
+                        <div className="action-row" style={{ justifyContent: 'flex-end' }}>
+                          <Button variant="subtle" leftSection={<Pencil size={14} />} onClick={() => openEdit(p)}>
                             编辑
                           </Button>
                           <Button
-                            size="xs"
                             variant="subtle"
                             color="red"
                             loading={deletingId === p.id}
-                            leftSection={<Trash2 size={12} />}
+                            leftSection={<Trash2 size={14} />}
                             onClick={() => void handleDelete(p.id)}
                           >
                             删除
@@ -369,23 +348,29 @@ export default function SiteAdminPricesPage() {
               </table>
             </div>
 
-            <div className="mobile-only-cards" style={{ padding: 10 }}>
+            <div className="mobile-only-cards" style={{ padding: 12 }}>
               <div className="mobile-stack-list tabular-nums">
                 {filteredOverrides.map((p) => (
                   <div key={p.id} className="mobile-stack-item">
                     <div className="mobile-stack-head">
-                      <span className="mono" style={{ fontWeight: 600 }}>{p.model_pattern}</span>
-                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                        {toDateInputValue(p.effective_from)}
-                      </span>
+                      <span className="mono table-primary text-break">{p.model_pattern}</span>
+                      <span className="text-caption mono">{toDateInputValue(p.effective_from)}</span>
                     </div>
                     <div className="mobile-kv-grid">
-                      <div><span className="mobile-kv-label">In/Out:</span>${p.input_per_mtok} / <strong>${p.output_per_mtok}</strong></div>
-                      <div><span className="mobile-kv-label">Cache R:</span>${p.cache_read_per_mtok}</div>
+                      <div>
+                        <span className="mobile-kv-label">In/Out:</span>
+                        <span className="mono">
+                          ${p.input_per_mtok} / <strong>${p.output_per_mtok}</strong>
+                        </span>
+                      </div>
+                      <div>
+                        <span className="mobile-kv-label">Cache R:</span>
+                        <span className="mono">${p.cache_read_per_mtok}</span>
+                      </div>
                     </div>
-                    <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-                      <Button size="xs" variant="subtle" onClick={() => openEdit(p)}>编辑</Button>
-                      <Button size="xs" variant="subtle" color="red" loading={deletingId === p.id} onClick={() => void handleDelete(p.id)}>删除</Button>
+                    <div className="action-row" style={{ justifyContent: 'flex-end' }}>
+                      <Button variant="subtle" onClick={() => openEdit(p)}>编辑</Button>
+                      <Button variant="subtle" color="red" loading={deletingId === p.id} onClick={() => void handleDelete(p.id)}>删除</Button>
                     </div>
                   </div>
                 ))}
@@ -398,8 +383,8 @@ export default function SiteAdminPricesPage() {
       ) : (
         <section className="panel">
           <div className="panel-header">
-            <span style={{ fontWeight: 600, fontSize: 14 }}>内置官方列表价（只读，{filteredBuiltin.length} 条）</span>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>可点右侧「覆盖」生成同模型站点覆盖规则</span>
+            <h2 className="panel-title">内置官方列表价（只读，{filteredBuiltin.length} 条）</h2>
+            <span className="text-caption">可点右侧「覆盖」生成同模型站点覆盖规则</span>
           </div>
 
           <div className="desktop-only-table data-table-wrap">
@@ -417,34 +402,33 @@ export default function SiteAdminPricesPage() {
                   <th className="right">操作</th>
                 </tr>
               </thead>
-              <tbody className="tabular-nums">
+              <tbody>
                 {filteredBuiltin.map((b, idx) => (
                   <tr key={`${b.model}-${b.effective_from}-${idx}`}>
                     <td>
-                      <div className="mono" style={{ fontWeight: 600, fontSize: 12.5 }}>{b.model}</div>
-                      {b.note && <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{b.note}</div>}
+                      <div className="mono table-primary">{b.model}</div>
+                      {b.note && <div className="table-meta">{b.note}</div>}
                     </td>
                     <td>{b.provider ? providerLabel(b.provider) : '—'}</td>
-                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>{toDateInputValue(b.effective_from)}</td>
+                    <td className="nowrap mono">{toDateInputValue(b.effective_from)}</td>
                     <td className="right">${b.rates.input}</td>
                     <td className="right">${b.rates.cache_read}</td>
                     <td className="right">${b.rates.cache_write_5m} / ${b.rates.cache_write_1h}</td>
-                    <td className="right" style={{ fontWeight: 600 }}>${b.rates.output}</td>
-                    <td style={{ fontSize: 12 }}>
+                    <td className="right text-strong">${b.rates.output}</td>
+                    <td className="text-caption mono">
                       {b.long_context && b.long_context.threshold_tokens > 0 ? (
                         <div>
                           &gt; {formatInt(b.long_context.threshold_tokens)}：In ${b.long_context.rates.input} / Out $
                           {b.long_context.rates.output}
                         </div>
                       ) : (
-                        <span style={{ color: 'var(--text-muted)' }}>无</span>
+                        '无'
                       )}
                     </td>
                     <td className="right">
                       <Button
-                        size="xs"
                         variant="subtle"
-                        leftSection={<CopyPlus size={12} />}
+                        leftSection={<CopyPlus size={14} />}
                         onClick={() => openOverrideFromBuiltin(b)}
                       >
                         覆盖
@@ -456,17 +440,25 @@ export default function SiteAdminPricesPage() {
             </table>
           </div>
 
-          <div className="mobile-only-cards" style={{ padding: 10 }}>
+          <div className="mobile-only-cards" style={{ padding: 12 }}>
             <div className="mobile-stack-list tabular-nums">
               {filteredBuiltin.map((b, idx) => (
                 <div key={`${b.model}-${b.effective_from}-${idx}`} className="mobile-stack-item">
                   <div className="mobile-stack-head">
-                    <span className="mono" style={{ fontWeight: 600 }}>{b.model}</span>
-                    <Button size="xs" variant="subtle" onClick={() => openOverrideFromBuiltin(b)}>覆盖</Button>
+                    <span className="mono table-primary text-break">{b.model}</span>
+                    <Button variant="subtle" onClick={() => openOverrideFromBuiltin(b)}>覆盖</Button>
                   </div>
                   <div className="mobile-kv-grid">
-                    <div><span className="mobile-kv-label">In/Out:</span>${b.rates.input} / <strong>${b.rates.output}</strong></div>
-                    <div><span className="mobile-kv-label">Cache R:</span>${b.rates.cache_read}</div>
+                    <div>
+                      <span className="mobile-kv-label">In/Out:</span>
+                      <span className="mono">
+                        ${b.rates.input} / <strong>${b.rates.output}</strong>
+                      </span>
+                    </div>
+                    <div>
+                      <span className="mobile-kv-label">Cache R:</span>
+                      <span className="mono">${b.rates.cache_read}</span>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -481,8 +473,8 @@ export default function SiteAdminPricesPage() {
         title={editingId !== null ? '编辑站点价格覆盖规则' : '新增站点价格覆盖规则'}
         size="lg"
       >
-        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+        <form onSubmit={handleSave} className="form-stack">
+          <div className="form-grid">
             <TextInput
               label="模型名或通配模式"
               placeholder="例如 claude-sonnet-4-5 或 gemini-2.5-pro*"
@@ -511,10 +503,8 @@ export default function SiteAdminPricesPage() {
             />
           </div>
 
-          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-            标准单价（USD / 1M Tokens，Reasoning 不单独计价）
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+          <div className="section-label">标准单价（USD / 1M Tokens，Reasoning 不单独计价）</div>
+          <div className="form-grid-compact">
             <NumberInput label="Input" value={form.input_per_mtok} onChange={setNum('input_per_mtok')} min={0} decimalScale={4} />
             <NumberInput label="Cache Read" value={form.cache_read_per_mtok} onChange={setNum('cache_read_per_mtok')} min={0} decimalScale={4} />
             <NumberInput label="Cache Write 5m" value={form.cache_write_5m_per_mtok} onChange={setNum('cache_write_5m_per_mtok')} min={0} decimalScale={4} />
@@ -522,10 +512,8 @@ export default function SiteAdminPricesPage() {
             <NumberInput label="Output" value={form.output_per_mtok} onChange={setNum('output_per_mtok')} min={0} decimalScale={4} />
           </div>
 
-          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginTop: 4 }}>
-            长上下文阶梯（可选，阈值填 0 表示不启用）
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8 }}>
+          <div className="section-label">长上下文阶梯（可选，阈值填 0 表示不启用）</div>
+          <div className="form-grid-compact">
             <NumberInput label="阈值 Tokens" value={form.long_context_threshold} onChange={setNum('long_context_threshold')} min={0} />
             <NumberInput label="长 Input" value={form.long_input_per_mtok} onChange={setNum('long_input_per_mtok')} min={0} decimalScale={4} />
             <NumberInput label="长 Cache Read" value={form.long_cache_read_per_mtok} onChange={setNum('long_cache_read_per_mtok')} min={0} decimalScale={4} />
@@ -534,7 +522,7 @@ export default function SiteAdminPricesPage() {
             <NumberInput label="长 Output" value={form.long_output_per_mtok} onChange={setNum('long_output_per_mtok')} min={0} decimalScale={4} />
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
+          <div className="form-grid">
             <TextInput
               label="官方价格来源链接（可选）"
               placeholder="https://..."
@@ -549,7 +537,7 @@ export default function SiteAdminPricesPage() {
             />
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+          <div className="action-row" style={{ justifyContent: 'flex-end', marginTop: 4 }}>
             <Button variant="default" onClick={() => setModalOpen(false)}>
               取消
             </Button>

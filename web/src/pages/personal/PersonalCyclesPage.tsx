@@ -91,17 +91,16 @@ export default function PersonalCyclesPage() {
   const accountDisplayMap = useMemo(() => buildAccountDisplayMap(accounts), [accounts]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">个人配额周期</h1>
           <p className="page-subtitle">
-            个人空间周期仅展示官方已用百分比与本人用量，不计算多人份额与未上报缺口。
+            个人空间周期展示官方已用百分比与本人用量，不计算多人份额与未上报缺口。
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="action-row">
           <SegmentedControl
-            size="xs"
             value={filters.range}
             onChange={(v) => setFilters({ range: v })}
             data={[
@@ -112,10 +111,9 @@ export default function PersonalCyclesPage() {
             ]}
           />
           <Button
-            size="xs"
             variant="default"
             loading={refreshing}
-            leftSection={<RefreshCw size={13} />}
+            leftSection={<RefreshCw size={15} />}
             onClick={() => void fetchData(true)}
           >
             刷新
@@ -128,7 +126,7 @@ export default function PersonalCyclesPage() {
       {loading && !cyclesData ? (
         <PanelSkeleton rows={5} />
       ) : cyclesData ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="page-stack">
           {cyclesData.cycles.length === 0 &&
           (!cyclesData.natural_windows || cyclesData.natural_windows.length === 0) ? (
             <EmptyState
@@ -148,13 +146,11 @@ export default function PersonalCyclesPage() {
                 return (
                   <section key={cyc.id} className="panel">
                     <div className="panel-header">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <span style={{ fontWeight: 600, fontSize: 14 }}>{groupLabel}</span>
+                      <div className="action-row">
+                        <h2 className="panel-title">{groupLabel}</h2>
                         <span className="status-pill neutral mono">{cyc.quota_pool}</span>
                         {cyc.provider && (
-                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                            {providerLabel(cyc.provider)}
-                          </span>
+                          <span className="text-caption">{providerLabel(cyc.provider)}</span>
                         )}
                         {cyc.plan_tier && <span className="status-pill accent">{cyc.plan_tier}</span>}
                         <span
@@ -176,40 +172,31 @@ export default function PersonalCyclesPage() {
                           </span>
                         )}
                       </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }} className="tabular-nums">
+                      <div className="text-caption mono">
                         {formatDateTime(cyc.starts_at)} ~ {formatDateTime(cyc.ends_at)} · 重置于{' '}
                         {formatRelativeTime(cyc.reset_at)}
                       </div>
                     </div>
 
-                    <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div className="panel-body-stack">
                       <CycleShareBar cycle={cyc} mode="personal" />
 
-                      <div
-                        style={{
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: '6px 20px',
-                          fontSize: 13,
-                          color: 'var(--text-secondary)',
-                          paddingTop: 8,
-                          borderTop: '1px solid var(--border-subtle)',
-                        }}
-                        className="tabular-nums"
-                      >
+                      <div className="setting-row-divider action-row text-secondary tabular-nums" style={{ gap: '8px 24px' }}>
                         <span>
                           本人折算美元：
-                          <strong style={{ color: 'var(--text-primary)' }}>
+                          <strong className="mono text-strong">
                             {formatUSD(cyc.reported_usd, true)}
                           </strong>
                         </span>
                         <span>
                           本人总 Token：
-                          <strong style={{ color: 'var(--text-primary)' }}>
+                          <strong className="mono text-strong">
                             {formatTokens(tokensTotal(cyc.tokens))}
                           </strong>
                         </span>
-                        <span>事件数：{formatInt(cyc.event_count)}</span>
+                        <span>
+                          事件数：<span className="mono">{formatInt(cyc.event_count)}</span>
+                        </span>
                         {cyc.before_earliest_price && (
                           <span className="status-pill delayed">
                             含早于最早价格表日期的事件（按最早已知价折算）
@@ -218,35 +205,29 @@ export default function PersonalCyclesPage() {
                       </div>
 
                       {cyc.post_exhaustion && (
-                        <div className="notice-bar warn" style={{ fontSize: 12.5 }}>
+                        <div className="notice-bar warn">
                           <span>
                             额度耗尽后用量（≥99.5% 之后）：
-                            {formatTokens(tokensTotal(cyc.post_exhaustion.tokens))} Token，折算{' '}
-                            {formatUSD(cyc.post_exhaustion.usd, true)}（
-                            {formatInt(cyc.post_exhaustion.event_count)} 条事件）
+                            <span className="mono">{formatTokens(tokensTotal(cyc.post_exhaustion.tokens))}</span> Token，折算{' '}
+                            <span className="mono">{formatUSD(cyc.post_exhaustion.usd, true)}</span>（
+                            <span className="mono">{formatInt(cyc.post_exhaustion.event_count)}</span> 条事件）
                           </span>
                         </div>
                       )}
 
                       {(unpriced.length > 0 || unmatched.length > 0) && (
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                            gap: 8,
-                            fontSize: 12,
-                          }}
-                          className="tabular-nums"
-                        >
+                        <div className="form-grid">
                           {unpriced.length > 0 && (
-                            <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 5, padding: 8 }}>
-                              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                            <div className="inset-box form-stack" style={{ gap: 8 }}>
+                              <div className="text-strong text-secondary">
                                 未定价模型（{unpriced.length}，不按 $0 计）
                               </div>
                               {unpriced.map((m, i) => (
-                                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                                  <span className={m.model ? 'mono' : undefined}>{formatModelName(m.model)}</span>
-                                  <span style={{ color: 'var(--text-muted)' }}>
+                                <div key={i} className="setting-row text-caption">
+                                  <span className={m.model ? 'mono text-break' : undefined}>
+                                    {formatModelName(m.model)}
+                                  </span>
+                                  <span className="mono nowrap">
                                     {formatTokens(tokensTotal(m.tokens))} ({formatInt(m.event_count)} 条)
                                   </span>
                                 </div>
@@ -254,14 +235,16 @@ export default function PersonalCyclesPage() {
                             </div>
                           )}
                           {unmatched.length > 0 && (
-                            <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 5, padding: 8 }}>
-                              <div style={{ fontWeight: 600, marginBottom: 4 }}>
+                            <div className="inset-box form-stack" style={{ gap: 8 }}>
+                              <div className="text-strong text-secondary">
                                 未匹配额度池模型（{unmatched.length}）
                               </div>
                               {unmatched.map((m, i) => (
-                                <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
-                                  <span className={m.model ? 'mono' : undefined}>{formatModelName(m.model)}</span>
-                                  <span style={{ color: 'var(--text-muted)' }}>
+                                <div key={i} className="setting-row text-caption">
+                                  <span className={m.model ? 'mono text-break' : undefined}>
+                                    {formatModelName(m.model)}
+                                  </span>
+                                  <span className="mono nowrap">
                                     {formatTokens(tokensTotal(m.tokens))} ({formatInt(m.event_count)} 条)
                                   </span>
                                 </div>
@@ -279,13 +262,11 @@ export default function PersonalCyclesPage() {
               {cyclesData.natural_windows && cyclesData.natural_windows.length > 0 && (
                 <section className="panel">
                   <div className="panel-header">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontWeight: 600, fontSize: 14 }}>无配额观测账号统计</span>
+                    <div className="action-row">
+                      <h2 className="panel-title">无配额观测账号统计</h2>
                       <span className="status-pill delayed">非官方周期</span>
                     </div>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      按自然窗口统计本人用量
-                    </span>
+                    <span className="text-caption">按自然窗口统计本人用量</span>
                   </div>
 
                   <div className="desktop-only-table data-table-wrap">
@@ -300,10 +281,10 @@ export default function PersonalCyclesPage() {
                           <th className="right">折算费用</th>
                         </tr>
                       </thead>
-                      <tbody className="tabular-nums">
+                      <tbody>
                         {cyclesData.natural_windows.map((w, idx) => (
                           <tr key={`${w.quota_group_id || 'all'}-${w.kind}-${idx}`}>
-                            <td>
+                            <td className="table-primary">
                               {w.quota_group_id
                                 ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
                                 : w.quota_group_name || '全部'}
@@ -314,24 +295,24 @@ export default function PersonalCyclesPage() {
                                 {w.unofficial_label || '非官方周期'}
                               </span>
                             </td>
-                            <td style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                            <td className="mono text-caption nowrap">
                               {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
                             </td>
                             <td className="right">{formatInt(w.event_count)}</td>
                             <td className="right">{formatTokens(tokensTotal(w.tokens))}</td>
-                            <td className="right">{formatUSD(w.reported_usd, true)}</td>
+                            <td className="right text-strong">{formatUSD(w.reported_usd, true)}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
 
-                  <div className="mobile-only-cards" style={{ padding: 10 }}>
+                  <div className="mobile-only-cards" style={{ padding: 12 }}>
                     <div className="mobile-stack-list tabular-nums">
                       {cyclesData.natural_windows.map((w, idx) => (
                         <div key={`${w.quota_group_id || 'all'}-${w.kind}-${idx}`} className="mobile-stack-item">
                           <div className="mobile-stack-head">
-                            <span style={{ fontWeight: 600 }}>
+                            <span className="table-primary text-break">
                               {w.quota_group_id
                                 ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
                                 : w.quota_group_name || '全部'}
@@ -341,11 +322,13 @@ export default function PersonalCyclesPage() {
                           <div className="mobile-kv-grid">
                             <div>
                               <span className="mobile-kv-label">费用:</span>
-                              <strong>{formatUSD(w.reported_usd, true)}</strong>
+                              <strong className="mono">{formatUSD(w.reported_usd, true)}</strong>
                             </div>
                             <div>
                               <span className="mobile-kv-label">Token:</span>
-                              {formatTokens(tokensTotal(w.tokens))} ({formatInt(w.event_count)} 条)
+                              <span className="mono">
+                                {formatTokens(tokensTotal(w.tokens))} ({formatInt(w.event_count)} 条)
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -362,15 +345,11 @@ export default function PersonalCyclesPage() {
       {/* Latest raw quota observations */}
       <section className="panel">
         <div className="panel-header">
-          <span style={{ fontWeight: 600, fontSize: 14 }}>最近配额观测记录</span>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }} className="tabular-nums">
-            共 {observations.length} 条
-          </span>
+          <h2 className="panel-title">最近配额观测记录</h2>
+          <span className="text-caption mono">共 {observations.length} 条</span>
         </div>
         {observations.length === 0 ? (
-          <div style={{ padding: 18, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-            当前时间范围内暂无配额观测记录
-          </div>
+          <div className="panel-empty">当前时间范围内暂无配额观测记录</div>
         ) : (
           <>
             <div className="desktop-only-table data-table-wrap">
@@ -386,25 +365,19 @@ export default function PersonalCyclesPage() {
                     <th>档位</th>
                   </tr>
                 </thead>
-                <tbody className="tabular-nums">
+                <tbody>
                   {observations.slice(0, 30).map((ob) => (
                     <tr key={ob.id}>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                        {formatDateTime(ob.effective_observed_at, true)}
-                      </td>
-                      <td style={{ fontWeight: 500 }}>
+                      <td className="nowrap mono">{formatDateTime(ob.effective_observed_at, true)}</td>
+                      <td className="table-primary">
                         {formatAccountDisplay(ob.account_key, accountDisplayMap)}
                       </td>
                       <td>{clientLabel(ob.client)}</td>
-                      <td className="mono" style={{ fontSize: 12 }}>
-                        {ob.quota_pool}
-                      </td>
-                      <td className="right" style={{ fontWeight: 600 }}>
+                      <td className="mono">{ob.quota_pool}</td>
+                      <td className="right text-strong">
                         {formatPercent(ob.used_fraction * 100, 1)}
                       </td>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                        {formatDateTime(ob.reset_at)}
-                      </td>
+                      <td className="nowrap mono">{formatDateTime(ob.reset_at)}</td>
                       <td>{ob.plan_tier || '—'}</td>
                     </tr>
                   ))}
@@ -412,15 +385,15 @@ export default function PersonalCyclesPage() {
               </table>
             </div>
 
-            <div className="mobile-only-cards" style={{ padding: 10 }}>
+            <div className="mobile-only-cards" style={{ padding: 12 }}>
               <div className="mobile-stack-list tabular-nums">
                 {observations.slice(0, 20).map((ob) => (
                   <div key={ob.id} className="mobile-stack-item">
                     <div className="mobile-stack-head">
-                      <span style={{ fontWeight: 600 }}>
+                      <span className="table-primary text-break">
                         {formatAccountDisplay(ob.account_key, accountDisplayMap)}
                       </span>
-                      <span style={{ fontWeight: 700 }}>{formatPercent(ob.used_fraction * 100, 1)}</span>
+                      <span className="mono text-strong">{formatPercent(ob.used_fraction * 100, 1)}</span>
                     </div>
                     <div className="mobile-kv-grid">
                       <div>
@@ -429,7 +402,7 @@ export default function PersonalCyclesPage() {
                       </div>
                       <div>
                         <span className="mobile-kv-label">重置:</span>
-                        {formatDateTime(ob.reset_at)}
+                        <span className="mono">{formatDateTime(ob.reset_at)}</span>
                       </div>
                       <div>
                         <span className="mobile-kv-label">观测:</span>

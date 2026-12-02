@@ -3,10 +3,11 @@ import type {
   ApiErrorBody,
   CreateAssignmentResponse,
   CreatePoolResponse,
-  CreateUserResponse,
   CyclesResult,
   HealthResponse,
+  InviteInfoResponse,
   JoinPoolResponse,
+  MeKeyResponse,
   MePoolMembership,
   MeProfile,
   MeShare,
@@ -26,12 +27,12 @@ import type {
   PriceRulePayload,
   PricingEntry,
   QuotaGroup,
-  RotateAdminCodeResponse,
   RotateKeyResponse,
   SessionResponse,
   SiteAdminOverview,
   SiteAdminPool,
   SiteAdminUser,
+  UpdateCredentialsPayload,
   UserSummary,
 } from './types';
 
@@ -58,6 +59,10 @@ export class ApiError extends Error {
 
   get isForbidden(): boolean {
     return this.status === 403;
+  }
+
+  get isNotFound(): boolean {
+    return this.status === 404;
   }
 }
 
@@ -121,18 +126,20 @@ async function request<T>(
 }
 
 export const api = {
-  // Public & Session
+  // Public & Auth
   getHealth: () => request<HealthResponse>('/api/v1/health'),
   getPublicPrices: () => request<{ prices: PricingEntry[]; overrides: PriceRule[] }>('/api/v1/prices'),
-  createUser: (name: string) =>
-    request<CreateUserResponse>('/api/v1/users', {
+  getInviteInfo: (poolKey: string) =>
+    request<InviteInfoResponse>(`/api/v1/invites/${encodeURIComponent(poolKey)}`),
+  register: (payload: { username: string; password: string; name?: string }) =>
+    request<SessionResponse>('/api/v1/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify(payload),
     }),
-  createPool: (name: string) =>
-    request<CreatePoolResponse>('/api/v1/pools', {
+  loginWithPassword: (username: string, password: string) =>
+    request<SessionResponse>('/api/v1/session', {
       method: 'POST',
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ username, password }),
     }),
   loginWithKey: (key: string) =>
     request<SessionResponse>('/api/v1/session', {
@@ -148,6 +155,12 @@ export const api = {
     request<UserSummary>('/api/v1/me', {
       method: 'PATCH',
       body: JSON.stringify({ name }),
+    }),
+  getMeKey: () => request<MeKeyResponse>('/api/v1/me/key'),
+  updateMeCredentials: (payload: UpdateCredentialsPayload) =>
+    request<UserSummary>('/api/v1/me/credentials', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
   rotateMeKey: () =>
     request<RotateKeyResponse>('/api/v1/me/rotate-key', {
@@ -204,6 +217,11 @@ export const api = {
   deleteMeAssignment: (id: number) =>
     request<void>(`/api/v1/me/assignments/${id}`, { method: 'DELETE' }),
   getMePools: () => request<{ pools: MePoolMembership[] }>('/api/v1/me/pools'),
+  createPool: (name: string, nickname: string) =>
+    request<CreatePoolResponse>('/api/v1/pools', {
+      method: 'POST',
+      body: JSON.stringify({ name, nickname }),
+    }),
   joinPool: (pool_key: string, nickname: string) =>
     request<JoinPoolResponse>('/api/v1/me/pools', {
       method: 'POST',
@@ -292,23 +310,7 @@ export const api = {
       `/api/v1/pools/${encodeURIComponent(poolId)}/cycles${buildQuery(params)}`,
     ),
 
-  // Pool Admin (/api/v1/pools/{id}/admin/*)
-  checkPoolAdminSession: (poolId: string) =>
-    request<{ pool_id?: string; authenticated: boolean }>(
-      `/api/v1/pools/${encodeURIComponent(poolId)}/admin/session`,
-    ),
-  loginPoolAdmin: (poolId: string, admin_code: string) =>
-    request<{ pool_id: string; authenticated: boolean }>(
-      `/api/v1/pools/${encodeURIComponent(poolId)}/admin/session`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ admin_code }),
-      },
-    ),
-  logoutPoolAdmin: (poolId: string) =>
-    request<void>(`/api/v1/pools/${encodeURIComponent(poolId)}/admin/session`, {
-      method: 'DELETE',
-    }),
+  // Pool Owner Admin (/api/v1/pools/{id}/admin/*)
   renamePool: (poolId: string, name: string) =>
     request<PoolInfo>(`/api/v1/pools/${encodeURIComponent(poolId)}/admin`, {
       method: 'PATCH',
@@ -318,11 +320,6 @@ export const api = {
     request<RotateKeyResponse>(`/api/v1/pools/${encodeURIComponent(poolId)}/admin/rotate-key`, {
       method: 'POST',
     }),
-  rotatePoolAdminCode: (poolId: string) =>
-    request<RotateAdminCodeResponse>(
-      `/api/v1/pools/${encodeURIComponent(poolId)}/admin/rotate-admin-code`,
-      { method: 'POST' },
-    ),
   removePoolMember: (poolId: string, userId: string) =>
     request<void>(
       `/api/v1/pools/${encodeURIComponent(poolId)}/admin/members/${encodeURIComponent(userId)}`,

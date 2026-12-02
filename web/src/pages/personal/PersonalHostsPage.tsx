@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Select } from '@mantine/core';
-import { RefreshCw, X } from 'lucide-react';
+import { Button, Collapse, Select } from '@mantine/core';
+import { Plus, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { PersonalHost } from '../../api/types';
+import { AddMachinePanel } from '../../components/AddMachinePanel';
 import {
   EmptyState,
   ErrorState,
@@ -41,6 +42,8 @@ export default function PersonalHostsPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [userToggledAdd, setUserToggledAdd] = useState(false);
 
   const fetchHosts = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
@@ -65,6 +68,13 @@ export default function PersonalHostsPage() {
     if (refreshTick > 0) void fetchHosts(true);
   }, [refreshTick, fetchHosts]);
 
+  // 尚无主机时自动展开“添加机器”面板
+  useEffect(() => {
+    if (!loading && !error && hosts.length === 0 && !userToggledAdd) {
+      setAddOpen(true);
+    }
+  }, [loading, error, hosts.length, userToggledAdd]);
+
   const filtered = useMemo(() => {
     const q = filters.q.toLowerCase();
     return hosts.filter((h) => {
@@ -77,71 +87,106 @@ export default function PersonalHostsPage() {
     });
   }, [hosts, filters]);
 
+  const toggleAddPanel = () => {
+    setUserToggledAdd(true);
+    setAddOpen((v) => !v);
+  };
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">我的主机</h1>
           <p className="page-subtitle">
             在线状态仅按最后心跳判定（3 分钟内在线，3～10 分钟延迟，超过 10 分钟离线）；「最后心跳」与「最后用量」分开记录，空闲不等于离线。
           </p>
         </div>
-        <Button
-          size="xs"
-          variant="default"
-          loading={refreshing}
-          leftSection={<RefreshCw size={13} />}
-          onClick={() => void fetchHosts(true)}
-        >
-          刷新
-        </Button>
+        <div className="action-row">
+          <Button
+            size="sm"
+            leftSection={<Plus size={16} />}
+            onClick={toggleAddPanel}
+          >
+            {addOpen ? '收起添加机器' : '添加机器'}
+          </Button>
+          <Button
+            variant="default"
+            loading={refreshing}
+            leftSection={<RefreshCw size={15} />}
+            onClick={() => void fetchHosts(true)}
+          >
+            刷新
+          </Button>
+        </div>
       </div>
 
-      <div className="filter-bar">
-        <Select
-          label="在线状态"
-          data={[
-            { value: '', label: '全部状态' },
-            { value: 'online', label: '在线' },
-            { value: 'delayed', label: '延迟' },
-            { value: 'offline', label: '离线' },
-          ]}
-          value={filters.status}
-          onChange={(v) => setFilters({ status: v ?? '' })}
-          style={{ width: 130 }}
-          allowDeselect={false}
+      {/* Expandable zero-input Add Machine panel */}
+      <Collapse in={addOpen}>
+        <AddMachinePanel
+          hosts={hosts}
+          refreshTick={refreshTick}
+          onMachineOnline={() => void fetchHosts(true)}
+          onClose={() => {
+            setUserToggledAdd(true);
+            setAddOpen(false);
+          }}
         />
-        <KeywordFilterInput
-          label="搜索主机（回车确认）"
-          placeholder="主机名 / host_id / 系统"
-          value={filters.q}
-          onCommit={(v) => setFilters({ q: v })}
-          width={220}
-        />
-        {hasActiveFilters && (
-          <Button
-            size="xs"
-            variant="subtle"
-            color="gray"
-            leftSection={<X size={13} />}
-            onClick={clearFilters}
-          >
-            清除筛选
-          </Button>
-        )}
-      </div>
+      </Collapse>
+
+      {hosts.length > 0 && (
+        <div className="filter-bar">
+          <Select
+            label="在线状态"
+            data={[
+              { value: '', label: '全部状态' },
+              { value: 'online', label: '在线' },
+              { value: 'delayed', label: '延迟' },
+              { value: 'offline', label: '离线' },
+            ]}
+            value={filters.status}
+            onChange={(v) => setFilters({ status: v ?? '' })}
+            style={{ width: 150, maxWidth: '100%' }}
+            allowDeselect={false}
+          />
+          <KeywordFilterInput
+            label="搜索主机（回车确认）"
+            placeholder="主机名 / host_id / 系统"
+            value={filters.q}
+            onCommit={(v) => setFilters({ q: v })}
+            width={240}
+          />
+          {hasActiveFilters && (
+            <Button variant="subtle" color="gray" leftSection={<X size={15} />} onClick={clearFilters}>
+              清除筛选
+            </Button>
+          )}
+        </div>
+      )}
 
       {error ? (
         <ErrorState error={error} onRetry={() => void fetchHosts(false)} />
       ) : loading ? (
         <PanelSkeleton rows={5} />
+      ) : hosts.length === 0 ? (
+        !addOpen && (
+          <EmptyState
+            title="尚未有主机上报"
+            description="点击上方「添加机器」复制已填好凭据的一行安装命令，在终端粘贴执行即可上线。"
+            action={
+              <Button size="md" leftSection={<Plus size={16} />} onClick={toggleAddPanel}>
+                添加机器
+              </Button>
+            }
+          />
+        )
       ) : filtered.length === 0 ? (
         <EmptyState
-          title={hosts.length === 0 ? '尚未有主机上报' : '没有匹配当前筛选条件的主机'}
-          description={
-            hosts.length === 0
-              ? '在任意机器上安装 tokshare 客户端并填入你的个人 KEY 后，主机将自动出现在此处。'
-              : '可尝试清除筛选条件查看全部主机。'
+          title="没有匹配当前筛选条件的主机"
+          description="可尝试清除筛选条件查看全部主机。"
+          action={
+            <Button variant="default" onClick={clearFilters}>
+              清除筛选
+            </Button>
           }
         />
       ) : (
@@ -165,69 +210,58 @@ export default function PersonalHostsPage() {
                   return (
                     <tr key={h.host_id}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{h.hostname || '(未命名主机)'}</div>
-                        <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        <div className="table-primary">{h.hostname || '(未命名主机)'}</div>
+                        <div className="table-meta mono">
                           {h.host_id} · {h.os}/{h.arch}
                         </div>
                       </td>
                       <td>
-                        <span className={`status-pill ${h.online_status}`}>
-                          <span className="status-dot" />
-                          {onlineStatusLabel(h.online_status)}
-                        </span>
-                        {h.backfilling && (
-                          <div style={{ marginTop: 4 }}>
-                            <span className="status-pill accent">历史补录中</span>
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <div>{formatRelativeTime(h.last_heartbeat)}</div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          {formatDateTime(h.last_heartbeat, true)}
+                        <div className="action-row">
+                          <span className={`status-pill ${h.online_status}`}>
+                            <span className="status-dot" />
+                            {onlineStatusLabel(h.online_status)}
+                          </span>
+                          {h.backfilling && <span className="status-pill accent">历史补录中</span>}
                         </div>
                       </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
+                      <td className="nowrap">
+                        <div>{formatRelativeTime(h.last_heartbeat)}</div>
+                        <div className="table-meta mono">{formatDateTime(h.last_heartbeat, true)}</div>
+                      </td>
+                      <td className="nowrap">
                         <div>{h.last_event_at ? formatRelativeTime(h.last_event_at) : '暂无用量'}</div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        <div className="table-meta mono">
                           {h.last_event_at ? formatDateTime(h.last_event_at, true) : '—'}
                         </div>
                       </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
-                        <div className="mono" style={{ fontSize: 12.5 }}>
+                      <td className="nowrap">
+                        <div className="mono">
                           {h.agent_version || '—'} ({h.channel || 'stable'})
                         </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          升级状态：{h.update_status || 'ok'}
-                        </div>
+                        <div className="table-meta">升级状态：{h.update_status || 'ok'}</div>
                       </td>
-                      <td style={{ whiteSpace: 'nowrap' }}>
+                      <td className="nowrap">
                         <span className={h.clock_skew_warning ? 'status-pill delayed' : 'mono'}>
                           {formatClockOffset(h.clock_offset)}
                         </span>
                         {h.clock_skew_warning && (
-                          <div style={{ fontSize: 11, color: 'var(--status-delayed)', marginTop: 2 }}>
-                            超过 2 分钟，已自动校正时间
-                          </div>
+                          <div className="table-meta text-warn">超过 2 分钟，已自动校正</div>
                         )}
                       </td>
                       <td>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 12 }}>
+                        <div className="text-caption">
                           <span>
-                            待确认：{formatInt(h.pending)} · 已更正：{formatInt(h.corrected_count)} · 被拒：
-                            <strong
-                              style={{
-                                color: h.rejected_count > 0 ? 'var(--status-offline)' : 'var(--text-primary)',
-                              }}
-                            >
+                            待确认 <span className="mono">{formatInt(h.pending)}</span> · 已更正{' '}
+                            <span className="mono">{formatInt(h.corrected_count)}</span> · 被拒{' '}
+                            <strong className={`mono ${h.rejected_count > 0 ? 'text-danger' : 'text-strong'}`}>
                               {formatInt(h.rejected_count)}
                             </strong>
                           </span>
                           {parseErrEntries.length > 0 && (
-                            <span style={{ color: 'var(--status-delayed)' }}>
+                            <div className="text-warn" style={{ marginTop: 4 }}>
                               解析失败：
                               {parseErrEntries.map(([c, n]) => `${clientLabel(c)} ${n}`).join(' / ')}
-                            </span>
+                            </div>
                           )}
                         </div>
                       </td>
@@ -238,7 +272,7 @@ export default function PersonalHostsPage() {
             </table>
           </div>
 
-          <div className="mobile-only-cards" style={{ padding: 10 }}>
+          <div className="mobile-only-cards" style={{ padding: 12 }}>
             <div className="mobile-stack-list tabular-nums">
               {filtered.map((h) => {
                 const parseErrEntries = Object.entries(h.parse_errors || {}).filter(([, n]) => n > 0);
@@ -246,8 +280,8 @@ export default function PersonalHostsPage() {
                   <div key={h.host_id} className="mobile-stack-item">
                     <div className="mobile-stack-head">
                       <div>
-                        <div style={{ fontWeight: 600 }}>{h.hostname || '(未命名主机)'}</div>
-                        <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        <div className="table-primary">{h.hostname || '(未命名主机)'}</div>
+                        <div className="table-meta mono">
                           {h.os}/{h.arch} · {h.agent_version || '—'} ({h.channel || 'stable'})
                         </div>
                       </div>
@@ -273,11 +307,13 @@ export default function PersonalHostsPage() {
                       </div>
                       <div>
                         <span className="mobile-kv-label">待确认/被拒:</span>
-                        {formatInt(h.pending)} / {formatInt(h.rejected_count)}
+                        <span className="mono">
+                          {formatInt(h.pending)} / {formatInt(h.rejected_count)}
+                        </span>
                       </div>
                     </div>
                     {parseErrEntries.length > 0 && (
-                      <div style={{ fontSize: 11.5, color: 'var(--status-delayed)' }}>
+                      <div className="text-caption text-warn">
                         解析失败：{parseErrEntries.map(([c, n]) => `${clientLabel(c)} ${n}`).join(' / ')}
                       </div>
                     )}

@@ -55,32 +55,32 @@ export default function PoolAccountsPage() {
     if (refreshTick > 0) void fetchData(true);
   }, [refreshTick, fetchData]);
 
-  const base = `/pool/${encodeURIComponent(poolId)}`;
+  const base = `/pools/${encodeURIComponent(poolId)}`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">{poolInfo.name} · 账号与额度组</h1>
           <p className="page-subtitle">
-            默认每个账号自成一个额度组；家庭组等共用同一份官方额度的同提供方登录账号，需由池管理员在「池管理」手动合并。
+            默认每个账号自成一个额度组；家庭组等共用同一份官方额度的同提供方登录账号，由本池所有者在「管理」中手动合并。
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="action-row">
+          {poolInfo.is_owner && (
+            <Button
+              component={Link}
+              to={`${base}/admin`}
+              variant="default"
+              leftSection={<Settings size={15} />}
+            >
+              合并 / 拆分额度组
+            </Button>
+          )}
           <Button
-            component={Link}
-            to={`${base}/admin`}
-            size="xs"
-            variant="default"
-            leftSection={<Settings size={13} />}
-          >
-            合并 / 拆分额度组
-          </Button>
-          <Button
-            size="xs"
             variant="default"
             loading={refreshing}
-            leftSection={<RefreshCw size={13} />}
+            leftSection={<RefreshCw size={15} />}
             onClick={() => void fetchData(true)}
           >
             刷新
@@ -97,15 +97,11 @@ export default function PoolAccountsPage() {
           {/* Quota Groups */}
           <section className="panel">
             <div className="panel-header">
-              <span style={{ fontWeight: 600, fontSize: 14 }}>额度组（{groups.length}）</span>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                周期与份额始终按额度组统计，不按单个账号统计
-              </span>
+              <h2 className="panel-title">额度组（{groups.length}）</h2>
+              <span className="text-caption">周期与份额始终按额度组统计，不按单个账号统计</span>
             </div>
             {groups.length === 0 ? (
-              <div style={{ padding: 20, textAlign: 'center', fontSize: 13, color: 'var(--text-muted)' }}>
-                暂无额度组
-              </div>
+              <div className="panel-empty">暂无额度组</div>
             ) : (
               <>
                 <div className="desktop-only-table data-table-wrap">
@@ -121,7 +117,7 @@ export default function PoolAccountsPage() {
                     <tbody className="tabular-nums">
                       {groups.map((g) => (
                         <tr key={g.id}>
-                          <td style={{ fontWeight: 600 }}>
+                          <td className="table-primary">
                             {g.is_default
                               ? formatAccountDisplay(g.id, accountDisplayMap, g.name)
                               : g.name}
@@ -133,13 +129,13 @@ export default function PoolAccountsPage() {
                           </td>
                           <td>{providerLabel(g.provider)}</td>
                           <td>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            <div className="form-stack" style={{ gap: 6 }}>
                               {g.accounts.map((a, idx) => (
-                                <div key={`${a.account_key}-${idx}`} style={{ fontSize: 12.5 }}>
-                                  <span style={{ fontWeight: 500 }}>
+                                <div key={`${a.account_key}-${idx}`}>
+                                  <span className="table-primary">
                                     {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
                                   </span>
-                                  <span style={{ color: 'var(--text-muted)', marginLeft: 8, fontSize: 11.5 }}>
+                                  <span className="text-caption mono" style={{ marginLeft: 10 }}>
                                     生效：{a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
                                     {a.valid_to ? formatDateTime(a.valid_to) : '至今'}
                                   </span>
@@ -153,12 +149,12 @@ export default function PoolAccountsPage() {
                   </table>
                 </div>
 
-                <div className="mobile-only-cards" style={{ padding: 10 }}>
+                <div className="mobile-only-cards" style={{ padding: 12 }}>
                   <div className="mobile-stack-list tabular-nums">
                     {groups.map((g) => (
                       <div key={g.id} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+                          <span className="table-primary text-break">
                             {g.is_default
                               ? formatAccountDisplay(g.id, accountDisplayMap, g.name)
                               : g.name}
@@ -167,18 +163,16 @@ export default function PoolAccountsPage() {
                             {g.is_default ? '默认单账号' : '手动合并组'}
                           </span>
                         </div>
-                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          提供方：{providerLabel(g.provider)}
-                        </div>
+                        <div className="text-caption">提供方：{providerLabel(g.provider)}</div>
                         {g.accounts.map((a, idx) => (
-                          <div key={`${a.account_key}-${idx}`} style={{ fontSize: 12 }}>
-                            <span style={{ fontWeight: 500, wordBreak: 'break-all' }}>
+                          <div key={`${a.account_key}-${idx}`} className="text-secondary">
+                            <span className="table-primary text-break">
                               {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
                             </span>
-                            <span style={{ color: 'var(--text-muted)', marginLeft: 6, fontSize: 11.5 }}>
-                              ({a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
-                              {a.valid_to ? formatDateTime(a.valid_to) : '至今'})
-                            </span>
+                            <div className="text-caption mono">
+                              {a.valid_from > 0 ? formatDateTime(a.valid_from) : '全部历史'} ~{' '}
+                              {a.valid_to ? formatDateTime(a.valid_to) : '至今'}
+                            </div>
                           </div>
                         ))}
                       </div>
@@ -193,12 +187,12 @@ export default function PoolAccountsPage() {
           {accounts.length === 0 ? (
             <EmptyState
               title="池内暂无共享账号"
-              description="当成员在个人空间将某个账号共享到本池后，会在此展示。"
+              description="当成员在「共享」页将某个账号共享到本池后，会在此展示。"
             />
           ) : (
             <section className="panel">
               <div className="panel-header">
-                <span style={{ fontWeight: 600, fontSize: 14 }}>共享账号汇总（{accounts.length}）</span>
+                <h2 className="panel-title">共享账号汇总（{accounts.length}）</h2>
               </div>
 
               <div className="desktop-only-table data-table-wrap">
@@ -214,7 +208,7 @@ export default function PoolAccountsPage() {
                       <th className="right">折算费用</th>
                     </tr>
                   </thead>
-                  <tbody className="tabular-nums">
+                  <tbody>
                     {accounts.map((a) => {
                       const c = formatUsageCost(a.usage);
                       const groupTitle = a.quota_group_id.startsWith('default:')
@@ -222,42 +216,38 @@ export default function PoolAccountsPage() {
                         : a.quota_group_name;
                       return (
                         <tr key={a.account_key}>
-                          <td style={{ fontWeight: 600 }}>
+                          <td className="table-primary">
                             {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
                           </td>
-                          <td style={{ whiteSpace: 'nowrap' }}>
+                          <td className="nowrap">
                             {providerLabel(a.provider)} · {a.kind === 'api' ? 'API' : '登录'}
                             {a.plan_tier ? ` (${a.plan_tier})` : ''}
                           </td>
                           <td>{groupTitle}</td>
                           <td>
                             {a.active_sharers.length > 0 ? (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              <div className="action-row">
                                 {a.active_sharers.map((sh) => (
                                   <span key={sh.user_id} className="status-pill neutral">
                                     <span
-                                      style={{
-                                        width: 7,
-                                        height: 7,
-                                        borderRadius: 2,
-                                        background: getMemberColor(sh.user_id),
-                                      }}
+                                      className="member-swatch"
+                                      style={{ width: 8, height: 8, background: getMemberColor(sh.user_id) }}
                                     />
                                     {sh.nickname}
                                   </span>
                                 ))}
                               </div>
                             ) : (
-                              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>已停止共享</span>
+                              <span className="text-caption">已停止共享</span>
                             )}
                           </td>
                           <td className="right">{formatInt(a.usage.events)}</td>
-                          <td className="right" style={{ fontWeight: 600 }}>
+                          <td className="right text-strong">
                             {formatTokens(a.usage.total_tokens)}
                           </td>
                           <td className="right">
                             <div>{c.text}</div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                            {c.note && <div className="table-meta">{c.note}</div>}
                           </td>
                         </tr>
                       );
@@ -266,7 +256,7 @@ export default function PoolAccountsPage() {
                 </table>
               </div>
 
-              <div className="mobile-only-cards" style={{ padding: 10 }}>
+              <div className="mobile-only-cards" style={{ padding: 12 }}>
                 <div className="mobile-stack-list tabular-nums">
                   {accounts.map((a) => {
                     const c = formatUsageCost(a.usage);
@@ -276,10 +266,10 @@ export default function PoolAccountsPage() {
                     return (
                       <div key={a.account_key} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+                          <span className="table-primary text-break">
                             {formatAccountDisplay(a.account_key, accountDisplayMap, a.label)}
                           </span>
-                          <strong>{c.text}</strong>
+                          <strong className="mono">{c.text}</strong>
                         </div>
                         <div className="mobile-kv-grid">
                           <div>
@@ -288,19 +278,17 @@ export default function PoolAccountsPage() {
                           </div>
                           <div>
                             <span className="mobile-kv-label">Token:</span>
-                            {formatTokens(a.usage.total_tokens)} ({formatInt(a.usage.events)} 条)
+                            <span className="mono">
+                              {formatTokens(a.usage.total_tokens)} ({formatInt(a.usage.events)} 条)
+                            </span>
                           </div>
                         </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        <div className="action-row">
                           {a.active_sharers.map((sh) => (
                             <span key={sh.user_id} className="status-pill neutral">
                               <span
-                                style={{
-                                  width: 7,
-                                  height: 7,
-                                  borderRadius: 2,
-                                  background: getMemberColor(sh.user_id),
-                                }}
+                                className="member-swatch"
+                                style={{ width: 8, height: 8, background: getMemberColor(sh.user_id) }}
                               />
                               {sh.nickname}
                             </span>

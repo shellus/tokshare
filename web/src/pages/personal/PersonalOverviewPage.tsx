@@ -9,6 +9,7 @@ import type {
   PersonalHost,
   PersonalOverviewResponse,
 } from '../../api/types';
+import { AddMachinePanel } from '../../components/AddMachinePanel';
 import {
   EmptyState,
   ErrorState,
@@ -165,31 +166,41 @@ export default function PersonalOverviewPage() {
   const costDisplay = formatUsageCost(overview?.summary);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
-          <h1 className="page-title">个人用量总览</h1>
+          <h1 className="page-title">个人用量概览</h1>
           <p className="page-subtitle">汇总个人空间内所有机器与客户端的用量（含未共享账号与全部历史）</p>
         </div>
         <Button
-          size="xs"
           variant="default"
           loading={refreshing}
-          leftSection={<RefreshCw size={13} />}
+          leftSection={<RefreshCw size={15} />}
           onClick={() => void fetchData(true)}
         >
           刷新
         </Button>
       </div>
 
+      {/* Primary onboarding AddMachine panel when user has no hosts yet */}
+      {!loading && !error && hosts.length === 0 && (
+        <AddMachinePanel
+          hosts={hosts}
+          refreshTick={refreshTick}
+          title="添加第一台机器开始统计"
+          description="尚未检测到已上报的主机。命令已自动填入你的个人 KEY，直接复制并在终端粘贴执行即可。"
+          onMachineOnline={() => void fetchData(true)}
+        />
+      )}
+
       {/* Actionable honest notices */}
       {meProfile && meProfile.unshared_new_accounts_count > 0 && (
         <div className="notice-bar info">
           <span>
-            发现 <strong>{meProfile.unshared_new_accounts_count}</strong> 个尚未共享过的新账号。新账号默认仅自己可见。
+            发现 <strong className="mono text-strong">{meProfile.unshared_new_accounts_count}</strong> 个尚未共享过的新账号。新账号默认仅自己可见。
           </span>
-          <Button component={Link} to="/me/shares" size="xs" variant="default">
-            前往管理共享
+          <Button component={Link} to="/me/shares" variant="default">
+            管理共享
           </Button>
         </div>
       )}
@@ -197,10 +208,10 @@ export default function PersonalOverviewPage() {
       {meProfile && meProfile.unknown_events_count > 0 && (
         <div className="notice-bar warn">
           <span>
-            当前有 <strong className="tabular-nums">{formatInt(meProfile.unknown_events_count)}</strong>{' '}
+            当前有 <strong className="mono text-strong">{formatInt(meProfile.unknown_events_count)}</strong>{' '}
             条事件归属为「未知账号」（未知账号用量不会进入拼车池）。
           </span>
-          <Button component={Link} to="/me/accounts" size="xs" variant="default">
+          <Button component={Link} to="/me/accounts" variant="default">
             前往手动指定
           </Button>
         </div>
@@ -208,10 +219,9 @@ export default function PersonalOverviewPage() {
 
       {/* Filter Bar */}
       <div className="filter-bar">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>时间范围</span>
+        <div>
+          <span className="filter-field-label">时间范围</span>
           <SegmentedControl
-            size="xs"
             value={filters.range}
             onChange={(v) => setFilters({ range: v })}
             data={[
@@ -228,7 +238,7 @@ export default function PersonalOverviewPage() {
           data={hostOptions}
           value={filters.host_id}
           onChange={(v) => setFilters({ host_id: v ?? '' })}
-          style={{ width: 150 }}
+          style={{ width: 170, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -243,7 +253,7 @@ export default function PersonalOverviewPage() {
           ]}
           value={filters.client}
           onChange={(v) => setFilters({ client: v ?? '' })}
-          style={{ width: 145 }}
+          style={{ width: 165, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -252,7 +262,7 @@ export default function PersonalOverviewPage() {
           data={accountOptions}
           value={filters.account_id}
           onChange={(v) => setFilters({ account_id: v ?? '' })}
-          style={{ width: 175 }}
+          style={{ width: 200, maxWidth: '100%' }}
           allowDeselect={false}
           searchable
         />
@@ -262,7 +272,7 @@ export default function PersonalOverviewPage() {
           placeholder="精确模型名"
           value={filters.model}
           onCommit={(v) => setFilters({ model: v })}
-          width={165}
+          width={185}
         />
 
         <Select
@@ -274,16 +284,15 @@ export default function PersonalOverviewPage() {
           ]}
           value={filters.bucket}
           onChange={(v) => setFilters({ bucket: v ?? 'auto' })}
-          style={{ width: 92 }}
+          style={{ width: 110, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
         {hasActiveFilters && (
           <Button
-            size="xs"
             variant="subtle"
             color="gray"
-            leftSection={<X size={13} />}
+            leftSection={<X size={15} />}
             onClick={clearFilters}
           >
             清除筛选
@@ -308,7 +317,7 @@ export default function PersonalOverviewPage() {
               </div>
             </div>
             <div className="kpi-cell">
-              <div className="kpi-label">折算费用（按价格表动态算）</div>
+              <div className="kpi-label">折算费用（动态计价）</div>
               <div className="kpi-value">{costDisplay.text}</div>
               <div className="kpi-sub">
                 {costDisplay.note || (overview.summary.events > 0 ? '全部事件已定价' : '暂无事件')}
@@ -323,7 +332,7 @@ export default function PersonalOverviewPage() {
                   : '不含已删除更正事件'}
               </div>
             </div>
-            <div className="kpi-cell" style={{ borderRight: 'none' }}>
+            <div className="kpi-cell">
               <div className="kpi-label">主机在线状态</div>
               <div className="kpi-value">
                 {onlineHosts} / {hosts.length}
@@ -343,7 +352,6 @@ export default function PersonalOverviewPage() {
             <div className="panel-header">
               <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
                 <SegmentedControl
-                  size="xs"
                   value={filters.tab}
                   onChange={(v) => setFilters({ tab: v }, { skipReset: v !== 'events' })}
                   data={[
@@ -356,16 +364,14 @@ export default function PersonalOverviewPage() {
                 />
               </div>
               {filters.tab !== 'events' && (
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>点击行可快速加入筛选</span>
+                <span className="text-caption">点击行可快速加入筛选</span>
               )}
             </div>
 
             {filters.tab === 'host' && (
               <>
                 {overview.by_host.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无主机用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无主机用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -381,7 +387,7 @@ export default function PersonalOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_host.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -391,21 +397,19 @@ export default function PersonalOverviewPage() {
                                 onClick={() => setFilters({ host_id: item.host_id })}
                               >
                                 <td>
-                                  <div style={{ fontWeight: 500 }}>{item.hostname || item.host_id}</div>
-                                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                    {item.host_id}
-                                  </div>
+                                  <div className="table-primary">{item.hostname || item.host_id}</div>
+                                  <div className="table-meta mono">{item.host_id}</div>
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
                                 <td className="right">{formatTokens(item.usage.input)}</td>
                                 <td className="right">{formatTokens(item.usage.cache_read)}</td>
                                 <td className="right">{formatTokens(item.usage.output)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -413,30 +417,45 @@ export default function PersonalOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_host.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.host_id}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ host_id: item.host_id })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <strong style={{ fontSize: 13 }}>{item.hostname || item.host_id}</strong>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{c.text}</span>
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_host.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.host_id}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ host_id: item.host_id })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="table-primary">{item.hostname || item.host_id}</span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">输入/输出:</span>
+                                  <span className="mono">
+                                    {formatTokens(item.usage.input)} / {formatTokens(item.usage.output)}
+                                  </span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">缓存读:</span>
+                                  <span className="mono">{formatTokens(item.usage.cache_read)}</span>
+                                </div>
+                              </div>
+                              {c.note && <div className="text-caption">{c.note}</div>}
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                              <div>输入/输出：{formatTokens(item.usage.input)} / {formatTokens(item.usage.output)}</div>
-                              <div>缓存读：{formatTokens(item.usage.cache_read)}</div>
-                            </div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -446,9 +465,7 @@ export default function PersonalOverviewPage() {
             {filters.tab === 'client' && (
               <>
                 {overview.by_client.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无客户端用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无客户端用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -464,7 +481,7 @@ export default function PersonalOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_client.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -473,17 +490,17 @@ export default function PersonalOverviewPage() {
                                 className="clickable"
                                 onClick={() => setFilters({ client: item.client })}
                               >
-                                <td style={{ fontWeight: 500 }}>{clientLabel(item.client)}</td>
+                                <td className="table-primary">{clientLabel(item.client)}</td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
                                 <td className="right">{formatTokens(item.usage.input)}</td>
                                 <td className="right">{formatTokens(item.usage.cache_read)}</td>
                                 <td className="right">{formatTokens(item.usage.output)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -491,28 +508,35 @@ export default function PersonalOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_client.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.client}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ client: item.client })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <strong style={{ fontSize: 13 }}>{clientLabel(item.client)}</strong>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{c.text}</span>
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_client.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.client}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ client: item.client })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="table-primary">{clientLabel(item.client)}</span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
+                              {c.note && <div className="text-caption">{c.note}</div>}
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -522,9 +546,7 @@ export default function PersonalOverviewPage() {
             {filters.tab === 'account' && (
               <>
                 {overview.by_account.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无账号用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无账号用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -538,7 +560,7 @@ export default function PersonalOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_account.map((item) => {
                             const c = formatUsageCost(item.usage);
                             const idVal = item.account_id === null ? 'unknown' : String(item.account_id);
@@ -548,29 +570,27 @@ export default function PersonalOverviewPage() {
                                 className="clickable"
                                 onClick={() => setFilters({ account_id: idVal })}
                               >
-                                <td>
-                                  <div style={{ fontWeight: 500 }}>
-                                    {item.account_id === null
-                                      ? '未知账号'
-                                      : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                                  </div>
+                                <td className="table-primary">
+                                  {item.account_id === null
+                                    ? '未知账号'
+                                    : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
                                 </td>
                                 <td>
                                   {item.account_id === null ? (
                                     <span className="status-pill delayed">未归属</span>
                                   ) : (
-                                    <span style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>
+                                    <span className="text-secondary">
                                       {providerLabel(item.provider)} · {item.kind === 'api' ? 'API' : '登录'}
                                     </span>
                                   )}
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -578,33 +598,40 @@ export default function PersonalOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_account.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        const idVal = item.account_id === null ? 'unknown' : String(item.account_id);
-                        return (
-                          <div
-                            key={idVal}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ account_id: idVal })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'baseline' }}>
-                              <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>
-                                {item.account_id === null
-                                  ? '未知账号'
-                                  : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                              </strong>
-                              <span style={{ fontWeight: 600, fontSize: 13, flexShrink: 0 }}>{c.text}</span>
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_account.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          const idVal = item.account_id === null ? 'unknown' : String(item.account_id);
+                          return (
+                            <div
+                              key={idVal}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ account_id: idVal })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="table-primary text-break">
+                                  {item.account_id === null
+                                    ? '未知账号'
+                                    : formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
+                                </span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
+                              {c.note && <div className="text-caption">{c.note}</div>}
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -614,9 +641,7 @@ export default function PersonalOverviewPage() {
             {filters.tab === 'model' && (
               <>
                 {overview.by_model.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无模型用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无模型用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -632,7 +657,7 @@ export default function PersonalOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_model.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -641,19 +666,19 @@ export default function PersonalOverviewPage() {
                                 className={item.model ? 'clickable' : undefined}
                                 onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
                               >
-                                <td className={item.model ? 'mono' : undefined} style={{ fontSize: 12.5 }}>
+                                <td className={item.model ? 'mono' : undefined}>
                                   {formatModelName(item.model)}
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
                                 <td className="right">{formatTokens(item.usage.input)}</td>
                                 <td className="right">{formatTokens(item.usage.cache_read)}</td>
                                 <td className="right">{formatTokens(item.usage.output)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -661,30 +686,37 @@ export default function PersonalOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_model.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.model || '__empty_model__'}
-                            className="mobile-stack-item"
-                            style={{ cursor: item.model ? 'pointer' : undefined }}
-                            onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <strong className={item.model ? 'mono' : undefined} style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
-                                {formatModelName(item.model)}
-                              </strong>
-                              <span style={{ fontWeight: 600, fontSize: 13, flexShrink: 0 }}>{c.text}</span>
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_model.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.model || '__empty_model__'}
+                              className={`mobile-stack-item${item.model ? ' clickable' : ''}`}
+                              onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className={`table-primary text-break${item.model ? ' mono' : ''}`}>
+                                  {formatModelName(item.model)}
+                                </span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
+                              {c.note && <div className="text-caption">{c.note}</div>}
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -694,9 +726,7 @@ export default function PersonalOverviewPage() {
             {filters.tab === 'events' && (
               <div>
                 {!eventsPage || eventsPage.events.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前筛选条件下没有事件明细
-                  </div>
+                  <div className="panel-empty">当前筛选条件下没有事件明细</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -712,80 +742,68 @@ export default function PersonalOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {eventsPage.events.map((ev) => (
                             <tr key={ev.event_id}>
-                              <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                                {formatDateTime(ev.effective_ts, true)}
-                              </td>
+                              <td className="nowrap mono">{formatDateTime(ev.effective_ts, true)}</td>
                               <td>{ev.hostname || ev.host_id}</td>
-                              <td style={{ whiteSpace: 'nowrap' }}>{clientLabel(ev.client)}</td>
+                              <td className="nowrap">{clientLabel(ev.client)}</td>
                               <td>
                                 <span>
                                   {ev.account_id === null
                                     ? '未知账号'
                                     : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
                                 </span>{' '}
-                                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                                <span className="text-caption">
                                   ({confidenceLabel(ev.account_confidence)})
                                 </span>
                               </td>
-                              <td className={ev.model ? 'mono' : undefined} style={{ fontSize: 12 }}>
+                              <td className={ev.model ? 'mono' : undefined}>
                                 {formatModelName(ev.model)}
                                 {ev.model_inferred ? ' (推断)' : ''}
                               </td>
-                              <td className="right" style={{ fontWeight: 500 }}>
-                                {formatTokens(ev.total_tokens)}
-                              </td>
+                              <td className="right text-strong">{formatTokens(ev.total_tokens)}</td>
                               <td className="right">{formatUSD(ev.cost_usd, ev.priced)}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {eventsPage.events.map((ev) => (
-                        <div key={ev.event_id} className="mobile-stack-item">
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                            <strong className={ev.model ? 'mono' : undefined} style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
-                              {formatModelName(ev.model)}
-                            </strong>
-                            <span style={{ fontWeight: 600, fontSize: 12.5, flexShrink: 0 }}>
-                              {formatUSD(ev.cost_usd, ev.priced)}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {formatDateTime(ev.effective_ts, true)} · {ev.hostname || ev.host_id} · {clientLabel(ev.client)}
-                          </div>
-                          <div className="mobile-kv-grid">
-                            <div>
-                              账号：
-                              {ev.account_id === null
-                                ? '未知账号'
-                                : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {eventsPage.events.map((ev) => (
+                          <div key={ev.event_id} className="mobile-stack-item">
+                            <div className="mobile-stack-head">
+                              <span className={`table-primary text-break${ev.model ? ' mono' : ''}`}>
+                                {formatModelName(ev.model)}
+                              </span>
+                              <span className="mono text-strong">{formatUSD(ev.cost_usd, ev.priced)}</span>
                             </div>
-                            <div>Token：{formatTokens(ev.total_tokens)}</div>
+                            <div className="text-caption">
+                              {formatDateTime(ev.effective_ts, true)} · {ev.hostname || ev.host_id} · {clientLabel(ev.client)}
+                            </div>
+                            <div className="mobile-kv-grid">
+                              <div className="text-break">
+                                <span className="mobile-kv-label">账号:</span>
+                                {ev.account_id === null
+                                  ? '未知账号'
+                                  : formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                              </div>
+                              <div>
+                                <span className="mobile-kv-label">Token:</span>
+                                <span className="mono">{formatTokens(ev.total_tokens)}</span>
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
                     {eventsPage.total > PAGE_SIZE && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '10px 14px',
-                          borderTop: '1px solid var(--border-subtle)',
-                          flexWrap: 'wrap',
-                          gap: 8,
-                        }}
-                      >
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }} className="tabular-nums">
+                      <div className="table-pagination-bar">
+                        <span className="text-caption mono">
                           共 {formatInt(eventsPage.total)} 条，第 {pageNum} / {Math.ceil(eventsPage.total / PAGE_SIZE)} 页
                         </span>
                         <Pagination
-                          size="xs"
                           value={pageNum}
                           total={Math.ceil(eventsPage.total / PAGE_SIZE)}
                           onChange={(p) => setFilters({ page: String(p) }, { skipReset: true })}
@@ -800,11 +818,11 @@ export default function PersonalOverviewPage() {
         </>
       ) : (
         <EmptyState
-          title="尚未收到用量数据"
-          description="安装客户端并配置此个人 KEY 后，机器会自动补录历史并实时上报。"
+          title="暂无用量数据"
+          description="前往「安装客户端」在本机运行一行安装命令，客户端将自动上报并补录历史用量。"
           action={
-            <Button component={Link} to="/install" size="xs">
-              查看安装指引
+            <Button component={Link} to="/me/install" size="md">
+              安装客户端
             </Button>
           }
         />

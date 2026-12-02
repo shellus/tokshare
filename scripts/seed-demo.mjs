@@ -87,11 +87,19 @@ async function main() {
   const hour = 60 * min;
   const day = 24 * hour;
 
-  // 1. 创建 3 个个人空间 + 1 个拼车池
-  const alice = (await req('POST', '/api/v1/users', { body: { name: 'Alice 工作空间' } })).json;
-  const bob = (await req('POST', '/api/v1/users', { body: { name: 'Bob 工作空间' } })).json;
-  const carol = (await req('POST', '/api/v1/users', { body: { name: 'Carol 工作空间' } })).json;
-  const pool = (await req('POST', '/api/v1/pools', { body: { name: '核心研发拼车组' } })).json;
+  // 1. Alice 用用户名密码注册（可登录网页），Bob、Carol 模拟 CLI 匿名创建；Alice 创建拼车池并自动成为所有者
+  await req('POST', '/api/v1/auth/register', {
+    body: { username: 'alice', password: 'alice-demo-pass', name: 'Alice' },
+  });
+  const login = await req('POST', '/api/v1/session', { body: { username: 'alice', password: 'alice-demo-pass' } });
+  const aliceCookie = login.headers.get('set-cookie').split(';')[0];
+  const aliceKey = (await req('GET', '/api/v1/me/key', { headers: { Cookie: aliceCookie } })).json;
+  const alice = { key: aliceKey.key };
+  const bob = (await req('POST', '/api/v1/users', { body: { name: 'Bob' } })).json;
+  const carol = (await req('POST', '/api/v1/users', { body: { name: 'Carol' } })).json;
+  const pool = (
+    await req('POST', '/api/v1/pools', { bearer: alice.key, body: { name: '核心研发拼车组', nickname: 'Alice' } })
+  ).json;
 
   // 2. 合成账号定义（全部使用 RFC 2606 example.invalid 域名与合成指纹）
   const accAliceGoogle = {
@@ -771,10 +779,6 @@ async function main() {
 
   // 4. 成员加入拼车池
   await req('POST', '/api/v1/me/pools', {
-    bearer: alice.key,
-    body: { pool_key: pool.key, nickname: 'Alice' },
-  });
-  await req('POST', '/api/v1/me/pools', {
     bearer: bob.key,
     body: { pool_key: pool.key, nickname: 'Bob' },
   });
@@ -883,7 +887,7 @@ async function main() {
 
   // 7. 池管理员将 3 个 Google 登录账号合并为“Google 家庭组（混合）”
   await req('POST', `/api/v1/pools/${encodeURIComponent(pool.id)}/admin/quota-groups/merge`, {
-    headers: { 'X-Pool-Admin-Code': pool.admin_code },
+    bearer: alice.key,
     body: {
       name: 'Google 家庭组',
       account_keys: [accAliceGoogle.key, accBobGoogle.key, accSharedGoogle.key],
@@ -935,14 +939,14 @@ async function main() {
     JSON.stringify(
       {
         server,
-        alice: { id: alice.id, key: alice.key_formatted },
+        alice: { username: 'alice', password: 'alice-demo-pass', key: aliceKey.key_formatted },
         bob: { id: bob.id, key: bob.key_formatted },
         carol: { id: carol.id, key: carol.key_formatted },
         pool: {
           id: pool.id,
           name: pool.name,
           key: pool.key_formatted,
-          admin_code: pool.admin_code_formatted,
+          invite_path: pool.invite_path,
         },
         site_prices_seeded: sitePricesSeeded,
       },

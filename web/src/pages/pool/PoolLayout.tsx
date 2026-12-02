@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Outlet, useNavigate, useOutletContext, useParams } from 'react-router-dom';
-import { Button } from '@mantine/core';
+import { NavLink, Outlet, useOutletContext, useParams } from 'react-router-dom';
 import {
   Activity,
   Gauge,
   KeyRound,
+  Link2,
   Settings,
   Share2,
   Users,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import type { PoolAccount, PoolInfo } from '../../api/types';
-import { AppShellLayout, type NavItem } from '../../components/AppShellLayout';
-import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
+import { ErrorState, PanelSkeleton } from '../../components/States';
+import { useWorkspaceShell } from '../../components/WorkspaceShell';
 import { useSession } from '../../context/SessionContext';
 import { useEventStream } from '../../hooks/useEventStream';
 import { buildAccountDisplayMap } from '../../utils/accountLabel';
@@ -31,8 +31,8 @@ export function usePoolOutlet(): PoolOutletContext {
 
 export default function PoolLayout() {
   const { poolId = '' } = useParams<{ poolId: string }>();
-  const { session, loading: sessionLoading } = useSession();
-  const navigate = useNavigate();
+  const { session, refreshPersonalMeta } = useSession();
+  const { setActivePoolMeta, setStreamStatus } = useWorkspaceShell();
 
   const [poolInfo, setPoolInfo] = useState<PoolInfo | null>(null);
   const [poolAccounts, setPoolAccounts] = useState<PoolAccount[]>([]);
@@ -49,87 +49,94 @@ export default function PoolLayout() {
       ]);
       setPoolInfo(info);
       setPoolAccounts(accRes.accounts || []);
+      setActivePoolMeta({
+        poolId: info.id,
+        name: info.name,
+        isOwner: Boolean(info.is_owner),
+      });
       setError(null);
     } catch (err) {
       setError(err);
     } finally {
       setLoading(false);
     }
-  }, [poolId]);
+  }, [poolId, setActivePoolMeta]);
 
   useEffect(() => {
-    if (sessionLoading) return;
-    if (!session || session.type === 'none') {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
+    setPoolInfo(null);
     void loadMeta();
-  }, [sessionLoading, session, loadMeta]);
+    return () => {
+      setActivePoolMeta(null);
+    };
+  }, [loadMeta, setActivePoolMeta]);
 
   const handleChanged = useCallback(() => {
     setRefreshTick((t) => t + 1);
     void loadMeta();
-  }, [loadMeta]);
+    void refreshPersonalMeta();
+  }, [loadMeta, refreshPersonalMeta]);
 
-  const canSubscribe = Boolean(poolId && poolInfo && session && session.type !== 'none');
+  const canSubscribe = Boolean(poolId && poolInfo && session?.type === 'user');
   const streamStatus = useEventStream({
     enabled: canSubscribe,
     poolId,
     onChanged: handleChanged,
   });
 
+  useEffect(() => {
+    setStreamStatus(streamStatus);
+    return () => setStreamStatus(undefined);
+  }, [streamStatus, setStreamStatus]);
+
   const accountDisplayMap = useMemo(
     () => buildAccountDisplayMap(poolAccounts),
     [poolAccounts],
   );
 
-  if (sessionLoading || loading) {
-    return (
-      <div style={{ maxWidth: 960, margin: '40px auto', padding: '0 16px' }}>
-        <PanelSkeleton rows={5} />
-      </div>
-    );
-  }
-
-  if (!session || session.type === 'none') {
-    return (
-      <div style={{ maxWidth: 620, margin: '60px auto', padding: '0 16px' }}>
-        <EmptyState
-          title="需要拼车池访问会话"
-          description="请先输入拼车 KEY，或使用已加入该池的个人 KEY 登录。"
-          action={<Button onClick={() => navigate('/')}>前往入口页</Button>}
-        />
-      </div>
-    );
+  if (loading) {
+    return <PanelSkeleton rows={6} />;
   }
 
   if (error || !poolInfo) {
     return (
-      <div style={{ maxWidth: 720, margin: '40px auto', padding: '0 16px' }}>
-        <ErrorState error={error ?? new Error('无法读取拼车池信息')} onRetry={() => void loadMeta()} />
-      </div>
+      <ErrorState
+        error={error ?? new Error('无法读取拼车池信息')}
+        onRetry={() => void loadMeta()}
+      />
     );
   }
 
-  const base = `/pool/${encodeURIComponent(poolId)}`;
-  const navItems: NavItem[] = [
-    { to: base, label: '总览', icon: <Activity size={15} />, end: true },
-    { to: `${base}/cycles`, label: '周期与份额', icon: <Gauge size={15} /> },
-    { to: `${base}/members`, label: '成员与主机', icon: <Users size={15} /> },
-    { to: `${base}/accounts`, label: '账号与额度组', icon: <KeyRound size={15} /> },
-    { to: `${base}/shares`, label: '共享记录', icon: <Share2 size={15} /> },
-    { to: `${base}/admin`, label: '池管理', icon: <Settings size={15} /> },
+  const base = `/pools/${encodeURIComponent(poolId)}`;
+  const mobileSubNav = [
+    { to: base, label: '概览', icon: <Activity size={15} />, end: true },
+    { to: `${base}/cycles`, label: '周期', icon: <Gauge size={15} /> },
+    { to: `${base}/members`, label: '成员', icon: <Users size={15} /> },
+    { to: `${base}/accounts`, label: '账号', icon: <KeyRound size={15} /> },
+    { to: `${base}/shares`, label: '共享', icon: <Share2 size={15} /> },
+    { to: `${base}/invite`, label: '邀请', icon: <Link2 size={15} /> },
+    ...(poolInfo.is_owner
+      ? [{ to: `${base}/admin`, label: '管理', icon: <Settings size={15} /> }]
+      : []),
   ];
 
   return (
-    <AppShellLayout
-      spaceLabel={poolInfo.name}
-      spaceKind="pool"
-      activePoolId={poolId}
-      navItems={navItems}
-      streamStatus={streamStatus}
-    >
+    <div className="page-stack" style={{ gap: 20 }}>
+      {/* Mobile-only compact sub-nav for switching pool tabs smoothly on phone */}
+      <nav aria-label="拼车池子页面" className="mobile-pool-subnav">
+        {mobileSubNav.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.end}
+            className={({ isActive }) => `mobile-pool-tab${isActive ? ' active' : ''}`}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+          </NavLink>
+        ))}
+      </nav>
+
       <Outlet
         context={{
           poolId,
@@ -139,6 +146,6 @@ export default function PoolLayout() {
           triggerRefresh: handleChanged,
         }}
       />
-    </AppShellLayout>
+    </div>
   );
 }

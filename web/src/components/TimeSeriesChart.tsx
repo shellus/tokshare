@@ -60,24 +60,24 @@ export function TimeSeriesChart({
   }, [values]);
 
   const width = Math.max(280, containerWidth);
-  const height = 196;
-  const padL = 56;
-  const padR = 14;
-  const padT = 14;
-  const padB = 28;
+  const height = 220;
+  const padL = 62;
+  const padR = 16;
+  const padT = 16;
+  const padB = 32;
   const plotW = Math.max(120, width - padL - padR);
   const plotH = height - padT - padB;
 
   const yTicks = [0, 0.5, 1];
   const activePoint = hoverIdx !== null ? series[hoverIdx] : null;
-  const maxXLabels = Math.max(3, Math.floor(plotW / 86));
+  const maxXLabels = Math.max(3, Math.floor(plotW / 92));
 
   return (
     <div className="panel">
       <div className="panel-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 600, fontSize: 14 }}>{title}</span>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+        <div className="action-row">
+          <h2 className="panel-title">{title}</h2>
+          <span className="text-caption">
             按{bucket === 'hour' ? '小时' : '天'}分桶（本地时区）
           </span>
           {metric === 'usd' && !hasAnyPrice && series.length > 0 && (
@@ -85,7 +85,6 @@ export function TimeSeriesChart({
           )}
         </div>
         <SegmentedControl
-          size="xs"
           value={metric}
           onChange={(v) => setMetric(v as 'tokens' | 'usd')}
           data={[
@@ -95,20 +94,9 @@ export function TimeSeriesChart({
         />
       </div>
 
-      <div className="panel-body" style={{ paddingTop: 10, paddingBottom: 10 }}>
+      <div className="panel-body">
         {series.length === 0 ? (
-          <div
-            style={{
-              height: 140,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--text-muted)',
-              fontSize: 13,
-            }}
-          >
-            当前筛选条件下暂无用量数据
-          </div>
+          <div className="panel-empty">当前筛选条件下暂无用量数据</div>
         ) : (
           <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
             <svg
@@ -137,12 +125,12 @@ export function TimeSeriesChart({
                       strokeDasharray={ratio === 0 ? undefined : '2 3'}
                     />
                     <text
-                      x={padL - 8}
+                      x={padL - 10}
                       y={y + 4}
                       textAnchor="end"
                       fill="var(--text-muted)"
-                      fontSize="11"
-                      className="tabular-nums"
+                      fontSize="12"
+                      className="mono"
                     >
                       {label}
                     </text>
@@ -154,11 +142,10 @@ export function TimeSeriesChart({
               {series.map((pt, idx) => {
                 const count = series.length;
                 const slotW = plotW / Math.max(count, 1);
-                // 少量数据点时限制单柱最大宽度为 44px，避免过胖
-                const barW = Math.max(5, Math.min(44, slotW * 0.6));
+                const barW = Math.max(6, Math.min(44, slotW * 0.6));
                 const x = padL + idx * slotW + (slotW - barW) / 2;
                 const v = values[idx];
-                const barH = Math.max(v > 0 ? 2 : 0, (v / maxVal) * plotH);
+                const barH = Math.max(v > 0 ? 3 : 0, (v / maxVal) * plotH);
                 const y = padT + plotH - barH;
                 const isHovered = hoverIdx === idx;
                 const unpricedOnly = metric === 'usd' && pt.cost_usd === null && pt.events > 0;
@@ -186,7 +173,7 @@ export function TimeSeriesChart({
                         y={padT + plotH - 6}
                         width={barW}
                         height={6}
-                        rx={1.5}
+                        rx={2}
                         fill="var(--border-strong)"
                       />
                     ) : (
@@ -195,7 +182,7 @@ export function TimeSeriesChart({
                         y={y}
                         width={barW}
                         height={barH}
-                        rx={1.5}
+                        rx={2}
                         fill={isHovered ? 'var(--accent-hover)' : 'var(--accent)'}
                       />
                     )}
@@ -205,8 +192,8 @@ export function TimeSeriesChart({
                         y={height - 8}
                         textAnchor="middle"
                         fill="var(--text-muted)"
-                        fontSize="11"
-                        className="tabular-nums"
+                        fontSize="12"
+                        className="mono"
                       >
                         {formatBucketLabel(pt.ts, bucket)}
                       </text>
@@ -216,51 +203,49 @@ export function TimeSeriesChart({
               })}
             </svg>
 
-            {/* Compact readout strip below chart */}
-            <div
-              style={{
-                marginTop: 6,
-                paddingTop: 6,
-                borderTop: '1px solid var(--border-subtle)',
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: '6px 16px',
-                fontSize: 12,
-                color: 'var(--text-secondary)',
-                minHeight: 24,
-              }}
-              className="tabular-nums"
-            >
+            {/* Readout strip below chart */}
+            <div className="chart-readout tabular-nums">
               {activePoint ? (
                 <>
-                  <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                    {formatBucketLabel(activePoint.ts, bucket)}
-                  </span>
-                  <span>总 Token：{formatTokens(activePoint.total_tokens)}</span>
-                  <span>输入：{formatTokens(activePoint.input)}</span>
-                  <span>缓存读：{formatTokens(activePoint.cache_read)}</span>
+                  <span className="text-strong mono">{formatBucketLabel(activePoint.ts, bucket)}</span>
                   <span>
-                    缓存写：{formatTokens(activePoint.cache_write_5m + activePoint.cache_write_1h)}
+                    总 Token：<span className="mono text-strong">{formatTokens(activePoint.total_tokens)}</span>
                   </span>
                   <span>
-                    输出：{formatTokens(activePoint.output)}
+                    输入：<span className="mono">{formatTokens(activePoint.input)}</span>
+                  </span>
+                  <span>
+                    缓存读：<span className="mono">{formatTokens(activePoint.cache_read)}</span>
+                  </span>
+                  <span>
+                    缓存写：
+                    <span className="mono">
+                      {formatTokens(activePoint.cache_write_5m + activePoint.cache_write_1h)}
+                    </span>
+                  </span>
+                  <span>
+                    输出：<span className="mono">{formatTokens(activePoint.output)}</span>
                     {activePoint.reasoning > 0
                       ? `（含思考 ${formatTokens(activePoint.reasoning)}）`
                       : ''}
                   </span>
-                  <span>事件：{formatInt(activePoint.events)}</span>
+                  <span>
+                    事件：<span className="mono">{formatInt(activePoint.events)}</span>
+                  </span>
                   <span>
                     费用：
-                    {activePoint.cost_usd !== null
-                      ? formatUSD(activePoint.cost_usd, true)
-                      : '未定价'}
+                    <span className="mono text-strong">
+                      {activePoint.cost_usd !== null
+                        ? formatUSD(activePoint.cost_usd, true)
+                        : '未定价'}
+                    </span>
                     {activePoint.unpriced_events > 0 && activePoint.cost_usd !== null
                       ? `（另 ${activePoint.unpriced_events} 条未定价）`
                       : ''}
                   </span>
                 </>
               ) : (
-                <span style={{ color: 'var(--text-muted)' }}>
+                <span className="text-caption">
                   悬停柱体查看该时段 Token 构成与估算费用；思考 Token 已含于输出，不重复计价。
                 </span>
               )}

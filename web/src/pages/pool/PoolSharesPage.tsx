@@ -84,8 +84,8 @@ export default function PoolSharesPage() {
   }, [shares, filters, accountDisplayMap]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">{poolInfo.name} · 共享记录</h1>
           <p className="page-subtitle">
@@ -93,10 +93,9 @@ export default function PoolSharesPage() {
           </p>
         </div>
         <Button
-          size="xs"
           variant="default"
           loading={refreshing}
-          leftSection={<RefreshCw size={13} />}
+          leftSection={<RefreshCw size={15} />}
           onClick={() => void fetchData(true)}
         >
           刷新
@@ -112,7 +111,7 @@ export default function PoolSharesPage() {
           ]}
           value={filters.member_id}
           onChange={(v) => setFilters({ member_id: v ?? '' })}
-          style={{ width: 140 }}
+          style={{ width: 165, maxWidth: '100%' }}
           allowDeselect={false}
         />
         <KeywordFilterInput
@@ -120,24 +119,17 @@ export default function PoolSharesPage() {
           placeholder="邮箱 / API 标签 / 昵称"
           value={filters.q}
           onCommit={(v) => setFilters({ q: v })}
-          width={220}
+          width={240}
         />
-        <div style={{ paddingBottom: 4 }}>
+        <div style={{ paddingBottom: 6 }}>
           <Switch
-            size="xs"
             checked={filters.active_only === 'true'}
             onChange={(e) => setFilters({ active_only: e.currentTarget.checked ? 'true' : '' })}
             label="仅看进行中"
           />
         </div>
         {hasActiveFilters && (
-          <Button
-            size="xs"
-            variant="subtle"
-            color="gray"
-            leftSection={<X size={13} />}
-            onClick={clearFilters}
-          >
+          <Button variant="subtle" color="gray" leftSection={<X size={15} />} onClick={clearFilters}>
             清除筛选
           </Button>
         )}
@@ -171,22 +163,18 @@ export default function PoolSharesPage() {
                 {filtered.map((s) => (
                   <tr key={s.id}>
                     <td>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
+                      <span className="action-row table-primary">
                         <span
-                          style={{
-                            width: 8,
-                            height: 8,
-                            borderRadius: 2,
-                            background: getMemberColor(s.user_id),
-                          }}
+                          className="member-swatch"
+                          style={{ background: getMemberColor(s.user_id) }}
                         />
-                        {s.nickname}
+                        <span>{s.nickname}</span>
                       </span>
                     </td>
-                    <td style={{ fontWeight: 500 }}>
+                    <td className="table-primary">
                       {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
                     </td>
-                    <td style={{ whiteSpace: 'nowrap' }}>
+                    <td className="nowrap">
                       {providerLabel(s.provider)} · {s.kind === 'api' ? 'API' : '登录'}
                     </td>
                     <td>
@@ -194,16 +182,16 @@ export default function PoolSharesPage() {
                         {s.active ? '共享中' : '已停止'}
                       </span>
                     </td>
-                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                      <div>{formatDateTime(s.valid_from)}</div>
+                    <td className="nowrap">
+                      <div className="mono">{formatDateTime(s.valid_from)}</div>
                       {!s.start_resolved && (
-                        <div style={{ fontSize: 11, color: 'var(--status-delayed)' }}>待 7d 观测前移</div>
+                        <div className="table-meta text-warn">待 7d 观测前移</div>
                       )}
                     </td>
-                    <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                    <td className="nowrap mono">
                       {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
                     </td>
-                    <td style={{ whiteSpace: 'nowrap', fontSize: 12, color: 'var(--text-muted)' }}>
+                    <td className="nowrap mono text-caption">
                       {formatDateTime(s.created_at)}
                     </td>
                   </tr>
@@ -212,37 +200,33 @@ export default function PoolSharesPage() {
             </table>
           </div>
 
-          <div className="mobile-only-cards" style={{ padding: 10 }}>
+          <div className="mobile-only-cards" style={{ padding: 12 }}>
             <div className="mobile-stack-list tabular-nums">
               {filtered.map((s) => (
                 <div key={s.id} className="mobile-stack-item">
                   <div className="mobile-stack-head">
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                    <span className="action-row table-primary">
                       <span
-                        style={{
-                          width: 8,
-                          height: 8,
-                          borderRadius: 2,
-                          background: getMemberColor(s.user_id),
-                        }}
+                        className="member-swatch"
+                        style={{ background: getMemberColor(s.user_id) }}
                       />
-                      {s.nickname}
+                      <span>{s.nickname}</span>
                     </span>
                     <span className={`status-pill ${s.active ? 'online' : 'neutral'}`}>
                       {s.active ? '共享中' : '已停止'}
                     </span>
                   </div>
-                  <div style={{ fontWeight: 500, wordBreak: 'break-all' }}>
+                  <div className="table-primary text-break">
                     {formatAccountDisplay(s.account_key, accountDisplayMap, s.account_label)}
                   </div>
                   <div className="mobile-kv-grid">
                     <div>
                       <span className="mobile-kv-label">起点:</span>
-                      {formatDateTime(s.valid_from)}
+                      <span className="mono">{formatDateTime(s.valid_from)}</span>
                     </div>
                     <div>
                       <span className="mobile-kv-label">终点:</span>
-                      {s.valid_to ? formatDateTime(s.valid_to) : '持续中'}
+                      <span className="mono">{s.valid_to ? formatDateTime(s.valid_to) : '持续中'}</span>
                     </div>
                   </div>
                 </div>

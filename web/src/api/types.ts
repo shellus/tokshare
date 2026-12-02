@@ -1,5 +1,5 @@
-// Strict TypeScript definitions aligned with docs/dev-spec/api.md,
-// internal/server/*, internal/cycles/types.go, and internal/pricing/pricing.go.
+// Strict TypeScript definitions aligned with docs/plans/v1.1-accounts.md,
+// docs/dev-spec/api.md, internal/server/*, internal/cycles/types.go, and internal/pricing/pricing.go.
 
 export type ClientType = 'antigravity-cli' | 'antigravity-app' | 'codex' | 'claude-code';
 export type ProviderType = 'google' | 'openai' | 'anthropic' | '';
@@ -21,37 +21,22 @@ export interface HealthResponse {
 export interface UserSummary {
   id: string;
   name: string;
+  username: string | null;
+  has_password: boolean;
   created_at: number;
-}
-
-export interface PoolSummary {
-  id: string;
-  name: string;
-  created_at: number;
-}
-
-export interface CreateUserResponse extends UserSummary {
-  key: string;
-  key_formatted: string;
-}
-
-export interface CreatePoolResponse extends PoolSummary {
-  key: string;
-  key_formatted: string;
-  admin_code: string;
-  admin_code_formatted: string;
 }
 
 export interface SessionResponse {
-  type: 'none' | 'user' | 'pool';
+  type: 'none' | 'user';
   user?: UserSummary;
-  pool?: PoolSummary;
   site_admin?: boolean;
 }
 
 export interface MeProfile {
   id: string;
   name: string;
+  username?: string | null;
+  has_password?: boolean;
   created_at: number;
   host_count: number;
   pool_count: number;
@@ -59,14 +44,36 @@ export interface MeProfile {
   unknown_events_count: number;
 }
 
+export interface MeKeyResponse {
+  key: string;
+  key_formatted: string;
+}
+
 export interface RotateKeyResponse {
   key: string;
   key_formatted: string;
 }
 
-export interface RotateAdminCodeResponse {
-  admin_code: string;
-  admin_code_formatted: string;
+export interface UpdateCredentialsPayload {
+  username?: string;
+  password?: string;
+  current_password?: string;
+}
+
+export interface CreatePoolResponse {
+  id: string;
+  name: string;
+  key: string;
+  key_formatted: string;
+  invite_path?: string;
+  is_owner?: boolean;
+  owner_user_id?: string;
+  created_at: number;
+}
+
+export interface InviteInfoResponse {
+  pool_name: string;
+  member_count: number;
 }
 
 export interface UsageSummary {
@@ -239,6 +246,7 @@ export interface MePoolMembership {
   left_at: number | null;
   active: boolean;
   active_share_count: number;
+  is_owner?: boolean;
 }
 
 export interface JoinPoolResponse {
@@ -280,6 +288,11 @@ export interface PoolInfo {
   active_share_count: number;
   has_incomplete_markers: boolean;
   incomplete_markers: IncompleteMarker[];
+  key?: string;
+  key_formatted?: string;
+  invite_path?: string;
+  is_owner: boolean;
+  owner_user_id?: string;
 }
 
 export interface MemberBreakdown {
@@ -663,6 +676,7 @@ export interface SiteAdminOverview {
 export interface SiteAdminUser {
   id: string;
   name: string;
+  username?: string | null;
   created_at: number;
   disabled_at: number | null;
   host_count: number;

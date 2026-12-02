@@ -39,8 +39,8 @@ export default function SiteAdminOverviewPage() {
       setNotice({
         kind: 'info',
         text: res.self_register
-          ? '已开启自助创建个人空间与拼车池，并原子写回 config.yaml。'
-          : '已关闭自助创建，新访客无法自助创建空间或池（已有 KEY 仍可正常登录）。',
+          ? '已开启自助注册与创建拼车池，并原子写回 config.yaml。'
+          : '已关闭自助注册与创建，已有账号仍可正常登录。',
       });
     } catch (err) {
       setNotice({
@@ -53,15 +53,15 @@ export default function SiteAdminOverviewPage() {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">站点概览与运行开关</h1>
           <p className="page-subtitle">
             仅展示全站计数统计，不暴露任何个人空间明细或对话内容。
           </p>
         </div>
-        <Button size="xs" variant="default" leftSection={<RefreshCw size={13} />} onClick={() => void load()}>
+        <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={() => void load()}>
           刷新
         </Button>
       </div>
@@ -80,7 +80,7 @@ export default function SiteAdminOverviewPage() {
         <>
           <div className="kpi-strip">
             <div className="kpi-cell">
-              <div className="kpi-label">个人空间总数</div>
+              <div className="kpi-label">用户总数</div>
               <div className="kpi-value">{formatInt(overview.users_total)}</div>
               <div className="kpi-sub">已停用 {formatInt(overview.users_disabled)} 个</div>
             </div>
@@ -94,7 +94,7 @@ export default function SiteAdminOverviewPage() {
               <div className="kpi-value">{formatInt(overview.hosts_total)}</div>
               <div className="kpi-sub">全部个人空间累计</div>
             </div>
-            <div className="kpi-cell" style={{ borderRight: 'none' }}>
+            <div className="kpi-cell">
               <div className="kpi-label">有效用量事件</div>
               <div className="kpi-value">{formatInt(overview.events_total)}</div>
               <div className="kpi-sub">不含已删除更正事件</div>
@@ -103,22 +103,13 @@ export default function SiteAdminOverviewPage() {
 
           <section className="panel">
             <div className="panel-header">
-              <span style={{ fontWeight: 600, fontSize: 14 }}>站点运行开关</span>
+              <h2 className="panel-title">站点运行开关</h2>
             </div>
-            <div
-              className="panel-body"
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 16,
-                flexWrap: 'wrap',
-              }}
-            >
+            <div className="panel-body setting-row">
               <div>
-                <div style={{ fontWeight: 600, fontSize: 13.5 }}>允许自助创建个人空间与拼车池（self_register）</div>
-                <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                  关闭后，网页入口与 CLI 安装均无法创建新的个人空间或拼车池；修改会原子写回服务端 config.yaml。
+                <div className="text-strong">允许自助注册与创建拼车池（self_register）</div>
+                <div className="text-muted" style={{ marginTop: 4 }}>
+                  关闭后，网页入口与 CLI 安装均无法注册新账号或创建新拼车池；修改会原子写回服务端 config.yaml。
                 </div>
               </div>
               <Switch

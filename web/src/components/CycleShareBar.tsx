@@ -24,40 +24,18 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
   const shareBar = mode === 'pool' ? computeCycleShareBar(cycle) : null;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <div className="cycle-bar-group">
       {/* Layer 1: Official quota meter */}
       <div>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'baseline',
-            marginBottom: 4,
-            gap: 8,
-            flexWrap: 'wrap',
-          }}
-        >
-          <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
-            官方已用额度
-          </span>
-          <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }} className="tabular-nums">
-            <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary)' }}>
-              {formatPercent(usedPct, 1)}
-            </span>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-              观测 {cycle.observation_count} 次
-            </span>
+        <div className="cycle-bar-head">
+          <span className="text-secondary text-strong">官方已用额度</span>
+          <div className="action-row tabular-nums">
+            <span className="cycle-bar-pct">{formatPercent(usedPct, 1)}</span>
+            <span className="text-caption">观测 {cycle.observation_count} 次</span>
           </div>
         </div>
         <div
-          style={{
-            position: 'relative',
-            height: 10,
-            borderRadius: 3,
-            background: 'var(--bg-subtle)',
-            border: '1px solid var(--border-subtle)',
-            overflow: 'hidden',
-          }}
+          className="official-meter-track"
           role="meter"
           aria-label="官方已用额度百分比"
           aria-valuemin={0}
@@ -93,20 +71,9 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
       {/* Layer 2: Pool share & unreported gap (diagonal hatch) */}
       {mode === 'pool' && shareBar && (
         <div>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'baseline',
-              marginBottom: 4,
-              gap: 8,
-              flexWrap: 'wrap',
-            }}
-          >
-            <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
-              成员份额与未上报缺口
-            </span>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }} className="tabular-nums">
+          <div className="cycle-bar-head">
+            <span className="text-secondary text-strong">成员份额与未上报缺口</span>
+            <span className="text-caption mono">
               已上报 {formatUSD(cycle.reported_usd, true)}
               {cycle.k_status === 'calibrated' && cycle.expected_usd !== undefined
                 ? ` · 应有约 ${formatUSD(cycle.expected_usd, true)}`
@@ -117,18 +84,7 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
             </span>
           </div>
 
-          <div
-            style={{
-              height: 18,
-              borderRadius: 4,
-              background: 'var(--bg-subtle)',
-              border: '1px solid var(--border-subtle)',
-              display: 'flex',
-              overflow: 'hidden',
-              gap: 1,
-            }}
-            aria-label="成员份额与未上报缺口分布"
-          >
+          <div className="share-meter-track" aria-label="成员份额与未上报缺口分布">
             {shareBar.hasData ? (
               shareBar.segments.map((seg) => (
                 <div
@@ -137,7 +93,7 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
                   className={seg.kind === 'gap' ? 'gap-hatch' : undefined}
                   style={{
                     width: `${seg.widthPct}%`,
-                    minWidth: seg.widthPct > 0 ? 3 : 0,
+                    minWidth: seg.widthPct > 0 ? 4 : 0,
                     height: '100%',
                     backgroundColor: seg.kind === 'member' ? seg.color : undefined,
                     borderWidth: seg.kind === 'gap' ? '0 0 0 1px' : 0,
@@ -146,13 +102,12 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
               ))
             ) : (
               <div
+                className="text-caption"
                 style={{
                   width: '100%',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  fontSize: 11,
-                  color: 'var(--text-muted)',
                 }}
               >
                 暂无份额数据
@@ -162,34 +117,16 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
 
           {/* Legend with fixed member colors + hatched gap swatch */}
           {shareBar.hasData && (
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: '6px 14px',
-                marginTop: 7,
-                fontSize: 12,
-              }}
-              className="tabular-nums"
-            >
+            <div className="share-legend tabular-nums">
               {shareBar.segments.map((seg) => (
-                <div key={seg.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <div key={seg.key} className="share-legend-item">
                   <span
-                    className={seg.kind === 'gap' ? 'gap-hatch' : undefined}
-                    style={{
-                      width: 11,
-                      height: 11,
-                      borderRadius: 2,
-                      display: 'inline-block',
-                      flexShrink: 0,
-                      backgroundColor: seg.kind === 'member' ? seg.color : undefined,
-                    }}
+                    className={seg.kind === 'gap' ? 'member-swatch gap-hatch' : 'member-swatch'}
+                    style={seg.kind === 'member' ? { backgroundColor: seg.color } : undefined}
                   />
-                  <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{seg.label}</span>
-                  <span style={{ color: 'var(--text-secondary)' }}>
-                    {formatShareRatio(seg.share)}
-                  </span>
-                  <span style={{ color: 'var(--text-muted)' }}>({formatUSD(seg.usd, true)})</span>
+                  <span className="text-strong">{seg.label}</span>
+                  <span className="mono text-secondary">{formatShareRatio(seg.share)}</span>
+                  <span className="mono text-caption">({formatUSD(seg.usd, true)})</span>
                 </div>
               ))}
             </div>
@@ -197,10 +134,10 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
 
           {/* Honest basis note */}
           {shareBar.basisNote && (
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 5 }}>
+            <div className="text-caption" style={{ marginTop: 8 }}>
               {shareBar.basisNote}
               {cycle.k_status === 'calibrated' && cycle.k ? (
-                <span className="tabular-nums">
+                <span className="mono">
                   {' '}
                   · K = ${cycle.k.toFixed(4)}/1%（近 {cycle.k_sample_count} 周期 P75）
                 </span>

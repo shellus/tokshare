@@ -33,10 +33,7 @@ import {
   providerLabel,
   resolveTimeRange,
 } from '../../utils/format';
-import {
-  formatAccountDisplay,
-  formatModelName,
-} from '../../utils/accountLabel';
+import { formatAccountDisplay, formatModelName } from '../../utils/accountLabel';
 import { getMemberColor } from '../../utils/memberColors';
 import { usePoolOutlet } from './PoolLayout';
 
@@ -148,31 +145,29 @@ export default function PoolOverviewPage() {
   const dupHosts = useMemo(() => hosts.filter((h) => h.duplicate_host), [hosts]);
   const onlineHostCount = hosts.filter((h) => h.online_status === 'online').length;
   const costDisplay = formatUsageCost(overview?.summary);
-  const base = `/pool/${encodeURIComponent(poolId)}`;
+  const base = `/pools/${encodeURIComponent(poolId)}`;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
-          <h1 className="page-title">{poolInfo.name} · 总览</h1>
+          <h1 className="page-title">{poolInfo.name} · 概览</h1>
           <p className="page-subtitle">
-            仅展示成员主动共享给本池的账号与有效时段数据；成员占比与官方额度周期详见「周期与份额」。
+            仅展示成员主动共享给本池的账号与有效时段数据；官方额度周期与成员份额详见「周期」。
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div className="action-row">
           <Button
             component={Link}
             to={`${base}/cycles`}
-            size="xs"
-            rightSection={<ArrowRight size={13} />}
+            rightSection={<ArrowRight size={15} />}
           >
             查看周期与份额
           </Button>
           <Button
-            size="xs"
             variant="default"
             loading={refreshing}
-            leftSection={<RefreshCw size={13} />}
+            leftSection={<RefreshCw size={15} />}
             onClick={() => void fetchData(true)}
           >
             刷新
@@ -180,7 +175,7 @@ export default function PoolOverviewPage() {
         </div>
       </div>
 
-      {/* Offline / Delayed Hosts strip — answers "谁的客户端离线" at a glance */}
+      {/* Offline / Delayed Hosts strip */}
       {offlineHosts.length > 0 && (
         <div className="notice-bar error">
           <div>
@@ -189,7 +184,7 @@ export default function PoolOverviewPage() {
               .map((h) => `${h.nickname}/${h.hostname || h.host_id}（心跳 ${formatRelativeTime(h.last_heartbeat)}）`)
               .join('、')}
           </div>
-          <Button component={Link} to={`${base}/members?status=offline`} size="xs" variant="default">
+          <Button component={Link} to={`${base}/members?status=offline`} variant="default">
             查看主机状态
           </Button>
         </div>
@@ -201,7 +196,7 @@ export default function PoolOverviewPage() {
             <strong>{delayedHosts.length} 台主机上报延迟</strong>（3～10 分钟无心跳）：
             {delayedHosts.map((h) => `${h.nickname}/${h.hostname || h.host_id}`).join('、')}
           </div>
-          <Button component={Link} to={`${base}/members?status=delayed`} size="xs" variant="default">
+          <Button component={Link} to={`${base}/members?status=delayed`} variant="default">
             查看详情
           </Button>
         </div>
@@ -210,7 +205,7 @@ export default function PoolOverviewPage() {
       {dupHosts.length > 0 && (
         <div className="notice-bar warn">
           <span>
-            检测到同一 <code className="mono">host_id</code> 经多个个人空间进入本池（{dupHosts.length} 条记录），可能导致用量重复计数，请在「成员与主机」核查。
+            检测到同一 <code className="mono">host_id</code> 经多个个人空间进入本池（{dupHosts.length} 条记录），可能导致用量重复计数，请在「成员」核查。
           </span>
         </div>
       )}
@@ -231,10 +226,9 @@ export default function PoolOverviewPage() {
 
       {/* Filter Bar */}
       <div className="filter-bar">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>时间范围</span>
+        <div>
+          <span className="filter-field-label">时间范围</span>
           <SegmentedControl
-            size="xs"
             value={filters.range}
             onChange={(v) => setFilters({ range: v })}
             data={[
@@ -254,7 +248,7 @@ export default function PoolOverviewPage() {
           ]}
           value={filters.member_id}
           onChange={(v) => setFilters({ member_id: v ?? '' })}
-          style={{ width: 118 }}
+          style={{ width: 145, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -269,7 +263,7 @@ export default function PoolOverviewPage() {
           ]}
           value={filters.host_id}
           onChange={(v) => setFilters({ host_id: v ?? '' })}
-          style={{ width: 145 }}
+          style={{ width: 175, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -284,7 +278,7 @@ export default function PoolOverviewPage() {
           ]}
           value={filters.client}
           onChange={(v) => setFilters({ client: v ?? '' })}
-          style={{ width: 128 }}
+          style={{ width: 155, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -301,7 +295,7 @@ export default function PoolOverviewPage() {
           ]}
           value={filters.quota_group_id}
           onChange={(v) => setFilters({ quota_group_id: v ?? '' })}
-          style={{ width: 138 }}
+          style={{ width: 165, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -316,7 +310,7 @@ export default function PoolOverviewPage() {
           ]}
           value={filters.account_key}
           onChange={(v) => setFilters({ account_key: v ?? '' })}
-          style={{ width: 148 }}
+          style={{ width: 185, maxWidth: '100%' }}
           allowDeselect={false}
           searchable
         />
@@ -326,7 +320,7 @@ export default function PoolOverviewPage() {
           placeholder="精确模型名"
           value={filters.model}
           onCommit={(v) => setFilters({ model: v })}
-          width={140}
+          width={175}
         />
 
         <Select
@@ -338,18 +332,12 @@ export default function PoolOverviewPage() {
           ]}
           value={filters.bucket}
           onChange={(v) => setFilters({ bucket: v ?? 'auto' })}
-          style={{ width: 82 }}
+          style={{ width: 105, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
         {hasActiveFilters && (
-          <Button
-            size="xs"
-            variant="subtle"
-            color="gray"
-            leftSection={<X size={13} />}
-            onClick={clearFilters}
-          >
+          <Button variant="subtle" color="gray" leftSection={<X size={15} />} onClick={clearFilters}>
             清除筛选
           </Button>
         )}
@@ -384,7 +372,7 @@ export default function PoolOverviewPage() {
                 活跃共享 {poolInfo.active_share_count} 段 · 成员 {poolInfo.member_count} 人
               </div>
             </div>
-            <div className="kpi-cell" style={{ borderRight: 'none' }}>
+            <div className="kpi-cell">
               <div className="kpi-label">共享主机在线</div>
               <div className="kpi-value">
                 {onlineHostCount} / {hosts.length}
@@ -405,7 +393,6 @@ export default function PoolOverviewPage() {
             <div className="panel-header">
               <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
                 <SegmentedControl
-                  size="xs"
                   value={filters.tab}
                   onChange={(v) => setFilters({ tab: v }, { skipReset: v !== 'events' })}
                   data={[
@@ -419,16 +406,14 @@ export default function PoolOverviewPage() {
                 />
               </div>
               {filters.tab !== 'events' && (
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>点击行快速筛选</span>
+                <span className="text-caption">点击行快速筛选</span>
               )}
             </div>
 
             {filters.tab === 'member' && (
               <>
                 {overview.by_member.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无共享用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无共享用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -442,7 +427,7 @@ export default function PoolOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_member.map((item) => {
                             const ratio =
                               overview.summary.total_tokens > 0
@@ -457,28 +442,19 @@ export default function PoolOverviewPage() {
                                 onClick={() => setFilters({ member_id: item.user_id })}
                               >
                                 <td>
-                                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
-                                    <span
-                                      style={{
-                                        width: 9,
-                                        height: 9,
-                                        borderRadius: 2,
-                                        background: color,
-                                        display: 'inline-block',
-                                        flexShrink: 0,
-                                      }}
-                                    />
-                                    {item.nickname}
+                                  <div className="action-row table-primary">
+                                    <span className="member-swatch" style={{ background: color }} />
+                                    <span>{item.nickname}</span>
                                   </div>
                                 </td>
-                                <td style={{ minWidth: 160 }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                <td style={{ minWidth: 180 }}>
+                                  <div className="action-row">
                                     <div
                                       style={{
                                         flex: 1,
-                                        height: 8,
+                                        height: 10,
                                         background: 'var(--bg-subtle)',
-                                        borderRadius: 2,
+                                        borderRadius: 3,
                                         overflow: 'hidden',
                                       }}
                                     >
@@ -490,18 +466,18 @@ export default function PoolOverviewPage() {
                                         }}
                                       />
                                     </div>
-                                    <span style={{ width: 44, textAlign: 'right', fontSize: 12, color: 'var(--text-secondary)' }}>
+                                    <span className="mono text-caption" style={{ width: 48, textAlign: 'right' }}>
                                       {formatShareRatio(ratio)}
                                     </span>
                                   </div>
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -509,41 +485,56 @@ export default function PoolOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_member.map((item) => {
-                        const ratio =
-                          overview.summary.total_tokens > 0
-                            ? item.usage.total_tokens / overview.summary.total_tokens
-                            : 0;
-                        const color = getMemberColor(item.user_id);
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.user_id}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ member_id: item.user_id })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
-                                <span style={{ width: 8, height: 8, borderRadius: 2, background: color }} />
-                                {item.nickname}
-                              </span>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>
-                                {formatShareRatio(ratio)} · {c.text}
-                              </span>
+
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_member.map((item) => {
+                          const ratio =
+                            overview.summary.total_tokens > 0
+                              ? item.usage.total_tokens / overview.summary.total_tokens
+                              : 0;
+                          const color = getMemberColor(item.user_id);
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.user_id}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ member_id: item.user_id })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="action-row table-primary">
+                                  <span className="member-swatch" style={{ background: color }} />
+                                  <span>{item.nickname}</span>
+                                </span>
+                                <span className="mono text-strong">
+                                  {formatShareRatio(ratio)} · {c.text}
+                                </span>
+                              </div>
+                              <div
+                                style={{
+                                  height: 8,
+                                  background: 'var(--bg-subtle)',
+                                  borderRadius: 3,
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                <div style={{ width: `${ratio * 100}%`, height: '100%', background: color }} />
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
+                              {c.note && <div className="text-caption">{c.note}</div>}
                             </div>
-                            <div style={{ height: 6, background: 'var(--bg-subtle)', borderRadius: 2, overflow: 'hidden' }}>
-                              <div style={{ width: `${ratio * 100}%`, height: '100%', background: color }} />
-                            </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                            {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -553,9 +544,7 @@ export default function PoolOverviewPage() {
             {filters.tab === 'host' && (
               <>
                 {overview.by_host.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无共享主机用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无共享主机用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -569,7 +558,7 @@ export default function PoolOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_host.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -579,31 +568,25 @@ export default function PoolOverviewPage() {
                                 onClick={() => setFilters({ host_id: item.host_id })}
                               >
                                 <td>
-                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                  <span className="action-row table-primary">
                                     <span
-                                      style={{
-                                        width: 8,
-                                        height: 8,
-                                        borderRadius: 2,
-                                        background: getMemberColor(item.user_id),
-                                      }}
+                                      className="member-swatch"
+                                      style={{ background: getMemberColor(item.user_id) }}
                                     />
-                                    {item.nickname}
+                                    <span>{item.nickname}</span>
                                   </span>
                                 </td>
                                 <td>
-                                  <div style={{ fontWeight: 500 }}>{item.hostname || item.host_id}</div>
-                                  <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                                    {item.host_id}
-                                  </div>
+                                  <div className="table-primary">{item.hostname || item.host_id}</div>
+                                  <div className="table-meta mono">{item.host_id}</div>
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -611,30 +594,41 @@ export default function PoolOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_host.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={`${item.user_id}:${item.host_id}`}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ host_id: item.host_id })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13 }}>
-                                <span style={{ width: 8, height: 8, borderRadius: 2, background: getMemberColor(item.user_id) }} />
-                                {item.nickname} / {item.hostname || item.host_id}
-                              </span>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{c.text}</span>
+
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_host.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={`${item.user_id}:${item.host_id}`}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ host_id: item.host_id })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="action-row table-primary">
+                                  <span
+                                    className="member-swatch"
+                                    style={{ background: getMemberColor(item.user_id) }}
+                                  />
+                                  <span>{item.nickname} / {item.hostname || item.host_id}</span>
+                                </span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -644,9 +638,7 @@ export default function PoolOverviewPage() {
             {filters.tab === 'client' && (
               <>
                 {overview.by_client.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无客户端用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无客户端用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -659,7 +651,7 @@ export default function PoolOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_client.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -668,14 +660,14 @@ export default function PoolOverviewPage() {
                                 className="clickable"
                                 onClick={() => setFilters({ client: item.client })}
                               >
-                                <td style={{ fontWeight: 500 }}>{clientLabel(item.client)}</td>
+                                <td className="table-primary">{clientLabel(item.client)}</td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -683,27 +675,35 @@ export default function PoolOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_client.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.client}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ client: item.client })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <strong style={{ fontSize: 13 }}>{clientLabel(item.client)}</strong>
-                              <span style={{ fontWeight: 600, fontSize: 13 }}>{c.text}</span>
+
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_client.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.client}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ client: item.client })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="table-primary">{clientLabel(item.client)}</span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -713,9 +713,7 @@ export default function PoolOverviewPage() {
             {filters.tab === 'account' && (
               <>
                 {overview.by_account.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无共享账号用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无共享账号用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -729,7 +727,7 @@ export default function PoolOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_account.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -738,19 +736,19 @@ export default function PoolOverviewPage() {
                                 className="clickable"
                                 onClick={() => setFilters({ account_key: item.account_key })}
                               >
-                                <td style={{ fontWeight: 500 }}>
+                                <td className="table-primary">
                                   {formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
                                 </td>
-                                <td style={{ color: 'var(--text-secondary)', fontSize: 12.5 }}>
+                                <td className="text-secondary">
                                   {providerLabel(item.provider)} · {item.kind === 'api' ? 'API' : '登录'}
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -758,29 +756,37 @@ export default function PoolOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_account.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.account_key}
-                            className="mobile-stack-item"
-                            style={{ cursor: 'pointer' }}
-                            onClick={() => setFilters({ account_key: item.account_key })}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <strong style={{ fontSize: 13, wordBreak: 'break-all' }}>
-                                {formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
-                              </strong>
-                              <span style={{ fontWeight: 600, fontSize: 13, flexShrink: 0 }}>{c.text}</span>
+
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_account.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.account_key}
+                              className="mobile-stack-item clickable"
+                              onClick={() => setFilters({ account_key: item.account_key })}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className="table-primary text-break">
+                                  {formatAccountDisplay(item.account_key, accountDisplayMap, item.label)}
+                                </span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -790,9 +796,7 @@ export default function PoolOverviewPage() {
             {filters.tab === 'model' && (
               <>
                 {overview.by_model.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前区间暂无模型用量
-                  </div>
+                  <div className="panel-empty">当前区间暂无模型用量</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -805,7 +809,7 @@ export default function PoolOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {overview.by_model.map((item) => {
                             const c = formatUsageCost(item.usage);
                             return (
@@ -814,16 +818,16 @@ export default function PoolOverviewPage() {
                                 className={item.model ? 'clickable' : undefined}
                                 onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
                               >
-                                <td className={item.model ? 'mono' : undefined} style={{ fontSize: 12.5 }}>
+                                <td className={item.model ? 'mono' : undefined}>
                                   {formatModelName(item.model)}
                                 </td>
                                 <td className="right">{formatInt(item.usage.events)}</td>
-                                <td className="right" style={{ fontWeight: 600 }}>
+                                <td className="right text-strong">
                                   {formatTokens(item.usage.total_tokens)}
                                 </td>
                                 <td className="right">
                                   <div>{c.text}</div>
-                                  {c.note && <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.note}</div>}
+                                  {c.note && <div className="table-meta">{c.note}</div>}
                                 </td>
                               </tr>
                             );
@@ -831,29 +835,37 @@ export default function PoolOverviewPage() {
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {overview.by_model.map((item) => {
-                        const c = formatUsageCost(item.usage);
-                        return (
-                          <div
-                            key={item.model || '__empty_model__'}
-                            className="mobile-stack-item"
-                            style={{ cursor: item.model ? 'pointer' : undefined }}
-                            onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                              <strong className={item.model ? 'mono' : undefined} style={{ fontSize: 12.5, wordBreak: 'break-all' }}>
-                                {formatModelName(item.model)}
-                              </strong>
-                              <span style={{ fontWeight: 600, fontSize: 13, flexShrink: 0 }}>{c.text}</span>
+
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {overview.by_model.map((item) => {
+                          const c = formatUsageCost(item.usage);
+                          return (
+                            <div
+                              key={item.model || '__empty_model__'}
+                              className={`mobile-stack-item${item.model ? ' clickable' : ''}`}
+                              onClick={item.model ? () => setFilters({ model: item.model }) : undefined}
+                            >
+                              <div className="mobile-stack-head">
+                                <span className={`table-primary text-break${item.model ? ' mono' : ''}`}>
+                                  {formatModelName(item.model)}
+                                </span>
+                                <span className="mono text-strong">{c.text}</span>
+                              </div>
+                              <div className="mobile-kv-grid">
+                                <div>
+                                  <span className="mobile-kv-label">总 Token:</span>
+                                  <span className="mono">{formatTokens(item.usage.total_tokens)}</span>
+                                </div>
+                                <div>
+                                  <span className="mobile-kv-label">事件:</span>
+                                  <span className="mono">{formatInt(item.usage.events)}</span>
+                                </div>
+                              </div>
                             </div>
-                            <div className="mobile-kv-grid">
-                              <div>总 Token：{formatTokens(item.usage.total_tokens)}</div>
-                              <div>事件：{formatInt(item.usage.events)}</div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -863,9 +875,7 @@ export default function PoolOverviewPage() {
             {filters.tab === 'events' && (
               <div>
                 {!eventsPage || eventsPage.events.length === 0 ? (
-                  <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                    当前筛选条件下没有共享事件明细
-                  </div>
+                  <div className="panel-empty">当前筛选条件下没有共享事件明细</div>
                 ) : (
                   <>
                     <div className="data-table-wrap desktop-only-table">
@@ -882,81 +892,71 @@ export default function PoolOverviewPage() {
                             <th className="right">折算费用</th>
                           </tr>
                         </thead>
-                        <tbody className="tabular-nums">
+                        <tbody>
                           {eventsPage.events.map((ev) => (
                             <tr key={`${ev.user_id}:${ev.event_id}`}>
-                              <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
-                                {formatDateTime(ev.effective_ts, true)}
-                              </td>
+                              <td className="nowrap mono">{formatDateTime(ev.effective_ts, true)}</td>
                               <td>
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                <span className="action-row">
                                   <span
-                                    style={{
-                                      width: 7,
-                                      height: 7,
-                                      borderRadius: 2,
-                                      background: getMemberColor(ev.user_id),
-                                    }}
+                                    className="member-swatch"
+                                    style={{ width: 8, height: 8, background: getMemberColor(ev.user_id) }}
                                   />
-                                  {ev.nickname}
+                                  <span>{ev.nickname}</span>
                                 </span>
                               </td>
                               <td>{ev.hostname || ev.host_id}</td>
-                              <td style={{ whiteSpace: 'nowrap' }}>{clientLabel(ev.client)}</td>
+                              <td className="nowrap">{clientLabel(ev.client)}</td>
                               <td>{formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}</td>
-                              <td className={ev.model ? 'mono' : undefined} style={{ fontSize: 12 }}>
-                                {formatModelName(ev.model)}
-                              </td>
-                              <td className="right" style={{ fontWeight: 500 }}>
-                                {formatTokens(ev.total_tokens)}
-                              </td>
+                              <td className={ev.model ? 'mono' : undefined}>{formatModelName(ev.model)}</td>
+                              <td className="right text-strong">{formatTokens(ev.total_tokens)}</td>
                               <td className="right">{formatUSD(ev.cost_usd, ev.priced)}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
                     </div>
-                    <div className="mobile-only-cards mobile-stack-list tabular-nums">
-                      {eventsPage.events.map((ev) => (
-                        <div key={`${ev.user_id}:${ev.event_id}`} className="mobile-stack-item">
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600, fontSize: 12.5 }}>
-                              <span style={{ width: 7, height: 7, borderRadius: 2, background: getMemberColor(ev.user_id) }} />
-                              {ev.nickname} · {formatModelName(ev.model)}
-                            </span>
-                            <span style={{ fontWeight: 600, fontSize: 12.5, flexShrink: 0 }}>
-                              {formatUSD(ev.cost_usd, ev.priced)}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                            {formatDateTime(ev.effective_ts, true)} · {ev.hostname || ev.host_id} · {clientLabel(ev.client)}
-                          </div>
-                          <div className="mobile-kv-grid">
-                            <div style={{ wordBreak: 'break-all' }}>
-                              账号：{formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+
+                    <div className="mobile-only-cards" style={{ padding: 12 }}>
+                      <div className="mobile-stack-list tabular-nums">
+                        {eventsPage.events.map((ev) => (
+                          <div key={`${ev.user_id}:${ev.event_id}`} className="mobile-stack-item">
+                            <div className="mobile-stack-head">
+                              <span className="action-row table-primary">
+                                <span
+                                  className="member-swatch"
+                                  style={{ width: 8, height: 8, background: getMemberColor(ev.user_id) }}
+                                />
+                                <span className="text-break">
+                                  {ev.nickname} · {formatModelName(ev.model)}
+                                </span>
+                              </span>
+                              <span className="mono text-strong">{formatUSD(ev.cost_usd, ev.priced)}</span>
                             </div>
-                            <div>Token：{formatTokens(ev.total_tokens)}</div>
+                            <div className="text-caption">
+                              {formatDateTime(ev.effective_ts, true)} · {ev.hostname || ev.host_id} · {clientLabel(ev.client)}
+                            </div>
+                            <div className="mobile-kv-grid">
+                              <div className="text-break">
+                                <span className="mobile-kv-label">账号:</span>
+                                {formatAccountDisplay(ev.account_key, accountDisplayMap, ev.account_label)}
+                              </div>
+                              <div>
+                                <span className="mobile-kv-label">Token:</span>
+                                <span className="mono">{formatTokens(ev.total_tokens)}</span>
+                              </div>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        ))}
+                      </div>
                     </div>
+
                     {eventsPage.total > PAGE_SIZE && (
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '10px 14px',
-                          borderTop: '1px solid var(--border-subtle)',
-                          flexWrap: 'wrap',
-                          gap: 8,
-                        }}
-                      >
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }} className="tabular-nums">
+                      <div className="table-pagination-bar">
+                        <span className="text-caption mono">
                           共 {formatInt(eventsPage.total)} 条，第 {pageNum} / {Math.ceil(eventsPage.total / PAGE_SIZE)} 页
                         </span>
                         <Pagination
-                          size="xs"
                           value={pageNum}
                           total={Math.ceil(eventsPage.total / PAGE_SIZE)}
                           onChange={(p) => setFilters({ page: String(p) }, { skipReset: true })}
@@ -972,7 +972,7 @@ export default function PoolOverviewPage() {
       ) : (
         <EmptyState
           title="拼车池暂无共享数据"
-          description="成员加入并在个人空间的「共享」页勾选账号后，用量与周期将自动汇入此处。"
+          description="成员加入并在「共享」页勾选账号后，用量与周期将自动汇入此处。"
         />
       )}
     </div>

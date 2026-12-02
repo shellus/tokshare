@@ -6,12 +6,15 @@ import { ApiError } from '../api/client';
 
 export function PanelSkeleton({ rows = 4 }: { rows?: number }) {
   return (
-    <div className="panel panel-body" aria-busy="true" aria-label="加载中">
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {Array.from({ length: rows }).map((_, i) => (
-          <Skeleton key={i} height={i === 0 ? 22 : 16} width={i === 0 ? '40%' : `${85 - (i % 3) * 12}%`} radius="xs" />
-        ))}
-      </div>
+    <div className="panel panel-body-stack" aria-busy="true" aria-label="加载中">
+      {Array.from({ length: rows }).map((_, i) => (
+        <Skeleton
+          key={i}
+          height={i === 0 ? 24 : 18}
+          width={i === 0 ? '42%' : `${88 - (i % 3) * 14}%`}
+          radius="sm"
+        />
+      ))}
     </div>
   );
 }
@@ -26,22 +29,14 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div
-      className="panel"
-      style={{
-        padding: '28px 18px',
-        textAlign: 'center',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        gap: 8,
-      }}
-    >
-      <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)' }}>{title}</div>
+    <div className="panel panel-empty">
+      <div className="panel-title">{title}</div>
       {description && (
-        <div style={{ fontSize: 13, color: 'var(--text-muted)', maxWidth: 460 }}>{description}</div>
+        <p className="text-muted" style={{ margin: '8px auto 0', maxWidth: 480 }}>
+          {description}
+        </p>
       )}
-      {action && <div style={{ marginTop: 4 }}>{action}</div>}
+      {action && <div style={{ marginTop: 16 }}>{action}</div>}
     </div>
   );
 }
@@ -61,21 +56,19 @@ export function ErrorState({
     if (error.isNotImplemented) {
       return (
         <div className="notice-bar info" role="status">
-          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-            <ServerOff size={16} style={{ marginTop: 2, flexShrink: 0, color: 'var(--accent-text)' }} />
+          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+            <ServerOff size={18} style={{ marginTop: 2, flexShrink: 0, color: 'var(--accent-text)' }} />
             <div>
-              <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
-                周期计算模块尚未在服务端装配（HTTP 501）
-              </div>
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+              <div className="text-strong">周期计算模块尚未在服务端装配（HTTP 501）</div>
+              <div className="text-secondary" style={{ marginTop: 4 }}>
                 {error.message || '当前服务端实例尚未接入 cycles 引擎；接线完成后将自动展示官方周期与份额。'}
               </div>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div className="action-row">
             {extraAction}
             {onRetry && (
-              <Button size="xs" variant="default" leftSection={<RefreshCw size={13} />} onClick={onRetry}>
+              <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={onRetry}>
                 重试
               </Button>
             )}
@@ -87,23 +80,23 @@ export function ErrorState({
     if (error.isUnauthorized || error.isForbidden) {
       return (
         <div className="notice-bar error" role="alert">
-          <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-            <Lock size={16} style={{ marginTop: 2, flexShrink: 0, color: 'var(--status-offline)' }} />
+          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+            <Lock size={18} style={{ marginTop: 2, flexShrink: 0, color: 'var(--status-offline)' }} />
             <div>
-              <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+              <div className="text-strong">
                 {error.isUnauthorized ? '会话未登录或已失效（401）' : '无权访问该资源（403）'}
               </div>
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+              <div className="text-secondary" style={{ marginTop: 4 }}>
                 {error.message}
               </div>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-            <Button size="xs" variant="default" onClick={() => navigate('/')}>
-              返回入口页
+          <div className="action-row">
+            <Button variant="default" onClick={() => navigate('/')}>
+              返回首页
             </Button>
             {onRetry && (
-              <Button size="xs" variant="default" onClick={onRetry}>
+              <Button variant="default" onClick={onRetry}>
                 重试
               </Button>
             )}
@@ -114,20 +107,20 @@ export function ErrorState({
 
     return (
       <div className="notice-bar error" role="alert">
-        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-          <AlertTriangle size={16} style={{ marginTop: 2, flexShrink: 0, color: 'var(--status-offline)' }} />
+        <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+          <AlertTriangle size={18} style={{ marginTop: 2, flexShrink: 0, color: 'var(--status-offline)' }} />
           <div>
-            <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+            <div className="text-strong">
               加载失败（HTTP {error.status} · {error.code}）
             </div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+            <div className="text-secondary" style={{ marginTop: 4 }}>
               {error.message}
               {error.retryAfter ? `（请在 ${error.retryAfter} 秒后重试）` : ''}
             </div>
           </div>
         </div>
         {onRetry && (
-          <Button size="xs" variant="default" leftSection={<RefreshCw size={13} />} onClick={onRetry}>
+          <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={onRetry}>
             重试
           </Button>
         )}
@@ -138,15 +131,15 @@ export function ErrorState({
   const msg = error instanceof Error ? error.message : '网络请求失败，请检查服务端连接。';
   return (
     <div className="notice-bar error" role="alert">
-      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-        <AlertTriangle size={16} style={{ marginTop: 2, flexShrink: 0, color: 'var(--status-offline)' }} />
+      <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+        <AlertTriangle size={18} style={{ marginTop: 2, flexShrink: 0, color: 'var(--status-offline)' }} />
         <div>
-          <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>请求异常</div>
-          <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>{msg}</div>
+          <div className="text-strong">请求异常</div>
+          <div className="text-secondary" style={{ marginTop: 4 }}>{msg}</div>
         </div>
       </div>
       {onRetry && (
-        <Button size="xs" variant="default" leftSection={<RefreshCw size={13} />} onClick={onRetry}>
+        <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={onRetry}>
           重试
         </Button>
       )}
@@ -158,13 +151,13 @@ export function CopyButton({
   value,
   label = '复制',
   copiedLabel = '已复制',
-  size = 'xs',
+  size = 'sm',
   variant = 'default',
 }: {
   value: string;
   label?: string;
   copiedLabel?: string;
-  size?: 'xs' | 'sm';
+  size?: 'sm' | 'md';
   variant?: 'default' | 'subtle' | 'filled' | 'light';
 }) {
   const [copied, setCopied] = useState(false);
@@ -192,7 +185,7 @@ export function CopyButton({
     <Button
       size={size}
       variant={variant}
-      leftSection={copied ? <Check size={13} /> : <Copy size={13} />}
+      leftSection={copied ? <Check size={15} /> : <Copy size={15} />}
       onClick={handleCopy}
     >
       {copied ? copiedLabel : label}
@@ -209,7 +202,7 @@ export function KeywordFilterInput({
   placeholder,
   value,
   onCommit,
-  width = 180,
+  width = 210,
 }: {
   label?: string;
   placeholder?: string;
@@ -243,23 +236,15 @@ export function KeywordFilterInput({
         }
       }}
       onBlur={commit}
-      style={{ width }}
+      style={{ width, maxWidth: '100%' }}
       rightSection={
         <button
           type="button"
           aria-label="应用关键词筛选"
           onClick={commit}
-          style={{
-            background: 'none',
-            border: 'none',
-            padding: 2,
-            cursor: 'pointer',
-            color: 'var(--text-muted)',
-            display: 'flex',
-            alignItems: 'center',
-          }}
+          className="notice-close-btn"
         >
-          <Search size={13} />
+          <Search size={15} />
         </button>
       }
     />
@@ -288,7 +273,7 @@ export function BackButton({
   };
 
   return (
-    <Button size="xs" variant="default" leftSection={<ArrowLeft size={13} />} onClick={handleBack}>
+    <Button variant="default" leftSection={<ArrowLeft size={15} />} onClick={handleBack}>
       {label}
     </Button>
   );

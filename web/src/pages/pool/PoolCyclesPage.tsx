@@ -121,8 +121,8 @@ export default function PoolCyclesPage() {
   const caveats = cyclesData?.caveats?.length ? cyclesData.caveats : [DEFAULT_CAVEAT];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      <div className="page-header" style={{ marginBottom: 0 }}>
+    <div className="page-stack">
+      <div className="page-header">
         <div>
           <h1 className="page-title">{poolInfo.name} · 周期与份额</h1>
           <p className="page-subtitle">
@@ -130,10 +130,9 @@ export default function PoolCyclesPage() {
           </p>
         </div>
         <Button
-          size="xs"
           variant="default"
           loading={refreshing}
-          leftSection={<RefreshCw size={13} />}
+          leftSection={<RefreshCw size={15} />}
           onClick={() => void fetchData(true)}
         >
           刷新
@@ -141,19 +140,18 @@ export default function PoolCyclesPage() {
       </div>
 
       {/* Honest K limitation caveat required by cycles.md */}
-      <div className="notice-bar" style={{ fontSize: 12.5 }}>
+      <div className="notice-bar">
         <div>
-          <strong>算法与误差说明：</strong>
+          <strong className="text-strong">算法与误差说明：</strong>
           {caveats.join(' ')} 样本少于 5 个完整周期时不估算缺口；估算缺口低于应有用量 10% 时按噪声归零；未定价与未匹配模型均直接列出，不按 0 美元静默计入。
         </div>
       </div>
 
       {/* Filter Bar */}
       <div className="filter-bar">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>时间范围</span>
+        <div>
+          <span className="filter-field-label">时间范围</span>
           <SegmentedControl
-            size="xs"
             value={filters.range}
             onChange={(v) => setFilters({ range: v })}
             data={[
@@ -178,7 +176,7 @@ export default function PoolCyclesPage() {
           ]}
           value={filters.quota_group_id}
           onChange={(v) => setFilters({ quota_group_id: v ?? '' })}
-          style={{ width: 170 }}
+          style={{ width: 190, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -190,7 +188,7 @@ export default function PoolCyclesPage() {
           ]}
           value={filters.quota_pool}
           onChange={(v) => setFilters({ quota_pool: v ?? '' })}
-          style={{ width: 145 }}
+          style={{ width: 165, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -205,18 +203,12 @@ export default function PoolCyclesPage() {
           ]}
           value={filters.status}
           onChange={(v) => setFilters({ status: v ?? '' })}
-          style={{ width: 125 }}
+          style={{ width: 145, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
         {hasActiveFilters && (
-          <Button
-            size="xs"
-            variant="subtle"
-            color="gray"
-            leftSection={<X size={13} />}
-            onClick={clearFilters}
-          >
+          <Button variant="subtle" color="gray" leftSection={<X size={15} />} onClick={clearFilters}>
             清除筛选
           </Button>
         )}
@@ -228,7 +220,7 @@ export default function PoolCyclesPage() {
       {loading && !cyclesData ? (
         <PanelSkeleton rows={7} />
       ) : cyclesData ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="page-stack">
           {visibleCycles.length === 0 ? (
             <EmptyState
               title="当前筛选条件下暂无官方周期"
@@ -250,7 +242,7 @@ export default function PoolCyclesPage() {
           {cyclesData.unmatched_models && cyclesData.unmatched_models.length > 0 && (
             <section className="panel">
               <div className="panel-header">
-                <span style={{ fontWeight: 600, fontSize: 14 }}>未匹配额度池的模型（全池汇总）</span>
+                <h2 className="panel-title">未匹配额度池的模型（全池汇总）</h2>
                 <span className="status-pill delayed">不静默丢弃</span>
               </div>
               <div className="desktop-only-table data-table-wrap">
@@ -264,15 +256,11 @@ export default function PoolCyclesPage() {
                       <th className="right">折算费用</th>
                     </tr>
                   </thead>
-                  <tbody className="tabular-nums">
+                  <tbody>
                     {cyclesData.unmatched_models.map((m, idx) => (
                       <tr key={`${m.model}-${idx}`}>
-                        <td className={m.model ? 'mono' : undefined} style={{ fontSize: 12 }}>
-                          {formatModelName(m.model)}
-                        </td>
-                        <td className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          {m.normalized_model || '—'}
-                        </td>
+                        <td className={m.model ? 'mono' : undefined}>{formatModelName(m.model)}</td>
+                        <td className="mono text-caption">{m.normalized_model || '—'}</td>
                         <td className="right">{formatInt(m.event_count)}</td>
                         <td className="right">{formatTokens(tokensTotal(m.tokens))}</td>
                         <td className="right">{m.usd ? formatUSD(m.usd, true) : '未定价'}</td>
@@ -281,24 +269,24 @@ export default function PoolCyclesPage() {
                   </tbody>
                 </table>
               </div>
-              <div className="mobile-only-cards" style={{ padding: 10 }}>
+              <div className="mobile-only-cards" style={{ padding: 12 }}>
                 <div className="mobile-stack-list tabular-nums">
                   {cyclesData.unmatched_models.map((m, idx) => (
                     <div key={`${m.model}-${idx}`} className="mobile-stack-item">
                       <div className="mobile-stack-head">
-                        <span className={m.model ? 'mono' : undefined} style={{ fontWeight: 600 }}>
+                        <span className={`table-primary text-break${m.model ? ' mono' : ''}`}>
                           {formatModelName(m.model)}
                         </span>
-                        <span>{m.usd ? formatUSD(m.usd, true) : '未定价'}</span>
+                        <span className="mono">{m.usd ? formatUSD(m.usd, true) : '未定价'}</span>
                       </div>
                       <div className="mobile-kv-grid">
                         <div>
                           <span className="mobile-kv-label">Token:</span>
-                          {formatTokens(tokensTotal(m.tokens))}
+                          <span className="mono">{formatTokens(tokensTotal(m.tokens))}</span>
                         </div>
                         <div>
                           <span className="mobile-kv-label">事件:</span>
-                          {formatInt(m.event_count)} 条
+                          <span className="mono">{formatInt(m.event_count)}</span> 条
                         </div>
                       </div>
                     </div>
@@ -308,17 +296,15 @@ export default function PoolCyclesPage() {
             </section>
           )}
 
-          {/* Natural Windows (unofficial fallback when no observations exist) */}
+          {/* Natural Windows */}
           {cyclesData.natural_windows && cyclesData.natural_windows.length > 0 && (
             <section className="panel">
               <div className="panel-header">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontWeight: 600, fontSize: 14 }}>无官方观测的额度组 / 账号</span>
+                <div className="action-row">
+                  <h2 className="panel-title">无官方观测的额度组 / 账号</h2>
                   <span className="status-pill delayed">非官方周期</span>
                 </div>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  按自然窗口汇总已上报用量，不代表官方重置窗口
-                </span>
+                <span className="text-caption">按自然窗口汇总已上报用量，不代表官方重置窗口</span>
               </div>
 
               <div className="desktop-only-table data-table-wrap">
@@ -333,21 +319,21 @@ export default function PoolCyclesPage() {
                       <th className="right">折算费用</th>
                     </tr>
                   </thead>
-                  <tbody className="tabular-nums">
+                  <tbody>
                     {cyclesData.natural_windows.map((w, idx) => {
                       const groupTitle = w.quota_group_id
                         ? formatAccountDisplay(w.quota_group_id, accountDisplayMap, w.quota_group_name)
                         : w.quota_group_name || '全池';
                       return (
                         <tr key={`${w.quota_group_id || 'pool'}-${w.kind}-${idx}`}>
-                          <td style={{ fontWeight: 500 }}>{groupTitle}</td>
+                          <td className="table-primary">{groupTitle}</td>
                           <td>
                             {w.label}{' '}
                             <span className="status-pill neutral">
                               {w.unofficial_label || '非官方周期'}
                             </span>
                           </td>
-                          <td style={{ fontSize: 12, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                          <td className="mono text-caption nowrap">
                             {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
                           </td>
                           <td>
@@ -358,7 +344,7 @@ export default function PoolCyclesPage() {
                               : '—'}
                           </td>
                           <td className="right">{formatTokens(tokensTotal(w.tokens))}</td>
-                          <td className="right">{formatUSD(w.reported_usd, true)}</td>
+                          <td className="right text-strong">{formatUSD(w.reported_usd, true)}</td>
                         </tr>
                       );
                     })}
@@ -366,7 +352,7 @@ export default function PoolCyclesPage() {
                 </table>
               </div>
 
-              <div className="mobile-only-cards" style={{ padding: 10 }}>
+              <div className="mobile-only-cards" style={{ padding: 12 }}>
                 <div className="mobile-stack-list tabular-nums">
                   {cyclesData.natural_windows.map((w, idx) => {
                     const groupTitle = w.quota_group_id
@@ -375,28 +361,28 @@ export default function PoolCyclesPage() {
                     return (
                       <div key={`${w.quota_group_id || 'pool'}-${w.kind}-${idx}`} className="mobile-stack-item">
                         <div className="mobile-stack-head">
-                          <span style={{ fontWeight: 600, wordBreak: 'break-all' }}>{groupTitle}</span>
+                          <span className="table-primary text-break">{groupTitle}</span>
                           <span className="status-pill neutral">{w.label} · 非官方周期</span>
                         </div>
                         <div className="mobile-kv-grid">
                           <div>
                             <span className="mobile-kv-label">折算费用:</span>
-                            <strong>{formatUSD(w.reported_usd, true)}</strong>
+                            <strong className="mono">{formatUSD(w.reported_usd, true)}</strong>
                           </div>
                           <div>
                             <span className="mobile-kv-label">总 Token:</span>
-                            {formatTokens(tokensTotal(w.tokens))}
+                            <span className="mono">{formatTokens(tokensTotal(w.tokens))}</span>
                           </div>
                         </div>
                         {(w.members || []).length > 0 && (
-                          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          <div className="text-caption">
                             成员：
                             {(w.members || [])
                               .map((m) => `${m.nickname} ${formatShareRatio(m.share)}`)
                               .join(' · ')}
                           </div>
                         )}
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        <div className="text-caption mono">
                           {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
                         </div>
                       </div>
@@ -440,11 +426,11 @@ function CycleDetailPanel({
     <section className="panel">
       {/* Cycle Header */}
       <div className="panel-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 700, fontSize: 14.5 }}>{cycleGroupTitle}</span>
+        <div className="action-row">
+          <h2 className="panel-title">{cycleGroupTitle}</h2>
           <span className="status-pill neutral mono">{cycle.quota_pool}</span>
           {cycle.provider && (
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{providerLabel(cycle.provider)}</span>
+            <span className="text-caption">{providerLabel(cycle.provider)}</span>
           )}
           {cycle.plan_tier && <span className="status-pill accent">{cycle.plan_tier}</span>}
           <span
@@ -468,7 +454,7 @@ function CycleDetailPanel({
             <span className="status-pill delayed">{cycle.unknown_window_label || '未知窗口'}</span>
           )}
         </div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)' }} className="tabular-nums">
+        <div className="text-caption mono">
           <div>
             窗口：{formatDateTime(cycle.starts_at)} ~ {formatDateTime(cycle.ends_at)}
           </div>
@@ -479,38 +465,30 @@ function CycleDetailPanel({
         </div>
       </div>
 
-      <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Official % + Share & Diagonal-Hatched Gap Bar */}
+      <div className="panel-body-stack">
         <CycleShareBar cycle={cycle} mode="pool" />
 
-        {/* Incomplete reasons */}
         {!cycle.complete && incompleteReasons.length > 0 && (
-          <div className="notice-bar warn" style={{ fontSize: 12.5 }}>
+          <div className="notice-bar warn">
             <div>
-              <strong>覆盖不完整原因（不参与 K 校准）：</strong>
+              <strong className="text-strong">覆盖不完整原因（不参与 K 校准）：</strong>
               {incompleteReasons.map((r) => incompleteReasonLabel(r)).join('；')}
             </div>
           </div>
         )}
 
         {cycle.before_earliest_price && (
-          <div className="notice-bar" style={{ fontSize: 12.5 }}>
+          <div className="notice-bar">
             本周期包含早于价格表最早生效日的事件，已按最早已知价格折算。
           </div>
         )}
 
-        {/* Member Share Breakdown: Desktop Table + Mobile Stacked Rows */}
+        {/* Member Share Breakdown */}
         {members.length > 0 && (
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6, color: 'var(--text-secondary)' }}>
-              成员份额明细（点击成员行可按账号展开）
-            </div>
+            <div className="section-label">成员份额明细（点击成员行可按账号展开）</div>
 
-            {/* Desktop Table */}
-            <div
-              className="desktop-only-table data-table-wrap"
-              style={{ border: '1px solid var(--border-subtle)', borderRadius: 5 }}
-            >
+            <div className="desktop-only-table data-table-wrap data-table-framed">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -522,7 +500,7 @@ function CycleDetailPanel({
                     <th className="right">未定价事件</th>
                   </tr>
                 </thead>
-                <tbody className="tabular-nums">
+                <tbody>
                   {members.map((m) => {
                     const rowKey = `${cycle.id}:${m.user_id}`;
                     const hasAccounts = (m.accounts?.length ?? 0) > 0;
@@ -535,36 +513,26 @@ function CycleDetailPanel({
                           onClick={hasAccounts ? () => onToggleExpand(rowKey) : undefined}
                         >
                           <td>
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                            <div className="action-row table-primary">
                               {hasAccounts ? (
                                 expanded ? (
-                                  <ChevronDown size={14} style={{ color: 'var(--text-muted)' }} />
+                                  <ChevronDown size={15} style={{ color: 'var(--text-muted)' }} />
                                 ) : (
-                                  <ChevronRight size={14} style={{ color: 'var(--text-muted)' }} />
+                                  <ChevronRight size={15} style={{ color: 'var(--text-muted)' }} />
                                 )
                               ) : (
-                                <span style={{ width: 14 }} />
+                                <span style={{ width: 15 }} />
                               )}
-                              <span
-                                style={{
-                                  width: 9,
-                                  height: 9,
-                                  borderRadius: 2,
-                                  background: color,
-                                  display: 'inline-block',
-                                }}
-                              />
+                              <span className="member-swatch" style={{ background: color }} />
                               <span>{m.nickname}</span>
                               {hasAccounts && (
-                                <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' }}>
+                                <span className="text-caption" style={{ fontWeight: 400 }}>
                                   ({m.accounts!.length} 账号)
                                 </span>
                               )}
                             </div>
                           </td>
-                          <td className="right" style={{ fontWeight: 600 }}>
-                            {formatShareRatio(m.share)}
-                          </td>
+                          <td className="right text-strong">{formatShareRatio(m.share)}</td>
                           <td className="right">{formatUSD(m.usd, true)}</td>
                           <td className="right">{formatTokens(tokensTotal(m.tokens))}</td>
                           <td className="right">{formatInt(m.event_count)}</td>
@@ -578,25 +546,15 @@ function CycleDetailPanel({
                         </tr>
                         {expanded &&
                           m.accounts?.map((acc) => (
-                            <tr key={`${m.user_id}:${acc.account_key}`} style={{ background: 'var(--bg-inset)' }}>
-                              <td style={{ paddingLeft: 34 }}>
-                                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                                  {formatAccountDisplay(acc.account_key, accountDisplayMap)}
-                                </span>
+                            <tr key={`${m.user_id}:${acc.account_key}`} className="row-inset">
+                              <td style={{ paddingLeft: 44 }} className="text-secondary">
+                                {formatAccountDisplay(acc.account_key, accountDisplayMap)}
                               </td>
-                              <td className="right" style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-                                账号明细
-                              </td>
-                              <td className="right" style={{ fontSize: 12.5 }}>
-                                {formatUSD(acc.usd, true)}
-                              </td>
-                              <td className="right" style={{ fontSize: 12.5 }}>
-                                {formatTokens(tokensTotal(acc.tokens))}
-                              </td>
-                              <td className="right" style={{ fontSize: 12.5 }}>
-                                {formatInt(acc.event_count)}
-                              </td>
-                              <td className="right" style={{ fontSize: 12.5 }}>
+                              <td className="right text-caption">账号明细</td>
+                              <td className="right">{formatUSD(acc.usd, true)}</td>
+                              <td className="right">{formatTokens(tokensTotal(acc.tokens))}</td>
+                              <td className="right">{formatInt(acc.event_count)}</td>
+                              <td className="right">
                                 {acc.unpriced_count ? formatInt(acc.unpriced_count) : '0'}
                               </td>
                             </tr>
@@ -606,30 +564,24 @@ function CycleDetailPanel({
                   })}
 
                   {cycle.k_status === 'calibrated' && cycle.gap_usd > 0 && (
-                    <tr style={{ background: 'var(--bg-inset)' }}>
+                    <tr className="row-inset">
                       <td>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, paddingLeft: 20 }}>
-                          <span
-                            className="gap-hatch"
-                            style={{ width: 10, height: 10, borderRadius: 2, display: 'inline-block' }}
-                          />
-                          <span style={{ fontWeight: 600 }}>未上报缺口（估算）</span>
+                        <div className="action-row table-primary" style={{ paddingLeft: 23 }}>
+                          <span className="member-swatch gap-hatch" />
+                          <span>未上报缺口（估算）</span>
                         </div>
                       </td>
-                      <td className="right" style={{ fontWeight: 600 }}>
-                        {formatShareRatio(cycle.gap_share)}
-                      </td>
+                      <td className="right text-strong">{formatShareRatio(cycle.gap_share)}</td>
                       <td className="right">{formatUSD(cycle.gap_usd, true)}</td>
-                      <td className="right" style={{ color: 'var(--text-muted)' }}>—</td>
-                      <td className="right" style={{ color: 'var(--text-muted)' }}>—</td>
-                      <td className="right" style={{ color: 'var(--text-muted)' }}>—</td>
+                      <td className="right text-muted">—</td>
+                      <td className="right text-muted">—</td>
+                      <td className="right text-muted">—</td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
 
-            {/* Mobile Stacked Rows (390px: zero clipping, all numbers visible immediately) */}
             <div className="mobile-only-cards">
               <div className="mobile-stack-list tabular-nums">
                 {members.map((m) => {
@@ -644,32 +596,24 @@ function CycleDetailPanel({
                         style={{ cursor: hasAccounts ? 'pointer' : 'default' }}
                         onClick={hasAccounts ? () => onToggleExpand(rowKey) : undefined}
                       >
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                        <div className="action-row table-primary">
                           {hasAccounts &&
                             (expanded ? (
-                              <ChevronDown size={14} style={{ color: 'var(--text-muted)' }} />
+                              <ChevronDown size={15} style={{ color: 'var(--text-muted)' }} />
                             ) : (
-                              <ChevronRight size={14} style={{ color: 'var(--text-muted)' }} />
+                              <ChevronRight size={15} style={{ color: 'var(--text-muted)' }} />
                             ))}
-                          <span
-                            style={{
-                              width: 9,
-                              height: 9,
-                              borderRadius: 2,
-                              background: color,
-                              display: 'inline-block',
-                            }}
-                          />
+                          <span className="member-swatch" style={{ background: color }} />
                           <span>{m.nickname}</span>
                           {hasAccounts && (
-                            <span style={{ fontSize: 11, fontWeight: 400, color: 'var(--text-muted)' }}>
+                            <span className="text-caption" style={{ fontWeight: 400 }}>
                               ({m.accounts!.length} 账号)
                             </span>
                           )}
                         </div>
-                        <div style={{ fontWeight: 700 }}>
+                        <div className="mono text-strong">
                           {formatShareRatio(m.share)}{' '}
-                          <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
+                          <span className="text-secondary" style={{ fontWeight: 500 }}>
                             {formatUSD(m.usd, true)}
                           </span>
                         </div>
@@ -677,31 +621,21 @@ function CycleDetailPanel({
                       <div className="mobile-kv-grid">
                         <div>
                           <span className="mobile-kv-label">Token:</span>
-                          {formatTokens(tokensTotal(m.tokens))}
+                          <span className="mono">{formatTokens(tokensTotal(m.tokens))}</span>
                         </div>
                         <div>
                           <span className="mobile-kv-label">事件:</span>
-                          {formatInt(m.event_count)}
+                          <span className="mono">{formatInt(m.event_count)}</span>
                           {m.unpriced_count ? ` (${formatInt(m.unpriced_count)} 未定价)` : ''}
                         </div>
                       </div>
                       {expanded &&
                         m.accounts?.map((acc) => (
-                          <div
-                            key={`${m.user_id}:${acc.account_key}`}
-                            style={{
-                              marginTop: 4,
-                              padding: '6px 8px',
-                              borderRadius: 4,
-                              background: 'var(--bg-inset)',
-                              border: '1px solid var(--border-subtle)',
-                              fontSize: 12,
-                            }}
-                          >
-                            <div style={{ fontWeight: 500, wordBreak: 'break-all' }}>
+                          <div key={`${m.user_id}:${acc.account_key}`} className="inset-box">
+                            <div className="table-primary text-break">
                               {formatAccountDisplay(acc.account_key, accountDisplayMap)}
                             </div>
-                            <div style={{ color: 'var(--text-secondary)', marginTop: 2 }}>
+                            <div className="text-caption mono" style={{ marginTop: 4 }}>
                               {formatUSD(acc.usd, true)} · {formatTokens(tokensTotal(acc.tokens))} Token ·{' '}
                               {formatInt(acc.event_count)} 条
                             </div>
@@ -714,16 +648,13 @@ function CycleDetailPanel({
                 {cycle.k_status === 'calibrated' && cycle.gap_usd > 0 && (
                   <div className="mobile-stack-item inset">
                     <div className="mobile-stack-head">
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                        <span
-                          className="gap-hatch"
-                          style={{ width: 10, height: 10, borderRadius: 2, display: 'inline-block' }}
-                        />
+                      <div className="action-row table-primary">
+                        <span className="member-swatch gap-hatch" />
                         <span>未上报缺口（估算）</span>
                       </div>
-                      <div style={{ fontWeight: 700 }}>
+                      <div className="mono text-strong">
                         {formatShareRatio(cycle.gap_share)}{' '}
-                        <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>
+                        <span className="text-secondary" style={{ fontWeight: 500 }}>
                           {formatUSD(cycle.gap_usd, true)}
                         </span>
                       </div>
@@ -735,28 +666,15 @@ function CycleDetailPanel({
           </div>
         )}
 
-        {/* Suspicious Intervals: Desktop Table + Mobile Stacked Rows */}
+        {/* Suspicious Intervals */}
         {suspicious.length > 0 && (
           <div>
-            <div
-              style={{
-                fontSize: 12.5,
-                fontWeight: 600,
-                color: 'var(--status-offline)',
-                marginBottom: 6,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              <AlertTriangle size={14} />
-              可疑区间（无人上报的消耗，共 {suspicious.length} 段）
+            <div className="section-label action-row text-danger">
+              <AlertTriangle size={16} />
+              <span>可疑区间（无人上报的消耗，共 {suspicious.length} 段）</span>
             </div>
 
-            <div
-              className="desktop-only-table data-table-wrap"
-              style={{ border: '1px solid var(--status-offline-border)', borderRadius: 5 }}
-            >
+            <div className="desktop-only-table data-table-wrap data-table-danger">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -766,25 +684,22 @@ function CycleDetailPanel({
                     <th>当时离线主机</th>
                   </tr>
                 </thead>
-                <tbody className="tabular-nums">
+                <tbody>
                   {suspicious.map((si, idx) => (
                     <tr key={idx}>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                      <td className="nowrap mono">
                         {formatDateTime(si.from)} ~ {formatDateTime(si.to)}
                       </td>
-                      <td
-                        className="right"
-                        style={{ whiteSpace: 'nowrap', fontWeight: 600, color: 'var(--status-offline)' }}
-                      >
+                      <td className="right nowrap text-strong text-danger">
                         {formatPercent(si.from_used * 100, 1)} → {formatPercent(si.to_used * 100, 1)} (+
                         {formatPercent(si.delta_used * 100, 1)})
                       </td>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12, color: 'var(--text-muted)' }}>
+                      <td className="nowrap mono text-caption">
                         {formatDateTime(si.window_from)} ~ {formatDateTime(si.window_to)}
                       </td>
                       <td>
                         {si.offline_hosts && si.offline_hosts.length > 0 ? (
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          <div className="action-row">
                             {si.offline_hosts.map((oh) => (
                               <span key={oh.host_id} className="status-pill offline">
                                 {oh.nickname || oh.user_id}/{oh.hostname || oh.host_id}（心跳{' '}
@@ -793,7 +708,7 @@ function CycleDetailPanel({
                             ))}
                           </div>
                         ) : (
-                          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          <span className="text-caption">
                             当时无已知离线主机（可能存在未安装客户端或未共享的账号）
                           </span>
                         )}
@@ -809,20 +724,20 @@ function CycleDetailPanel({
                 {suspicious.map((si, idx) => (
                   <div key={idx} className="mobile-stack-item">
                     <div className="mobile-stack-head">
-                      <span style={{ fontWeight: 700, color: 'var(--status-offline)' }}>
+                      <span className="mono text-strong text-danger">
                         {formatPercent(si.from_used * 100, 1)} → {formatPercent(si.to_used * 100, 1)} (+
                         {formatPercent(si.delta_used * 100, 1)})
                       </span>
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-primary)' }}>
+                    <div className="text-secondary mono">
                       观测：{formatDateTime(si.from)} ~ {formatDateTime(si.to)}
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <div className="text-caption mono">
                       排查窗：{formatDateTime(si.window_from)} ~ {formatDateTime(si.window_to)}
                     </div>
                     <div>
                       {si.offline_hosts && si.offline_hosts.length > 0 ? (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        <div className="action-row">
                           {si.offline_hosts.map((oh) => (
                             <span key={oh.host_id} className="status-pill offline">
                               {oh.nickname || oh.user_id}/{oh.hostname || oh.host_id}
@@ -830,7 +745,7 @@ function CycleDetailPanel({
                           ))}
                         </div>
                       ) : (
-                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                        <span className="text-caption">
                           当时无已知离线主机（可能未安装客户端或未共享）
                         </span>
                       )}
@@ -842,22 +757,17 @@ function CycleDetailPanel({
           </div>
         )}
 
-        {/* Conflict Observations: Desktop Table + Mobile Stacked Rows */}
+        {/* Conflict Observations */}
         {cycle.conflict && conflicts.length > 0 && (
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--status-offline)', marginBottom: 4 }}>
-              观测冲突明细
-            </div>
+            <div className="section-label text-danger">观测冲突明细</div>
             {cycle.conflict_hint && (
-              <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
+              <div className="text-secondary" style={{ marginBottom: 8 }}>
                 {cycle.conflict_hint}（仅提示，系统不自动改动额度组）
               </div>
             )}
 
-            <div
-              className="desktop-only-table data-table-wrap"
-              style={{ border: '1px solid var(--status-offline-border)', borderRadius: 5 }}
-            >
+            <div className="desktop-only-table data-table-wrap data-table-danger">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -868,16 +778,16 @@ function CycleDetailPanel({
                     <th>观测时间</th>
                   </tr>
                 </thead>
-                <tbody className="tabular-nums">
+                <tbody>
                   {conflicts.map((co, idx) => (
                     <tr key={idx}>
-                      <td style={{ fontWeight: 500 }}>
+                      <td className="table-primary">
                         {formatAccountDisplay(co.account_key, accountDisplayMap)}
                       </td>
-                      <td className="mono" style={{ fontSize: 12 }}>{co.host_id}</td>
+                      <td className="mono">{co.host_id}</td>
                       <td className="right">{formatPercent(co.used_fraction * 100, 1)}</td>
-                      <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{formatDateTime(co.reset_at)}</td>
-                      <td style={{ whiteSpace: 'nowrap', fontSize: 12, color: 'var(--text-muted)' }}>
+                      <td className="nowrap mono text-strong">{formatDateTime(co.reset_at)}</td>
+                      <td className="nowrap mono text-caption">
                         {formatDateTime(co.observed_at)}
                       </td>
                     </tr>
@@ -891,24 +801,22 @@ function CycleDetailPanel({
                 {conflicts.map((co, idx) => (
                   <div key={idx} className="mobile-stack-item">
                     <div className="mobile-stack-head">
-                      <span style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+                      <span className="table-primary text-break">
                         {formatAccountDisplay(co.account_key, accountDisplayMap)}
                       </span>
-                      <span style={{ fontWeight: 700 }}>{formatPercent(co.used_fraction * 100, 1)}</span>
+                      <span className="mono text-strong">{formatPercent(co.used_fraction * 100, 1)}</span>
                     </div>
                     <div className="mobile-kv-grid">
                       <div>
                         <span className="mobile-kv-label">重置:</span>
-                        <strong>{formatDateTime(co.reset_at)}</strong>
+                        <strong className="mono">{formatDateTime(co.reset_at)}</strong>
                       </div>
                       <div>
                         <span className="mobile-kv-label">主机:</span>
                         <span className="mono">{co.host_id}</span>
                       </div>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                      观测于 {formatDateTime(co.observed_at)}
-                    </div>
+                    <div className="text-caption mono">观测于 {formatDateTime(co.observed_at)}</div>
                   </div>
                 ))}
               </div>
@@ -916,18 +824,18 @@ function CycleDetailPanel({
           </div>
         )}
 
-        {/* Post-exhaustion usage (>= 99.5%) */}
+        {/* Post-exhaustion usage */}
         {cycle.post_exhaustion && (
           <div>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+            <div className="section-label">
               额度耗尽后用量（≥99.5% 至重置期间，不计入份额，可能走 AI 点数或其他额度）
             </div>
-            <div className="notice-bar" style={{ fontSize: 12.5 }}>
+            <div className="notice-bar">
               <div className="tabular-nums">
-                时段：{formatDateTime(cycle.post_exhaustion.from)} ~ {formatDateTime(cycle.post_exhaustion.to)} · 合计{' '}
-                <strong>{formatTokens(tokensTotal(cycle.post_exhaustion.tokens))}</strong> Token · 折算{' '}
-                <strong>{formatUSD(cycle.post_exhaustion.usd, true)}</strong>（
-                {formatInt(cycle.post_exhaustion.event_count)} 条事件）
+                时段：<span className="mono">{formatDateTime(cycle.post_exhaustion.from)} ~ {formatDateTime(cycle.post_exhaustion.to)}</span> · 合计{' '}
+                <strong className="mono text-strong">{formatTokens(tokensTotal(cycle.post_exhaustion.tokens))}</strong> Token · 折算{' '}
+                <strong className="mono text-strong">{formatUSD(cycle.post_exhaustion.usd, true)}</strong>（
+                <span className="mono">{formatInt(cycle.post_exhaustion.event_count)}</span> 条事件）
                 {cycle.post_exhaustion.members && cycle.post_exhaustion.members.length > 0 && (
                   <span>
                     {' '}
@@ -944,44 +852,40 @@ function CycleDetailPanel({
 
         {/* Unpriced & Unmatched models */}
         {(unpriced.length > 0 || unmatched.length > 0) && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+          <div className="form-grid">
             {unpriced.length > 0 && (
-              <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 5, padding: 10 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+              <div className="inset-box form-stack" style={{ gap: 8 }}>
+                <div className="text-strong text-secondary">
                   本周期未定价模型（{unpriced.length}，不按 $0 计）
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }} className="tabular-nums">
-                  {unpriced.map((m, i) => (
-                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <span className={m.model ? 'mono' : undefined} style={{ wordBreak: 'break-all' }}>
-                        {formatModelName(m.model)}
-                      </span>
-                      <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                        {formatTokens(tokensTotal(m.tokens))} ({formatInt(m.event_count)} 条)
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                {unpriced.map((m, i) => (
+                  <div key={i} className="setting-row text-caption">
+                    <span className={`text-break${m.model ? ' mono' : ''}`}>
+                      {formatModelName(m.model)}
+                    </span>
+                    <span className="mono nowrap">
+                      {formatTokens(tokensTotal(m.tokens))} ({formatInt(m.event_count)} 条)
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
 
             {unmatched.length > 0 && (
-              <div style={{ border: '1px solid var(--border-subtle)', borderRadius: 5, padding: 10 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+              <div className="inset-box form-stack" style={{ gap: 8 }}>
+                <div className="text-strong text-secondary">
                   本周期未匹配额度池模型（{unmatched.length}）
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }} className="tabular-nums">
-                  {unmatched.map((m, i) => (
-                    <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-                      <span className={m.model ? 'mono' : undefined} style={{ wordBreak: 'break-all' }}>
-                        {formatModelName(m.model)}
-                      </span>
-                      <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                        {formatTokens(tokensTotal(m.tokens))} ({formatInt(m.event_count)} 条)
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                {unmatched.map((m, i) => (
+                  <div key={i} className="setting-row text-caption">
+                    <span className={`text-break${m.model ? ' mono' : ''}`}>
+                      {formatModelName(m.model)}
+                    </span>
+                    <span className="mono nowrap">
+                      {formatTokens(tokensTotal(m.tokens))} ({formatInt(m.event_count)} 条)
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </div>

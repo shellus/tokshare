@@ -10,6 +10,21 @@ export interface InstallCommandOptions {
   nickname?: string;
 }
 
+/**
+ * 按浏览器 navigator 信息识别默认操作系统（Windows 返回 'windows'，macOS/Linux 等返回 'unix'）。
+ */
+export function detectDefaultOs(
+  nav: { userAgent?: string; platform?: string; userAgentData?: { platform?: string } } | null | undefined =
+    typeof navigator !== 'undefined' ? (navigator as unknown as { userAgent?: string; platform?: string; userAgentData?: { platform?: string } }) : null,
+): OsKind {
+  if (!nav) return 'unix';
+  const hint = `${nav.userAgentData?.platform || ''} ${nav.platform || ''} ${nav.userAgent || ''}`.toLowerCase();
+  if (hint.includes('win')) {
+    return 'windows';
+  }
+  return 'unix';
+}
+
 function quoteUnixArg(val: string): string {
   if (/^[a-zA-Z0-9._:/<>-]+$/.test(val)) return val;
   return `'${val.replace(/'/g, `'\\''`)}'`;
