@@ -108,7 +108,15 @@ async function main() {
     provider: 'google',
     kind: 'login',
     label: 'alice-fam@example.invalid',
-    plan_tier: 'ultra',
+    plan_tier: 'Google AI Ultra',
+  };
+  // Alice 个人私有的 Antigravity Pro 账号（不共享；观测 plan_tier="Google AI Pro" 自动带出 Pro 档位）
+  const accAlicePro = {
+    key: 'login|google|alice-pro@example.invalid|',
+    provider: 'google',
+    kind: 'login',
+    label: 'alice-pro@example.invalid',
+    plan_tier: 'Google AI Pro',
   };
   // 同邮箱不同厂商：alice-fam@example.invalid 在 OpenAI Codex 上的登录账号
   const accAliceOpenAISameEmail = {
@@ -123,14 +131,14 @@ async function main() {
     provider: 'google',
     kind: 'login',
     label: 'bob-fam@example.invalid',
-    plan_tier: 'ultra',
+    plan_tier: 'Google AI Ultra',
   };
   const accSharedGoogle = {
     key: 'login|google|shared-seat@example.invalid|',
     provider: 'google',
     kind: 'login',
     label: 'shared-seat@example.invalid',
-    plan_tier: 'ultra',
+    plan_tier: 'Google AI Ultra',
   };
   const accSharedClaude = {
     key: 'login|anthropic|shared-claude@example.invalid|org-demo',
@@ -164,7 +172,8 @@ async function main() {
     provider: 'anthropic',
     kind: 'login',
     label: 'alice-work@example.invalid',
-    plan_tier: 'max',
+    // 模糊的 team 观测，用于演示“未设置档位不显示美元参考值”及账号页手动区分提示
+    plan_tier: 'team',
   };
 
   // 5 个已结束的 gemini_5h 周期（在 now - 100h ~ now - 15h 区间，早于 joined_at，均落入 7d 前移后的 valid_from 之内）
@@ -236,7 +245,7 @@ async function main() {
       observed_at: resetAt - 10 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     });
   }
 
@@ -256,7 +265,7 @@ async function main() {
       observed_at: now - 120 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
     {
       account_ref: accAliceGoogle.key,
@@ -267,7 +276,7 @@ async function main() {
       observed_at: now - 55 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
     {
       account_ref: accAliceGoogle.key,
@@ -278,7 +287,7 @@ async function main() {
       observed_at: now - 3 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
   );
   bobObs.push({
@@ -400,7 +409,7 @@ async function main() {
       observed_at: now - 50 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
     {
       account_ref: accAliceGoogle.key,
@@ -411,7 +420,7 @@ async function main() {
       observed_at: now - 5 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
   );
   bobObs.push(
@@ -424,7 +433,7 @@ async function main() {
       observed_at: now - 48 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
     {
       account_ref: accBobGoogle.key,
@@ -435,7 +444,7 @@ async function main() {
       observed_at: now - 4 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
     // 让 Bob 共享 accSharedGoogle 时也能按 7d 周期前移起点，在活跃周期展开 Bob 时可见双账号
     {
@@ -447,7 +456,7 @@ async function main() {
       observed_at: now - 14 * min,
       clock_offset: 0,
       client: 'antigravity-cli',
-      plan_tier: 'ultra',
+      plan_tier: 'Google AI Ultra',
     },
   );
   carolObs.push({
@@ -672,6 +681,76 @@ async function main() {
     },
   );
 
+  // Antigravity Ultra 20x 家庭组第三方模型池（3p-weekly）：
+  // 40% 已用（参考已用约 $20 / 总额约 $50），tokshare 统计到 ~$24 => 覆盖率 ~120%（演示 >100% 如实展示与提示）
+  aliceObs.push({
+    account_ref: accAliceGoogle.key,
+    quota_pool: '3p-weekly',
+    used_fraction: 0.4,
+    reset_at: gemini7dResetAlice,
+    window_minutes: 10080,
+    observed_at: now - 6 * min,
+    clock_offset: 0,
+    client: 'antigravity-cli',
+    plan_tier: 'Google AI Ultra',
+  });
+  aliceWsEvents.push(
+    makeEvent({
+      id: 'evt-alice-3p-weekly-1',
+      ts: now - 5 * hour,
+      client: 'antigravity-cli',
+      accountRef: accAliceGoogle.key,
+      confidence: 'exact',
+      model: 'claude-opus-5-5',
+      // 1M input ($4) + 1M output ($20) = $24.00 => 120% of $20
+      input: 1_000_000,
+      cacheRead: 0,
+      output: 1_000_000,
+    }),
+  );
+
+  // Alice 个人私有 Antigravity Pro 账号（不共享）：
+  // - gemini-5h：50% 已用（参考 $15 / $30），统计 ~$13.20 => ~88% 正常覆盖率
+  // - gemini-weekly：2% 已用（参考 $2.4 / $120）=> <3% 隐藏覆盖率避免噪声
+  aliceObs.push(
+    {
+      account_ref: accAlicePro.key,
+      quota_pool: 'gemini-5h',
+      used_fraction: 0.5,
+      reset_at: now + 3 * hour,
+      window_minutes: 300,
+      observed_at: now - 8 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'Google AI Pro',
+    },
+    {
+      account_ref: accAlicePro.key,
+      quota_pool: 'gemini-weekly',
+      used_fraction: 0.02,
+      reset_at: now + 5 * day,
+      window_minutes: 10080,
+      observed_at: now - 8 * min,
+      clock_offset: 0,
+      client: 'antigravity-cli',
+      plan_tier: 'Google AI Pro',
+    },
+  );
+  aliceWsEvents.push(
+    makeEvent({
+      id: 'evt-alice-pro-g5h-1',
+      ts: now - 35 * min,
+      client: 'antigravity-cli',
+      accountRef: accAlicePro.key,
+      confidence: 'exact',
+      model: 'gemini-2.5-pro',
+      // 160k input ($0.20) + 1.3M output ($13.00) = $13.20 => 88% of $15
+      input: 160_000,
+      cacheRead: 0,
+      output: 1_300_000,
+    }),
+  );
+
   // Alice 个人私有 API 账号 + 同邮箱双工作空间账号用量（不共享）
   for (let d = 3; d >= 0; d--) {
     aliceWsEvents.push(
@@ -713,6 +792,18 @@ async function main() {
       output: 7_400,
     }),
   );
+  // 为模糊 team 账号补一条 seven_day 观测，验证个人周期页无档位时不显示参考美元
+  aliceObs.push({
+    account_ref: accAliceOrgBeta.key,
+    quota_pool: 'seven_day',
+    used_fraction: 0.18,
+    reset_at: now + 3 * day,
+    window_minutes: 10080,
+    observed_at: now - 15 * min,
+    clock_offset: 0,
+    client: 'claude-code',
+    plan_tier: 'team',
+  });
 
   // 3. 先上报主机、账号、历史事件与 7d 观测（让随后的 share 自动前移起点到 now - 6d）
   await req('POST', '/api/v1/ingest', {
@@ -733,6 +824,7 @@ async function main() {
       },
       accounts: [
         accAliceGoogle,
+        accAlicePro,
         accAliceOpenAISameEmail,
         accSharedClaude,
         accSharedApi,
@@ -858,6 +950,13 @@ async function main() {
   ]);
   const aliceAccs = (await req('GET', '/api/v1/me/accounts', { bearer: alice.key })).json.accounts;
   for (const acc of aliceAccs) {
+    if (acc.key === accAliceGoogle.key) {
+      // Alice 手动将 Google AI Ultra 账号设置为 Ultra 20x（观测无法区分 5x/20x）
+      await req('PATCH', `/api/v1/me/accounts/${acc.id}`, {
+        bearer: alice.key,
+        body: { quota_tier: 'antigravity-ultra-20x' },
+      });
+    }
     if (aliceShareKeys.has(acc.key)) {
       await req('POST', '/api/v1/me/shares', {
         bearer: alice.key,

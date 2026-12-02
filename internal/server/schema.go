@@ -253,4 +253,7 @@ CREATE INDEX idx_pools_owner ON pools(owner_user_id);
 
 DELETE FROM sessions WHERE kind IN ('pool', 'pool_admin');
 `,
+	`
+ALTER TABLE accounts ADD COLUMN quota_tier TEXT NOT NULL DEFAULT '';
+`,
 }

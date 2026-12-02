@@ -3,7 +3,7 @@ import { Button } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import { RefreshCw, Settings } from 'lucide-react';
 import { api } from '../../api/client';
-import type { PoolAccount, QuotaGroup } from '../../api/types';
+import type { PoolAccount, QuotaGroup, QuotaRefCatalog } from '../../api/types';
 import { AccountDisplay, ProviderBadge } from '../../components/AccountDisplay';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { buildAccountMetaMap, isAccountQuotaGroupId } from '../../utils/accountLabel';
@@ -14,6 +14,7 @@ import {
   formatUsageCost,
 } from '../../utils/format';
 import { getMemberColor } from '../../utils/memberColors';
+import { buildTierLabelMap } from '../../utils/quotaValue';
 import { usePoolOutlet } from './PoolLayout';
 
 export default function PoolAccountsPage() {
@@ -21,6 +22,7 @@ export default function PoolAccountsPage() {
 
   const [groups, setGroups] = useState<QuotaGroup[]>([]);
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
+  const [quotaRefs, setQuotaRefs] = useState<QuotaRefCatalog | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -31,12 +33,14 @@ export default function PoolAccountsPage() {
       else setLoading(true);
       setError(null);
       try {
-        const [grpRes, accRes] = await Promise.all([
+        const [grpRes, accRes, refRes] = await Promise.all([
           api.getPoolQuotaGroups(poolId),
           api.getPoolAccounts(poolId),
+          api.getQuotaRefs().catch(() => null),
         ]);
         setGroups(grpRes.quota_groups || []);
         setAccounts(accRes.accounts || []);
+        if (refRes) setQuotaRefs(refRes);
       } catch (err) {
         setError(err);
       } finally {
@@ -59,6 +63,7 @@ export default function PoolAccountsPage() {
     () => ({ ...poolMetaMap, ...buildAccountMetaMap(accounts) }),
     [poolMetaMap, accounts],
   );
+  const tierLabelMap = useMemo(() => buildTierLabelMap(quotaRefs), [quotaRefs]);
   const base = `/pools/${encodeURIComponent(poolId)}`;
 
   return (
@@ -230,14 +235,31 @@ export default function PoolAccountsPage() {
                     {accounts.map((a) => {
                       const c = formatUsageCost(a.usage);
                       const isDefaultGroup = isAccountQuotaGroupId(a.quota_group_id, accountMetaMap);
+                      const resolvedTierLabel = a.effective_quota_tier
+                        ? tierLabelMap[a.effective_quota_tier] || a.effective_quota_tier
+                        : '';
                       return (
                         <tr key={a.account_key}>
                           <td>
                             <AccountDisplay
                               account={a}
                               metaMap={accountMetaMap}
-                              showPlanTier
+                              showPlanTier={!resolvedTierLabel}
                               showQuotaPools
+                              extraBadges={
+                                resolvedTierLabel ? (
+                                  <span
+                                    className="status-pill accent"
+                                    title={
+                                      a.quota_tier_source === 'auto'
+                                        ? `按观测档位（${a.plan_tier || resolvedTierLabel}）自动识别`
+                                        : `由账号所有者设置${a.plan_tier ? `（观测：${a.plan_tier}）` : ''}`
+                                    }
+                                  >
+                                    {resolvedTierLabel}
+                                  </span>
+                                ) : undefined
+                              }
                             />
                           </td>
                           <td>
@@ -284,14 +306,22 @@ export default function PoolAccountsPage() {
                   {accounts.map((a) => {
                     const c = formatUsageCost(a.usage);
                     const isDefaultGroup = isAccountQuotaGroupId(a.quota_group_id, accountMetaMap);
+                    const resolvedTierLabel = a.effective_quota_tier
+                      ? tierLabelMap[a.effective_quota_tier] || a.effective_quota_tier
+                      : '';
                     return (
                       <div key={a.account_key} className="mobile-stack-item">
                         <div className="mobile-stack-head">
                           <AccountDisplay
                             account={a}
                             metaMap={accountMetaMap}
-                            showPlanTier
+                            showPlanTier={!resolvedTierLabel}
                             showQuotaPools
+                            extraBadges={
+                              resolvedTierLabel ? (
+                                <span className="status-pill accent">{resolvedTierLabel}</span>
+                              ) : undefined
+                            }
                           />
                           <strong className="mono">{c.text}</strong>
                         </div>

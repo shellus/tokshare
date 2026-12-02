@@ -349,6 +349,19 @@ func Compute(in Input) Result {
 			calibrations = append(calibrations, *latestCal)
 		}
 		for _, rt := range rts {
+			manualTier := resolveManualTierForCycle(rt, in)
+			tid, tlabel, tsrc, qv := ComputeQuotaValue(
+				rt.out.Provider,
+				rt.out.QuotaPool,
+				manualTier,
+				rt.out.PlanTier,
+				rt.out.UsedFraction,
+				rt.out.ReportedUSD,
+			)
+			rt.out.QuotaTier = tid
+			rt.out.QuotaTierLabel = tlabel
+			rt.out.QuotaTierSource = tsrc
+			rt.out.QuotaValue = qv
 			allCycles = append(allCycles, rt.out)
 		}
 	}

@@ -298,6 +298,7 @@ func (c builtinCycleCalculator) computePoolCyclesWithCatalog(in CycleInput, cat 
 		Shares:           shares,
 		QuotaGroups:      qGroups,
 		GroupAssignments: gAssigns,
+		AccountTiers:     in.AccountTiers,
 		Events:           events,
 		Observations:     obs,
 		RejectedEvents:   rejEvents,
@@ -333,12 +334,16 @@ func (c builtinCycleCalculator) computePersonalCyclesWithCatalog(in PersonalCycl
 	}
 
 	qGroups := make([]cycles.QuotaGroup, 0, len(in.Accounts))
+	accountTiers := make(map[string]string)
 	for _, a := range in.Accounts {
 		qGroups = append(qGroups, cycles.QuotaGroup{
 			ID:       a.Key,
 			Provider: model.Provider(a.Provider),
 			Name:     a.Label,
 		})
+		if a.QuotaTier != "" {
+			accountTiers[a.Key] = a.QuotaTier
+		}
 	}
 
 	events := make([]cycles.SharedEvent, 0, len(in.Events))
@@ -401,6 +406,7 @@ func (c builtinCycleCalculator) computePersonalCyclesWithCatalog(in PersonalCycl
 		Members:        []cycles.Member{{UserID: in.UserID, Nickname: in.UserName}},
 		Hosts:          hosts,
 		QuotaGroups:    qGroups,
+		AccountTiers:   accountTiers,
 		Events:         events,
 		Observations:   obs,
 		RejectedEvents: rejEvents,

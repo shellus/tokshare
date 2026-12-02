@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"tokshare/internal/model"
+	"tokshare/internal/pricing"
 	"tokshare/internal/server/poolread"
 )
 
@@ -1244,7 +1245,7 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT a.id, a.account_key, a.provider, a.kind, a.label, a.plan_tier, a.first_seen, a.last_seen,
+		SELECT a.id, a.account_key, a.provider, a.kind, a.label, a.plan_tier, a.quota_tier, a.first_seen, a.last_seen,
 			EXISTS(SELECT 1 FROM shares s WHERE s.account_id = a.id) AS ever_shared
 		FROM accounts a
 		WHERE a.user_id = ?
@@ -1264,30 +1265,34 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 		StartResolved bool   `json:"start_resolved"`
 	}
 	type accResp struct {
-		ID           int64                 `json:"id"`
-		Key          string                `json:"key"`
-		Provider     string                `json:"provider"`
-		Kind         string                `json:"kind"`
-		Label        string                `json:"label"`
-		PlanTier     string                `json:"plan_tier"`
-		FirstSeen    int64                 `json:"first_seen"`
-		LastSeen     int64                 `json:"last_seen"`
-		LastUsedAt   int64                 `json:"last_used_at"`
-		Clients      []string              `json:"clients"`
-		QuotaPools   []string              `json:"quota_pools"`
-		RecentUsage  poolread.UsageSummary `json:"recent_usage"`
-		EverShared   bool                  `json:"ever_shared"`
-		ActiveShares []activeShareRef      `json:"active_shares"`
+		ID                 int64                 `json:"id"`
+		Key                string                `json:"key"`
+		Provider           string                `json:"provider"`
+		Kind               string                `json:"kind"`
+		Label              string                `json:"label"`
+		PlanTier           string                `json:"plan_tier"`
+		QuotaTier          string                `json:"quota_tier"`
+		EffectiveQuotaTier string                `json:"effective_quota_tier"`
+		QuotaTierSource    string                `json:"quota_tier_source"`
+		FirstSeen          int64                 `json:"first_seen"`
+		LastSeen           int64                 `json:"last_seen"`
+		LastUsedAt         int64                 `json:"last_used_at"`
+		Clients            []string              `json:"clients"`
+		QuotaPools         []string              `json:"quota_pools"`
+		RecentUsage        poolread.UsageSummary `json:"recent_usage"`
+		EverShared         bool                  `json:"ever_shared"`
+		ActiveShares       []activeShareRef      `json:"active_shares"`
 	}
 	accounts := make([]accResp, 0)
 	byID := map[int64]int{}
 	for rows.Next() {
 		var a accResp
 		var ever int
-		if err := rows.Scan(&a.ID, &a.Key, &a.Provider, &a.Kind, &a.Label, &a.PlanTier, &a.FirstSeen, &a.LastSeen, &ever); err != nil {
+		if err := rows.Scan(&a.ID, &a.Key, &a.Provider, &a.Kind, &a.Label, &a.PlanTier, &a.QuotaTier, &a.FirstSeen, &a.LastSeen, &ever); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描账号失败")
 			return
 		}
+		a.EffectiveQuotaTier, a.QuotaTierSource = pricing.ResolveQuotaTier(model.Provider(a.Provider), a.QuotaTier, a.PlanTier)
 		a.EverShared = ever != 0
 		a.Clients = make([]string, 0)
 		a.QuotaPools = make([]string, 0)
@@ -1485,6 +1490,87 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
 }
 
+func (s *Server) handlePatchMeAccount(w http.ResponseWriter, r *http.Request) {
+	userID, _, ok := s.authPersonal(w, r)
+	if !ok {
+		return
+	}
+	accID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || accID <= 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "无效的账号 ID")
+		return
+	}
+	var req struct {
+		QuotaTier *string `json:"quota_tier"`
+	}
+	if err := decodeJSON(r, &req, 16<<10); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
+		return
+	}
+	if req.QuotaTier == nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请提供 quota_tier 字段")
+		return
+	}
+
+	ctx := r.Context()
+	var accKey, provider, kind, label, planTier string
+	err = s.db.QueryRowContext(ctx, `
+		SELECT account_key, provider, kind, label, plan_tier
+		FROM accounts
+		WHERE id = ? AND user_id = ?
+	`, accID, userID).Scan(&accKey, &provider, &kind, &label, &planTier)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "not_found", "账号不存在")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询账号失败")
+		return
+	}
+
+	nextTier := strings.ToLower(strings.TrimSpace(*req.QuotaTier))
+	if nextTier != "" {
+		if model.AccountKind(kind) != model.AccountLogin {
+			writeError(w, http.StatusBadRequest, "bad_request", "仅登录账号支持设置套餐档位")
+			return
+		}
+		if !pricing.ValidQuotaTierForProvider(model.Provider(provider), nextTier) {
+			writeError(w, http.StatusBadRequest, "bad_request", "套餐档位无效或与账号提供方不匹配")
+			return
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE accounts SET quota_tier = ? WHERE id = ? AND user_id = ?
+	`, nextTier, accID, userID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "更新套餐档位失败")
+		return
+	}
+
+	now := s.now().UnixMilli()
+	s.cycleCache.Invalidate("user", userID)
+	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "account", TS: now})
+	if pids, err := s.poolRead.AffectedPoolsForAccount(ctx, userID, accID); err == nil {
+		for _, pid := range pids {
+			s.cycleCache.Invalidate("pool", pid)
+			s.sse.Publish(SSEEvent{Scope: "pool", ID: pid, Reason: "account", TS: now})
+		}
+	}
+
+	effTier, src := pricing.ResolveQuotaTier(model.Provider(provider), nextTier, planTier)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":                   accID,
+		"key":                  accKey,
+		"provider":             provider,
+		"kind":                 kind,
+		"label":                label,
+		"plan_tier":            planTier,
+		"quota_tier":           nextTier,
+		"effective_quota_tier": effTier,
+		"quota_tier_source":    src,
+	})
+}
+
 func (s *Server) handleMeObservations(w http.ResponseWriter, r *http.Request) {
 	userID, _, ok := s.authPersonal(w, r)
 	if !ok {
@@ -1577,7 +1663,7 @@ func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from
 	}
 
 	// 2. 账号元数据。
-	aRows, err := s.readDB.QueryContext(ctx, `SELECT account_key, provider, label FROM accounts WHERE user_id = ?`, userID)
+	aRows, err := s.readDB.QueryContext(ctx, `SELECT account_key, provider, label, quota_tier FROM accounts WHERE user_id = ?`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1585,7 +1671,7 @@ func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from
 	accounts := make([]PersonalAccountMeta, 0)
 	for aRows.Next() {
 		var a PersonalAccountMeta
-		if err := aRows.Scan(&a.Key, &a.Provider, &a.Label); err != nil {
+		if err := aRows.Scan(&a.Key, &a.Provider, &a.Label, &a.QuotaTier); err != nil {
 			return nil, err
 		}
 		accounts = append(accounts, a)

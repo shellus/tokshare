@@ -288,18 +288,21 @@ type SharerRef struct {
 }
 
 type PoolAccount struct {
-	AccountKey     string       `json:"account_key"`
-	Provider       string       `json:"provider"`
-	Kind           string       `json:"kind"`
-	Label          string       `json:"label"`
-	PlanTier       string       `json:"plan_tier"`
-	Clients        []string     `json:"clients"`
-	QuotaPools     []string     `json:"quota_pools"`
-	LastUsedAt     int64        `json:"last_used_at"`
-	QuotaGroupID   string       `json:"quota_group_id"`
-	QuotaGroupName string       `json:"quota_group_name"`
-	ActiveSharers  []SharerRef  `json:"active_sharers"`
-	Usage          UsageSummary `json:"usage"`
+	AccountKey         string       `json:"account_key"`
+	Provider           string       `json:"provider"`
+	Kind               string       `json:"kind"`
+	Label              string       `json:"label"`
+	PlanTier           string       `json:"plan_tier"`
+	QuotaTier          string       `json:"quota_tier"`
+	EffectiveQuotaTier string       `json:"effective_quota_tier"`
+	QuotaTierSource    string       `json:"quota_tier_source"`
+	Clients            []string     `json:"clients"`
+	QuotaPools         []string     `json:"quota_pools"`
+	LastUsedAt         int64        `json:"last_used_at"`
+	QuotaGroupID       string       `json:"quota_group_id"`
+	QuotaGroupName     string       `json:"quota_group_name"`
+	ActiveSharers      []SharerRef  `json:"active_sharers"`
+	Usage              UsageSummary `json:"usage"`
 }
 
 type PoolShare struct {
@@ -382,6 +385,7 @@ type CycleInput struct {
 	Members           []PoolMember
 	Hosts             []PoolHost
 	Accounts          []PoolAccount
+	AccountTiers      map[string]string
 	Shares            []PoolShare
 	QuotaGroups       []QuotaGroup
 	Events            []PoolEvent

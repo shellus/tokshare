@@ -11,6 +11,7 @@ import type {
   MePoolMembership,
   MeProfile,
   MeShare,
+  PatchMeAccountResponse,
   PersonalAccount,
   PersonalEventsResponse,
   PersonalHost,
@@ -27,6 +28,7 @@ import type {
   PriceRulePayload,
   PricingEntry,
   QuotaGroup,
+  QuotaRefCatalog,
   RotateKeyResponse,
   SessionResponse,
   SiteAdminOverview,
@@ -129,6 +131,7 @@ export const api = {
   // Public & Auth
   getHealth: () => request<HealthResponse>('/api/v1/health'),
   getPublicPrices: () => request<{ prices: PricingEntry[]; overrides: PriceRule[] }>('/api/v1/prices'),
+  getQuotaRefs: () => request<QuotaRefCatalog>('/api/v1/quota-refs'),
   getInviteInfo: (poolKey: string) =>
     request<InviteInfoResponse>(`/api/v1/invites/${encodeURIComponent(poolKey)}`),
   register: (payload: { username: string; password: string; name?: string }) =>
@@ -193,6 +196,11 @@ export const api = {
   }) => request<PersonalEventsResponse>(`/api/v1/me/events${buildQuery(params)}`),
   getMeHosts: () => request<{ hosts: PersonalHost[] }>('/api/v1/me/hosts'),
   getMeAccounts: () => request<{ accounts: PersonalAccount[] }>('/api/v1/me/accounts'),
+  updateMeAccountQuotaTier: (accountId: number, quota_tier: string) =>
+    request<PatchMeAccountResponse>(`/api/v1/me/accounts/${accountId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ quota_tier }),
+    }),
   getMeObservations: (params: {
     account_id?: number;
     from?: number;

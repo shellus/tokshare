@@ -49,6 +49,10 @@ func (s *Server) handlePublicPrices(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handlePublicQuotaRefs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, pricing.DefaultQuotaRefs())
+}
+
 // --- SSE ---
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {

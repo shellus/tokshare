@@ -4,11 +4,13 @@ import { Link } from 'react-router-dom';
 import { RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type {
+  Cycle,
   PersonalAccount,
   PersonalEventsResponse,
   PersonalHost,
   PersonalOverviewResponse,
 } from '../../api/types';
+import { ActiveCyclesQuotaStrip } from '../../components/ActiveCyclesQuotaStrip';
 import { AddMachinePanel } from '../../components/AddMachinePanel';
 import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import {
@@ -73,6 +75,7 @@ export default function PersonalOverviewPage() {
   const [eventsPage, setEventsPage] = useState<PersonalEventsResponse | null>(null);
   const [hosts, setHosts] = useState<PersonalHost[]>([]);
   const [accounts, setAccounts] = useState<PersonalAccount[]>([]);
+  const [activeCycles, setActiveCycles] = useState<Cycle[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -97,7 +100,7 @@ export default function PersonalOverviewPage() {
           account_id: filters.account_id || undefined,
           model: filters.model || undefined,
         };
-        const [ov, hostsRes, accountsRes, evRes] = await Promise.all([
+        const [ov, hostsRes, accountsRes, evRes, cycRes] = await Promise.all([
           api.getMeOverview({
             ...commonParams,
             bucket: filters.bucket,
@@ -112,11 +115,13 @@ export default function PersonalOverviewPage() {
                 offset: (pageNum - 1) * PAGE_SIZE,
               })
             : Promise.resolve(null),
+          api.getMeCycles({ tz_offset: getTzOffsetMinutes() }).catch(() => null),
         ]);
         setOverview(ov);
         setHosts(hostsRes.hosts || []);
         setAccounts(accountsRes.accounts || []);
         if (evRes) setEventsPage(evRes);
+        if (cycRes) setActiveCycles(cycRes.cycles || []);
       } catch (err) {
         setError(err);
       } finally {
@@ -373,6 +378,14 @@ export default function PersonalOverviewPage() {
               </div>
             </div>
           </div>
+
+          {/* Active Cycles Quota Reference Strip */}
+          <ActiveCyclesQuotaStrip
+            cycles={activeCycles}
+            cyclesLink="/me/cycles"
+            accountMetaMap={accountMetaMap}
+            mode="personal"
+          />
 
           {/* Time Series */}
           <TimeSeriesChart series={overview.series} bucket={overview.bucket} title="个人用量趋势" />

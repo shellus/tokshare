@@ -670,10 +670,10 @@ func TestV11MigrationFromLegacyV2Database(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = srv.Close() })
 
-	// 校验 user_version == 3 且迁移前备份存在。
+	// 校验 user_version == len(migrations) 且迁移前备份存在。
 	var ver int
-	if err := srv.db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil || ver != 3 {
-		t.Fatalf("expected user_version=3, got %d err=%v", ver, err)
+	if err := srv.db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil || ver != len(migrations) {
+		t.Fatalf("expected user_version=%d, got %d err=%v", len(migrations), ver, err)
 	}
 	if _, err := os.Stat(dbPath + ".bak"); err != nil {
 		t.Fatalf("expected pre-migration backup %s.bak: %v", dbPath, err)

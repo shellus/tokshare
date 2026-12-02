@@ -5,6 +5,7 @@ import { api } from '../../api/client';
 import type { CyclesResult, PersonalAccount, PersonalObservation } from '../../api/types';
 import { AccountDisplay } from '../../components/AccountDisplay';
 import { CycleShareBar } from '../../components/CycleShareBar';
+import { QuotaValueSummary } from '../../components/QuotaValueSummary';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
 import {
@@ -152,7 +153,18 @@ export default function PersonalCyclesPage() {
                           layout="inline"
                         />
                         <span className="status-pill neutral" title={cyc.quota_pool}>{quotaPoolLabel(cyc.quota_pool)}</span>
-                        {cyc.plan_tier && <span className="status-pill accent">{cyc.plan_tier}</span>}
+                        {(cyc.quota_tier_label || cyc.plan_tier) && (
+                          <span
+                            className="status-pill accent"
+                            title={
+                              cyc.quota_tier_label && cyc.plan_tier && cyc.plan_tier !== cyc.quota_tier_label
+                                ? `观测档位：${cyc.plan_tier}`
+                                : undefined
+                            }
+                          >
+                            {cyc.quota_tier_label || cyc.plan_tier}
+                          </span>
+                        )}
                         <span
                           className={`status-pill ${
                             cyc.status === 'active'
@@ -180,6 +192,8 @@ export default function PersonalCyclesPage() {
 
                     <div className="panel-body-stack">
                       <CycleShareBar cycle={cyc} mode="personal" />
+
+                      <QuotaValueSummary cycle={cyc} />
 
                       <div className="setting-row-divider action-row text-secondary tabular-nums" style={{ gap: '8px 24px' }}>
                         <span>

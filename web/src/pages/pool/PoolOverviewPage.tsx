@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type {
+  Cycle,
   PoolAccount,
   PoolEventsResponse,
   PoolHost,
@@ -11,6 +12,7 @@ import type {
   PoolOverviewResponse,
   QuotaGroup,
 } from '../../api/types';
+import { ActiveCyclesQuotaStrip } from '../../components/ActiveCyclesQuotaStrip';
 import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import {
   EmptyState,
@@ -80,6 +82,7 @@ export default function PoolOverviewPage() {
   const [hosts, setHosts] = useState<PoolHost[]>([]);
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
   const [groups, setGroups] = useState<QuotaGroup[]>([]);
+  const [activeCycles, setActiveCycles] = useState<Cycle[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -103,7 +106,7 @@ export default function PoolOverviewPage() {
           quota_group_id: filters.quota_group_id || undefined,
           model: filters.model || undefined,
         };
-        const [ov, memRes, hostRes, accRes, grpRes, evRes] = await Promise.all([
+        const [ov, memRes, hostRes, accRes, grpRes, evRes, cycRes] = await Promise.all([
           api.getPoolOverview(poolId, {
             ...common,
             bucket: filters.bucket,
@@ -120,6 +123,7 @@ export default function PoolOverviewPage() {
                 offset: (pageNum - 1) * PAGE_SIZE,
               })
             : Promise.resolve(null),
+          api.getPoolCycles(poolId, { tz_offset: getTzOffsetMinutes() }).catch(() => null),
         ]);
         setOverview(ov);
         setMembers(memRes.members || []);
@@ -127,6 +131,7 @@ export default function PoolOverviewPage() {
         setAccounts(accRes.accounts || []);
         setGroups(grpRes.quota_groups || []);
         if (evRes) setEventsPage(evRes);
+        if (cycRes) setActiveCycles(cycRes.cycles || []);
       } catch (err) {
         setError(err);
       } finally {
@@ -412,6 +417,13 @@ export default function PoolOverviewPage() {
               </div>
             </div>
           </div>
+
+          <ActiveCyclesQuotaStrip
+            cycles={activeCycles}
+            cyclesLink={`${base}/cycles`}
+            accountMetaMap={accountMetaMap}
+            mode="pool"
+          />
 
           <TimeSeriesChart series={overview.series} bucket={overview.bucket} title="拼车池共享用量趋势" />
 

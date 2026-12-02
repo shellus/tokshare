@@ -1,0 +1,869 @@
+{
+  "updated_at": "2026-12-02",
+  "tiers": [
+    {
+      "id": "antigravity-pro",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "label": "Google AI Pro",
+      "short_label": "Pro",
+      "note": "Antigravity Pro 订阅"
+    },
+    {
+      "id": "antigravity-ultra-5x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "label": "Google AI Ultra 5x",
+      "short_label": "Ultra 5x",
+      "note": "Antigravity Ultra 5x 订阅（$100/月档）"
+    },
+    {
+      "id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "label": "Google AI Ultra 20x",
+      "short_label": "Ultra 20x",
+      "note": "Antigravity Ultra 20x 订阅（$200/月档）"
+    },
+    {
+      "id": "claude-pro",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "label": "Claude Pro",
+      "short_label": "Pro",
+      "note": "Claude Pro 订阅（$20/月）"
+    },
+    {
+      "id": "claude-max",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "label": "Claude Max",
+      "short_label": "Max",
+      "note": "Claude Max 订阅（$100/月，原 Max 5x）"
+    },
+    {
+      "id": "claude-ultra",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "label": "Claude Ultra",
+      "short_label": "Ultra",
+      "note": "Claude Ultra 订阅（$200/月，原 Max 20x，已验证账号无 5h 限）"
+    },
+    {
+      "id": "claude-team-standard",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "label": "Claude Team Standard",
+      "short_label": "Team Standard",
+      "note": "Claude Team Standard（$25/席）"
+    },
+    {
+      "id": "claude-team-premium",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "label": "Claude Team Premium",
+      "short_label": "Team Premium",
+      "note": "Claude Team Premium（$125/席）"
+    },
+    {
+      "id": "codex-plus",
+      "provider": "openai",
+      "clients": ["codex"],
+      "label": "ChatGPT Plus",
+      "short_label": "Plus",
+      "note": "ChatGPT Plus 订阅（$20/月）"
+    },
+    {
+      "id": "codex-business-standard",
+      "provider": "openai",
+      "clients": ["codex"],
+      "label": "ChatGPT Business Standard",
+      "short_label": "Business Standard",
+      "note": "ChatGPT Business Standard（$25–$30/席，原 Team）"
+    },
+    {
+      "id": "codex-pro-100",
+      "provider": "openai",
+      "clients": ["codex"],
+      "label": "ChatGPT Pro 100",
+      "short_label": "Pro 100",
+      "note": "ChatGPT Pro 100 订阅（$100/月，原 Pro 5x / prolite，无 5h 限）"
+    },
+    {
+      "id": "codex-business-premium",
+      "provider": "openai",
+      "clients": ["codex"],
+      "label": "ChatGPT Business Premium",
+      "short_label": "Business Premium",
+      "note": "ChatGPT Business Premium（$100/席，无 5h 限）"
+    },
+    {
+      "id": "codex-pro-200",
+      "provider": "openai",
+      "clients": ["codex"],
+      "label": "ChatGPT Pro 200",
+      "short_label": "Pro 200",
+      "note": "ChatGPT Pro 200 订阅（$200/月，原 Pro 20x，无 5h 限）"
+    },
+    {
+      "id": "codex-pro-500",
+      "provider": "openai",
+      "clients": ["codex"],
+      "label": "ChatGPT Pro 500",
+      "short_label": "Pro 500",
+      "note": "ChatGPT Pro 500 订阅（$500/月，无 5h 限）"
+    }
+  ],
+  "entries": [
+    {
+      "tier_id": "antigravity-pro",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-5h",
+      "window": "5h",
+      "value_usd": 30,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）理论上限；Carbon 等高权重模型折算更低",
+      "sources": [
+        {
+          "label": "Reddit r/google_antigravity (1xt8owo)",
+          "url": "https://www.reddit.com/r/google_antigravity/comments/1xt8owo/measured_gemini_4_carbon_shipped_with_the_exact/"
+        },
+        {
+          "label": "linux.do #3280215",
+          "url": "https://linux.do/t/topic/3280215"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-pro",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-weekly",
+      "window": "weekly",
+      "value_usd": 120,
+      "range_min_usd": 105,
+      "range_max_usd": 120,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）理论上限 $120（周 = 4 × 5h），ModelDial 聚合估值约 $105；Carbon 折算更低",
+      "sources": [
+        {
+          "label": "Reddit r/google_antigravity (1xt8owo)",
+          "url": "https://www.reddit.com/r/google_antigravity/comments/1xt8owo/measured_gemini_4_carbon_shipped_with_the_exact/"
+        },
+        {
+          "label": "ModelDial Google Subscriptions",
+          "url": "https://modeldial.com/subscriptions?period=week&view=catalog&currency=USD&provider=Google"
+        },
+        {
+          "label": "linux.do #3280215",
+          "url": "https://linux.do/t/topic/3280215"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-pro",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "3p-5h",
+      "window": "5h",
+      "value_usd": 5,
+      "range_min_usd": 5,
+      "range_max_usd": 7.5,
+      "as_of": "2026-12-02",
+      "note": "第三方模型池（Claude Opus / Sonnet 5.5）按周限 $10–$15 及「周 ≈ 2 × 5h」关系折算，样本较少误差偏大",
+      "sources": [
+        {
+          "label": "linux.do #3267698",
+          "url": "https://linux.do/t/topic/3267698/5"
+        },
+        {
+          "label": "NodeSeek #1092107",
+          "url": "https://www.nodeseek.com/post-1092107-1"
+        },
+        {
+          "label": "linux.do #3220757",
+          "url": "https://linux.do/t/topic/3220757"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-pro",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "3p-weekly",
+      "window": "weekly",
+      "value_usd": 10,
+      "range_min_usd": 10,
+      "range_max_usd": 15,
+      "as_of": "2026-12-02",
+      "note": "第三方模型池（Claude Opus / Sonnet 5.5）社区实测约 $10–$15/周",
+      "sources": [
+        {
+          "label": "linux.do #3267698",
+          "url": "https://linux.do/t/topic/3267698/5"
+        },
+        {
+          "label": "NodeSeek #1092107",
+          "url": "https://www.nodeseek.com/post-1092107-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-5x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-5h",
+      "window": "5h",
+      "value_usd": 150,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）受控 A/B 实测理论上限 $150；Carbon 按高权重扣减时账面更低",
+      "sources": [
+        {
+          "label": "Google AI Dev Forum #196351",
+          "url": "https://discuss.ai.google.dev/t/gemini-4-argon-draws-antigravity-quota-at-3x-gemini-3-8-flash-per-published-dollar-clean-a-b-same-bucket/196351"
+        },
+        {
+          "label": "Reddit r/google_antigravity (1xt8owo)",
+          "url": "https://www.reddit.com/r/google_antigravity/comments/1xt8owo/measured_gemini_4_carbon_shipped_with_the_exact/"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-5x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-weekly",
+      "window": "weekly",
+      "value_usd": 600,
+      "range_min_usd": 450,
+      "range_max_usd": 600,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）理论上限 $600（周 = 4 × 5h），实测可见约 $450–$600；Carbon 折算更低",
+      "sources": [
+        {
+          "label": "Reddit r/google_antigravity (1xt8owo)",
+          "url": "https://www.reddit.com/r/google_antigravity/comments/1xt8owo/measured_gemini_4_carbon_shipped_with_the_exact/"
+        },
+        {
+          "label": "ModelDial Google Subscriptions",
+          "url": "https://modeldial.com/subscriptions?period=week&view=catalog&currency=USD&provider=Google"
+        },
+        {
+          "label": "linux.do #3209773",
+          "url": "https://linux.do/t/topic/3209773"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-5x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "3p-5h",
+      "window": "5h",
+      "value_usd": 12.5,
+      "range_min_usd": 10,
+      "range_max_usd": 12.5,
+      "as_of": "2026-12-02",
+      "note": "第三方模型池（Claude Opus / Sonnet 5.5）按周限 $20–$25 及「周 ≈ 2 × 5h」关系折算",
+      "sources": [
+        {
+          "label": "linux.do #3091900",
+          "url": "https://linux.do/t/topic/3091900/3"
+        },
+        {
+          "label": "NodeSeek #1071965",
+          "url": "https://www.nodeseek.com/post-1071965-1"
+        },
+        {
+          "label": "linux.do #3220757",
+          "url": "https://linux.do/t/topic/3220757"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-5x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "3p-weekly",
+      "window": "weekly",
+      "value_usd": 25,
+      "range_min_usd": 20,
+      "range_max_usd": 25,
+      "as_of": "2026-12-02",
+      "note": "第三方模型池（Claude Opus / Sonnet 5.5）社区实测约 $20–$25/周",
+      "sources": [
+        {
+          "label": "linux.do #3091900",
+          "url": "https://linux.do/t/topic/3091900/3"
+        },
+        {
+          "label": "NodeSeek #1071965",
+          "url": "https://www.nodeseek.com/post-1071965-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-5h",
+      "window": "5h",
+      "value_usd": 600,
+      "range_min_usd": 400,
+      "range_max_usd": 600,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）理论上限 $600，扣除后台压缩与安全审查后实际可见约 $400–$600；Carbon 折算更低",
+      "sources": [
+        {
+          "label": "Google AI Dev Forum #196351",
+          "url": "https://discuss.ai.google.dev/t/gemini-4-argon-draws-antigravity-quota-at-3x-gemini-3-8-flash-per-published-dollar-clean-a-b-same-bucket/196351"
+        },
+        {
+          "label": "Reddit r/google_antigravity (1xt8owo)",
+          "url": "https://www.reddit.com/r/google_antigravity/comments/1xt8owo/measured_gemini_4_carbon_shipped_with_the_exact/"
+        },
+        {
+          "label": "linux.do #3280215",
+          "url": "https://linux.do/t/topic/3280215"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-weekly",
+      "window": "weekly",
+      "value_usd": 2400,
+      "range_min_usd": 1600,
+      "range_max_usd": 2200,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）理论上限 $2,400（周 = 4 × 5h），扣除后台压缩与安全审查后实际可见约 $1,600–$2,200；Carbon 折算更低",
+      "sources": [
+        {
+          "label": "Reddit r/google_antigravity (1xt8owo)",
+          "url": "https://www.reddit.com/r/google_antigravity/comments/1xt8owo/measured_gemini_4_carbon_shipped_with_the_exact/"
+        },
+        {
+          "label": "ModelDial Google Subscriptions",
+          "url": "https://modeldial.com/subscriptions?period=week&view=catalog&currency=USD&provider=Google"
+        },
+        {
+          "label": "linux.do #3209773",
+          "url": "https://linux.do/t/topic/3209773"
+        },
+        {
+          "label": "linux.do #3280215",
+          "url": "https://linux.do/t/topic/3280215"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "3p-5h",
+      "window": "5h",
+      "value_usd": 25,
+      "range_min_usd": 20,
+      "range_max_usd": 25,
+      "as_of": "2026-12-02",
+      "note": "第三方模型池（Claude Opus / Sonnet 5.5）独立小池，实测约 $20–$25/5h",
+      "sources": [
+        {
+          "label": "linux.do #3147267",
+          "url": "https://linux.do/t/topic/3147267"
+        },
+        {
+          "label": "NodeSeek #1089454",
+          "url": "https://www.nodeseek.com/post-1089454-1"
+        },
+        {
+          "label": "linux.do #3220757",
+          "url": "https://linux.do/t/topic/3220757"
+        }
+      ]
+    },
+    {
+      "tier_id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "3p-weekly",
+      "window": "weekly",
+      "value_usd": 50,
+      "range_min_usd": 40,
+      "range_max_usd": 50,
+      "as_of": "2026-12-02",
+      "note": "第三方模型池（Claude Opus / Sonnet 5.5）独立小池，实测约 $40–$50/周（周 ≈ 2 × 5h）",
+      "sources": [
+        {
+          "label": "linux.do #3125380",
+          "url": "https://linux.do/t/topic/3125380"
+        },
+        {
+          "label": "linux.do #3220757",
+          "url": "https://linux.do/t/topic/3220757"
+        },
+        {
+          "label": "NodeSeek #1071965",
+          "url": "https://www.nodeseek.com/post-1071965-1"
+        },
+        {
+          "label": "NodeSeek #1089454",
+          "url": "https://www.nodeseek.com/post-1089454-1"
+        },
+        {
+          "label": "ModelDial Google Subscriptions",
+          "url": "https://modeldial.com/subscriptions?period=week&view=catalog&currency=USD&provider=Google"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-pro",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "five_hour",
+      "window": "5h",
+      "value_usd": 30,
+      "range_min_usd": 16,
+      "range_max_usd": 37,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（周 ≈ 7.5–8 × 5h，不含 Fable）；高缓存写或高峰期可低至 ~$16",
+      "sources": [
+        {
+          "label": "SemiAnalysis",
+          "url": "https://newsletter.semianalysis.com/p/anthropic-subscriptions-offer-5x"
+        },
+        {
+          "label": "phuryn/experiments (05-claude-pro)",
+          "url": "https://github.com/phuryn/experiments/blob/main/subscription-multipliers/05-claude-pro/README.md"
+        },
+        {
+          "label": "Reddit r/ClaudeAI (1y4dj0n)",
+          "url": "https://www.reddit.com/r/ClaudeAI/comments/1y4dj0n/what_is_the_actual_api_dollar_value_of_claude_pro/"
+        },
+        {
+          "label": "NodeSeek #1006744",
+          "url": "https://www.nodeseek.com/post-1006744-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-pro",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "seven_day",
+      "window": "weekly",
+      "value_usd": 250,
+      "range_min_usd": 190,
+      "range_max_usd": 290,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（不含 Fable）；高缓存长会话上限约 $290，低缓存写下界约 $190",
+      "sources": [
+        {
+          "label": "SemiAnalysis",
+          "url": "https://newsletter.semianalysis.com/p/anthropic-subscriptions-offer-5x"
+        },
+        {
+          "label": "phuryn/experiments (05-claude-pro)",
+          "url": "https://github.com/phuryn/experiments/blob/main/subscription-multipliers/05-claude-pro/README.md"
+        },
+        {
+          "label": "Reddit r/ClaudeAI (1y4dj0n)",
+          "url": "https://www.reddit.com/r/ClaudeAI/comments/1y4dj0n/what_is_the_actual_api_dollar_value_of_claude_pro/"
+        },
+        {
+          "label": "NodeSeek #1006744",
+          "url": "https://www.nodeseek.com/post-1006744-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-max",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "five_hour",
+      "window": "5h",
+      "value_usd": 160,
+      "range_min_usd": 100,
+      "range_max_usd": 180,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（原 Max 5x，周 ≈ 7.5–8 × 5h）；共享主 5h 池下纯用 Fable 5.2 约 ~$37",
+      "sources": [
+        {
+          "label": "SemiAnalysis",
+          "url": "https://newsletter.semianalysis.com/p/anthropic-subscriptions-offer-5x"
+        },
+        {
+          "label": "ModelDial Claude",
+          "url": "https://modeldial.com/subscriptions/claude"
+        },
+        {
+          "label": "NodeSeek #1041336",
+          "url": "https://www.nodeseek.com/post-1041336-1"
+        },
+        {
+          "label": "NodeSeek #1006744",
+          "url": "https://www.nodeseek.com/post-1006744-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-max",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "seven_day",
+      "window": "weekly",
+      "value_usd": 1300,
+      "range_min_usd": 1000,
+      "range_max_usd": 1400,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（原 Max 5x）；Fable 5.2 专属周限占总周限 50%（约 $350，区间 $290–$365，含 ~2.4× 隐藏倍率）",
+      "sources": [
+        {
+          "label": "SemiAnalysis",
+          "url": "https://newsletter.semianalysis.com/p/anthropic-subscriptions-offer-5x"
+        },
+        {
+          "label": "ModelDial Claude",
+          "url": "https://modeldial.com/subscriptions/claude"
+        },
+        {
+          "label": "NodeSeek #1041336",
+          "url": "https://www.nodeseek.com/post-1041336-1"
+        },
+        {
+          "label": "linux.do #3152606",
+          "url": "https://linux.do/t/topic/3152606/11"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-ultra",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "seven_day",
+      "window": "weekly",
+      "value_usd": 2500,
+      "range_min_usd": 2000,
+      "range_max_usd": 2900,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（原 Max 20x，已验证账号无 5h 限；未验证/旧口径 5h 约 ~$600）；Fable 5.2 专属周限占总周限 50%（约 $700，区间 $570–$710）",
+      "sources": [
+        {
+          "label": "Anthropic Ultra Plan Doc",
+          "url": "https://support.claude.com/en/articles/17728952-what-is-the-ultra-plan"
+        },
+        {
+          "label": "SemiAnalysis",
+          "url": "https://newsletter.semianalysis.com/p/anthropic-subscriptions-offer-5x"
+        },
+        {
+          "label": "phuryn/experiments (02-claude-max)",
+          "url": "https://github.com/phuryn/experiments/blob/main/subscription-multipliers/02-claude-max/README.md"
+        },
+        {
+          "label": "linux.do #3086370",
+          "url": "https://linux.do/t/topic/3086370"
+        },
+        {
+          "label": "Theo X (Fable 5.2)",
+          "url": "https://x.com/theo/status/2119962809333346662"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-team-standard",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "five_hour",
+      "window": "5h",
+      "value_usd": 38,
+      "as_of": "2026-10",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（按 1.25× Pro 换算，周 ≈ 7.5–8 × 5h，不含 Fable）",
+      "sources": [
+        {
+          "label": "NodeSeek #945905",
+          "url": "https://www.nodeseek.com/post-945905-1"
+        },
+        {
+          "label": "Reddit r/ClaudeCode (1rblbhc)",
+          "url": "https://www.reddit.com/r/ClaudeCode/comments/1rblbhc/claude_code_for_a_team_of_5/"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-team-standard",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "seven_day",
+      "window": "weekly",
+      "value_usd": 310,
+      "range_min_usd": 250,
+      "range_max_usd": 360,
+      "as_of": "2026-10",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（按 1.25× Pro 换算，不含 Fable）",
+      "sources": [
+        {
+          "label": "NodeSeek #945905",
+          "url": "https://www.nodeseek.com/post-945905-1"
+        },
+        {
+          "label": "Reddit r/ClaudeCode (1rblbhc)",
+          "url": "https://www.reddit.com/r/ClaudeCode/comments/1rblbhc/claude_code_for_a_team_of_5/"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-team-premium",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "five_hour",
+      "window": "5h",
+      "value_usd": 160,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（对标 Max，周 ≈ 7.5–8 × 5h）",
+      "sources": [
+        {
+          "label": "Anthropic Fable Models Doc",
+          "url": "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan"
+        },
+        {
+          "label": "Layer3Labs Claude Pricing Guide",
+          "url": "https://www.layer3labs.io/guides/claude-enterprise-pricing"
+        }
+      ]
+    },
+    {
+      "tier_id": "claude-team-premium",
+      "provider": "anthropic",
+      "clients": ["claude-code"],
+      "quota_pool": "seven_day",
+      "window": "weekly",
+      "value_usd": 1300,
+      "range_min_usd": 1100,
+      "range_max_usd": 1600,
+      "as_of": "2026-11",
+      "note": "Opus 5.5 / Sonnet 5.5 主力口径（对标 Max）；含 50% Fable 5.2 周限约 $350",
+      "sources": [
+        {
+          "label": "Anthropic Fable Models Doc",
+          "url": "https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan"
+        },
+        {
+          "label": "Layer3Labs Claude Pricing Guide",
+          "url": "https://www.layer3labs.io/guides/claude-enterprise-pricing"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-plus",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-5h",
+      "window": "5h",
+      "value_usd": 8,
+      "range_min_usd": 7.5,
+      "range_max_usd": 9,
+      "as_of": "2026-11-26",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（周 ≈ 6× 5h）；纯 GPT-6.2 Astra 口径约 $6/5h；12 月起与网页 ChatGPT / Work 合池",
+      "sources": [
+        {
+          "label": "Reddit r/codex (1xhhrxs)",
+          "url": "https://www.reddit.com/r/codex/comments/1xhhrxs/allowance_table_update_for_gpt_competitors_and/"
+        },
+        {
+          "label": "Reddit r/codex (1y753sp)",
+          "url": "https://www.reddit.com/r/codex/comments/1y753sp/gpt62_sols_usage_advantage_over_61_was_the/"
+        },
+        {
+          "label": "linux.do #3148459",
+          "url": "https://linux.do/t/topic/3148459"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-plus",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-weekly",
+      "window": "weekly",
+      "value_usd": 50,
+      "range_min_usd": 45,
+      "range_max_usd": 60,
+      "as_of": "2026-11-26",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（周 ≈ 6× 5h）；纯 GPT-6.2 Astra 口径约 $35/周（区间 $35–$45，旧 6 Astra 约 $60）；12 月起与网页 ChatGPT / Work 合池",
+      "sources": [
+        {
+          "label": "Reddit r/codex (1xhhrxs)",
+          "url": "https://www.reddit.com/r/codex/comments/1xhhrxs/allowance_table_update_for_gpt_competitors_and/"
+        },
+        {
+          "label": "Reddit r/codex (1y753sp)",
+          "url": "https://www.reddit.com/r/codex/comments/1y753sp/gpt62_sols_usage_advantage_over_61_was_the/"
+        },
+        {
+          "label": "Reddit r/codex (1y8h9ix, Astra)",
+          "url": "https://www.reddit.com/r/codex/comments/1y8h9ix/followup_gpt62_astra_after_openais_limit_fix_on_a/"
+        },
+        {
+          "label": "linux.do #3148459",
+          "url": "https://linux.do/t/topic/3148459"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-business-standard",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-5h",
+      "window": "5h",
+      "value_usd": 8,
+      "range_min_usd": 7.5,
+      "range_max_usd": 9,
+      "as_of": "2026-11-26",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（原 Team，与 Plus 一致，周 ≈ 6× 5h）；纯 GPT-6.2 Astra 口径约 $6/5h",
+      "sources": [
+        {
+          "label": "OpenAI Business Models & Limits",
+          "url": "https://help.openai.com/en/articles/12003714-chatgpt-business-models-and-limits"
+        },
+        {
+          "label": "NodeSeek #1081041",
+          "url": "https://www.nodeseek.com/post-1081041-1"
+        },
+        {
+          "label": "linux.do #3148459#4",
+          "url": "https://linux.do/t/topic/3148459/4"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-business-standard",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-weekly",
+      "window": "weekly",
+      "value_usd": 50,
+      "range_min_usd": 45,
+      "range_max_usd": 60,
+      "as_of": "2026-11-26",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（原 Team，与 Plus 一致）；纯 GPT-6.2 Astra 口径约 $35/周；11/23–12/07 新建 Workspace 至年底享临时 2× 周限",
+      "sources": [
+        {
+          "label": "OpenAI Business Models & Limits",
+          "url": "https://help.openai.com/en/articles/12003714-chatgpt-business-models-and-limits"
+        },
+        {
+          "label": "NodeSeek #1081041",
+          "url": "https://www.nodeseek.com/post-1081041-1"
+        },
+        {
+          "label": "linux.do #3148459#4",
+          "url": "https://linux.do/t/topic/3148459/4"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-pro-100",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-weekly",
+      "window": "weekly",
+      "value_usd": 480,
+      "range_min_usd": 430,
+      "range_max_usd": 550,
+      "as_of": "2026-11-30",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（原 Pro 5x / prolite，无 5h 限）；纯 GPT-6.2 Astra 口径约 $380/周；11/26 计费修复前约 $650",
+      "sources": [
+        {
+          "label": "NodeSeek #1094870",
+          "url": "https://www.nodeseek.com/post-1094870-1"
+        },
+        {
+          "label": "ModelDial Codex",
+          "url": "https://modeldial.com/subscriptions/codex"
+        },
+        {
+          "label": "phuryn/experiments (03-codex)",
+          "url": "https://github.com/phuryn/experiments/blob/main/subscription-multipliers/03-codex/README.md"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-business-premium",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-weekly",
+      "window": "weekly",
+      "value_usd": 480,
+      "range_min_usd": 430,
+      "range_max_usd": 550,
+      "as_of": "2026-11-30",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（无 5h 限，与 Pro 100 同档，11/02 同步翻倍）；纯 GPT-6.2 Astra 口径约 $380/周",
+      "sources": [
+        {
+          "label": "OpenAI Business Models & Limits",
+          "url": "https://help.openai.com/en/articles/12003714-chatgpt-business-models-and-limits"
+        },
+        {
+          "label": "NodeSeek #1025927",
+          "url": "https://www.nodeseek.com/post-1025927-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-pro-200",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-weekly",
+      "window": "weekly",
+      "value_usd": 960,
+      "range_min_usd": 860,
+      "range_max_usd": 1100,
+      "as_of": "2026-11-30",
+      "note": "GPT-6.2 Sol / 6.1 Sol 主力口径（原 Pro 20x，无 5h 限）；纯 GPT-6.2 Astra 口径约 $750/周；11/26 修复前约 $1,340；Ultrafast 按 6× 扣减",
+      "sources": [
+        {
+          "label": "ModelDial Codex",
+          "url": "https://modeldial.com/subscriptions/codex"
+        },
+        {
+          "label": "NodeSeek #1033939",
+          "url": "https://www.nodeseek.com/post-1033939-1"
+        },
+        {
+          "label": "NodeSeek #1094870",
+          "url": "https://www.nodeseek.com/post-1094870-1"
+        }
+      ]
+    },
+    {
+      "tier_id": "codex-pro-500",
+      "provider": "openai",
+      "clients": ["codex"],
+      "quota_pool": "codex-weekly",
+      "window": "weekly",
+      "value_usd": 2400,
+      "range_min_usd": 2150,
+      "range_max_usd": 2600,
+      "as_of": "2026-11-30",
+      "note": "GPT-6.2 Sol / 6.1 Sol Standard 口径（无 5h 限）；纯 GPT-6.2 Astra 口径约 $1,800/周；Ultrafast 按 6–8× 扣减",
+      "sources": [
+        {
+          "label": "OpenAI Pro Tiers Doc",
+          "url": "https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers"
+        },
+        {
+          "label": "ModelDial Codex",
+          "url": "https://modeldial.com/subscriptions/codex"
+        },
+        {
+          "label": "Reddit r/codex (1xhhrxs)",
+          "url": "https://www.reddit.com/r/codex/comments/1xhhrxs/allowance_table_update_for_gpt_competitors_and/"
+        }
+      ]
+    }
+  ]
+}

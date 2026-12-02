@@ -3,7 +3,12 @@ import { Button, Select, TextInput } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
-import type { AccountAssignment, PersonalAccount, PersonalHost } from '../../api/types';
+import type {
+  AccountAssignment,
+  PersonalAccount,
+  PersonalHost,
+  QuotaRefCatalog,
+} from '../../api/types';
 import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
@@ -23,6 +28,11 @@ import {
   getNoCompatibleAccountHint,
 } from '../../utils/accountLabel';
 import { quotaPoolLabel } from '../../utils/quotaPool';
+import {
+  ambiguousTierHint,
+  buildTierLabelMap,
+  tiersForProvider,
+} from '../../utils/quotaValue';
 import { usePersonalOutlet } from './PersonalLayout';
 
 function toDatetimeLocalValue(ts: number): string {
@@ -38,6 +48,9 @@ export default function PersonalAccountsPage() {
   const [accounts, setAccounts] = useState<PersonalAccount[]>([]);
   const [hosts, setHosts] = useState<PersonalHost[]>([]);
   const [assignments, setAssignments] = useState<AccountAssignment[]>([]);
+  const [quotaRefs, setQuotaRefs] = useState<QuotaRefCatalog | null>(null);
+  const [savingTierId, setSavingTierId] = useState<number | null>(null);
+  const [tierMsg, setTierMsg] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -57,16 +70,18 @@ export default function PersonalAccountsPage() {
     else setLoading(true);
     setError(null);
     try {
-      const [accRes, hostRes, assignRes] = await Promise.all([
+      const [accRes, hostRes, assignRes, refRes] = await Promise.all([
         api.getMeAccounts(),
         api.getMeHosts(),
         api.getMeAssignments(),
+        api.getQuotaRefs().catch(() => null),
       ]);
       const accs = accRes.accounts || [];
       const hsts = hostRes.hosts || [];
       setAccounts(accs);
       setHosts(hsts);
       setAssignments(assignRes.assignments || []);
+      if (refRes) setQuotaRefs(refRes);
       setHostId((prev) => prev || hsts[0]?.host_id || '');
     } catch (err) {
       setError(err);
@@ -139,7 +154,42 @@ export default function PersonalAccountsPage() {
     }
   };
 
+  const handleQuotaTierChange = async (acc: PersonalAccount, nextTier: string) => {
+    setTierMsg(null);
+    setSavingTierId(acc.id);
+    try {
+      const updated = await api.updateMeAccountQuotaTier(acc.id, nextTier);
+      setAccounts((prev) =>
+        prev.map((item) =>
+          item.id === acc.id
+            ? {
+                ...item,
+                quota_tier: updated.quota_tier,
+                effective_quota_tier: updated.effective_quota_tier,
+                quota_tier_source: updated.quota_tier_source,
+              }
+            : item,
+        ),
+      );
+      const label = updated.effective_quota_tier
+        ? tierLabelMap[updated.effective_quota_tier] || updated.effective_quota_tier
+        : '未设置';
+      setTierMsg({
+        kind: 'info',
+        text: `已更新账号「${acc.label}」套餐档位为：${label}${updated.quota_tier_source === 'auto' ? '（自动识别）' : ''}。`,
+      });
+    } catch (err) {
+      setTierMsg({
+        kind: 'error',
+        text: err instanceof ApiError ? err.message : '更新套餐档位失败',
+      });
+    } finally {
+      setSavingTierId(null);
+    }
+  };
+
   const accountMetaMap = useMemo(() => buildAccountMetaMap(accounts), [accounts]);
+  const tierLabelMap = useMemo(() => buildTierLabelMap(quotaRefs), [quotaRefs]);
   const accountById = useMemo(() => {
     const map: Record<string, PersonalAccount> = {};
     for (const a of accounts) map[String(a.id)] = a;
@@ -202,11 +252,24 @@ export default function PersonalAccountsPage() {
           {/* Accounts List */}
           <section className="panel">
             <div className="panel-header">
-              <h2 className="panel-title">已发现账号（{accounts.length}）</h2>
+              <div>
+                <h2 className="panel-title">已发现账号（{accounts.length}）</h2>
+                <span className="text-caption">
+                  为支持参考值的登录账号选择套餐档位后，周期页将按社区实测估算 API 等值美元与统计覆盖率；共享账号的档位对同池成员可见。
+                </span>
+              </div>
               <Button component={Link} to="/me/shares" variant="default">
                 管理共享
               </Button>
             </div>
+
+            {tierMsg && (
+              <div style={{ padding: '12px 16px 0' }}>
+                <div className={`notice-bar ${tierMsg.kind === 'error' ? 'error' : 'info'}`}>
+                  {tierMsg.text}
+                </div>
+              </div>
+            )}
 
             {accounts.length === 0 ? (
               <div className="panel-empty">尚未发现任何账号，等待客户端上报。</div>
@@ -217,6 +280,7 @@ export default function PersonalAccountsPage() {
                     <thead>
                       <tr>
                         <th>账号</th>
+                        <th>套餐档位</th>
                         <th>对应额度池</th>
                         <th className="right">近 7 天用量</th>
                         <th>最近使用 / 发现</th>
@@ -227,14 +291,65 @@ export default function PersonalAccountsPage() {
                       {accounts.map((a) => {
                         const recentCost = formatUsageCost(a.recent_usage);
                         const qPools = a.quota_pools || [];
+                        const providerTiers =
+                          a.kind === 'login' ? tiersForProvider(quotaRefs, a.provider) : [];
+                        const autoDetected =
+                          a.quota_tier_source === 'auto' && a.effective_quota_tier;
+                        const autoLabel = autoDetected
+                          ? tierLabelMap[a.effective_quota_tier!] || a.effective_quota_tier!
+                          : '';
+                        const ambiguousHint = ambiguousTierHint(
+                          a.provider,
+                          a.plan_tier,
+                          a.effective_quota_tier,
+                        );
                         return (
                           <tr key={a.id}>
                             <td>
                               <AccountDisplay
                                 account={a}
                                 metaMap={accountMetaMap}
-                                showPlanTier
+                                showPlanTier={providerTiers.length === 0}
                               />
+                            </td>
+                            <td>
+                              {providerTiers.length > 0 ? (
+                                <div className="tier-select-cell">
+                                  <Select
+                                    size="sm"
+                                    aria-label={`账号 ${a.label} 套餐档位`}
+                                    value={a.quota_tier || ''}
+                                    disabled={savingTierId === a.id}
+                                    allowDeselect={false}
+                                    data={[
+                                      {
+                                        value: '',
+                                        label: autoLabel ? `自动（${autoLabel}）` : '未设置',
+                                      },
+                                      ...providerTiers.map((t) => ({
+                                        value: t.id,
+                                        label: t.label,
+                                      })),
+                                    ]}
+                                    onChange={(val) => void handleQuotaTierChange(a, val ?? '')}
+                                  />
+                                  {autoDetected && (
+                                    <div className="table-meta">已按观测档位自动带出</div>
+                                  )}
+                                  {ambiguousHint && (
+                                    <div className="table-meta text-warn">{ambiguousHint}</div>
+                                  )}
+                                  {a.quota_tier_source === 'manual' && a.plan_tier && (
+                                    <div className="table-meta">观测：{a.plan_tier}</div>
+                                  )}
+                                </div>
+                              ) : a.kind === 'login' ? (
+                                <span className="text-caption">
+                                  {a.plan_tier ? `${a.plan_tier} · 暂无参考表` : '暂无参考表'}
+                                </span>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
                             </td>
                             <td>
                               <div className="account-badges-row">
@@ -303,16 +418,56 @@ export default function PersonalAccountsPage() {
                   <div className="mobile-stack-list tabular-nums">
                     {accounts.map((a) => {
                       const recentCost = formatUsageCost(a.recent_usage);
+                      const providerTiers =
+                        a.kind === 'login' ? tiersForProvider(quotaRefs, a.provider) : [];
+                      const autoDetected =
+                        a.quota_tier_source === 'auto' && a.effective_quota_tier;
+                      const autoLabel = autoDetected
+                        ? tierLabelMap[a.effective_quota_tier!] || a.effective_quota_tier!
+                        : '';
+                      const ambiguousHint = ambiguousTierHint(
+                        a.provider,
+                        a.plan_tier,
+                        a.effective_quota_tier,
+                      );
                       return (
                         <div key={a.id} className="mobile-stack-item">
                           <div className="mobile-stack-head">
                             <AccountDisplay
                               account={a}
                               metaMap={accountMetaMap}
-                              showPlanTier
+                              showPlanTier={providerTiers.length === 0}
                               showQuotaPools
                             />
                           </div>
+                          {providerTiers.length > 0 && (
+                            <div className="tier-select-cell">
+                              <Select
+                                size="sm"
+                                label="套餐档位"
+                                value={a.quota_tier || ''}
+                                disabled={savingTierId === a.id}
+                                allowDeselect={false}
+                                data={[
+                                  {
+                                    value: '',
+                                    label: autoLabel ? `自动（${autoLabel}）` : '未设置',
+                                  },
+                                  ...providerTiers.map((t) => ({
+                                    value: t.id,
+                                    label: t.label,
+                                  })),
+                                ]}
+                                onChange={(val) => void handleQuotaTierChange(a, val ?? '')}
+                              />
+                              {autoDetected && (
+                                <div className="text-caption">已按观测档位自动带出</div>
+                              )}
+                              {ambiguousHint && (
+                                <div className="text-caption text-warn">{ambiguousHint}</div>
+                              )}
+                            </div>
+                          )}
                           <div className="action-row">
                             {a.active_shares.length > 0 ? (
                               a.active_shares.map((s) => (

@@ -60,9 +60,10 @@ type PersonalHostMeta struct {
 
 // PersonalAccountMeta 提供给个人空间周期计算的账号元数据。
 type PersonalAccountMeta struct {
-	Key      string
-	Provider string
-	Label    string
+	Key       string
+	Provider  string
+	Label     string
+	QuotaTier string
 }
 
 // PersonalCycleInput 是传给周期计算模块的个人空间数据。
@@ -263,6 +264,7 @@ func (s *Server) registerRoutes() {
 	// 健康与公开只读接口
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/v1/prices", s.handlePublicPrices)
+	s.mux.HandleFunc("GET /api/v1/quota-refs", s.handlePublicQuotaRefs)
 	s.mux.HandleFunc("GET /api/v1/invites/{pool_key}", s.handleGetInvite)
 
 	// 注册、空间与池创建
@@ -290,6 +292,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/me/events", s.handleMeEvents)
 	s.mux.HandleFunc("GET /api/v1/me/hosts", s.handleMeHosts)
 	s.mux.HandleFunc("GET /api/v1/me/accounts", s.handleMeAccounts)
+	s.mux.HandleFunc("PATCH /api/v1/me/accounts/{id}", s.handlePatchMeAccount)
 	s.mux.HandleFunc("GET /api/v1/me/observations", s.handleMeObservations)
 	s.mux.HandleFunc("GET /api/v1/me/cycles", s.handleMeCycles)
 	s.mux.HandleFunc("GET /api/v1/me/assignments", s.handleListAssignments)

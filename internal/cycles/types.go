@@ -48,6 +48,15 @@ const (
 	SuspiciousPadBeforeMs = 15 * 60 * 1000
 	SuspiciousPadAfterMs  = 2 * 60 * 1000
 
+	// 统计覆盖率常量（cycles.md）：已用不足 3% 不展示覆盖率；低于 80% 视为明显低于 100%。
+	CoverageMinUsedFraction = 0.03
+	CoverageLowThreshold    = 0.80
+
+	CoverageStatusLow          = "low"
+	CoverageStatusNormal       = "normal"
+	CoverageStatusOver100      = "over_100"
+	CoverageStatusUsedTooSmall = "used_too_small"
+
 	UnknownWindowLabel     = "未知窗口"
 	UnofficialLabel        = "非官方周期"
 	FixedUnderreportCaveat = "若有人从始至终漏报固定比例，K 会被同比压低，未上报缺口 G 无法发现。"
@@ -196,6 +205,7 @@ type Input struct {
 	Shares           []Share             `json:"shares,omitempty"`
 	QuotaGroups      []QuotaGroup        `json:"quota_groups,omitempty"`
 	GroupAssignments []GroupAssignment   `json:"group_assignments,omitempty"`
+	AccountTiers     map[string]string   `json:"account_tiers,omitempty"` // account_key -> 手动设置的参考档位 ID
 	Events           []SharedEvent       `json:"events,omitempty"`
 	Observations     []SharedObservation `json:"observations,omitempty"`
 	RejectedEvents   []RejectedEvent     `json:"rejected_events,omitempty"`
@@ -284,6 +294,25 @@ type KCalibration struct {
 	WindowSize   int     `json:"window_size"`
 }
 
+// QuotaValue 表示周期的社区实测 API 等值美元参考与 tokshare 统计覆盖率。
+// 仅在账号有确定档位且命中内置参考表时填充；无档位或无参考值时为 nil。
+type QuotaValue struct {
+	TierID          string                   `json:"tier_id"`
+	TierLabel       string                   `json:"tier_label"`
+	TierSource      string                   `json:"tier_source"` // "manual" / "auto"
+	TotalUSD        float64                  `json:"total_usd"`
+	UsedUSD         float64                  `json:"used_usd"`
+	RangeMinUSD     float64                  `json:"range_min_usd,omitempty"`
+	RangeMaxUSD     float64                  `json:"range_max_usd,omitempty"`
+	AsOf            string                   `json:"as_of"`
+	Note            string                   `json:"note,omitempty"`
+	Sources         []pricing.QuotaRefSource `json:"sources,omitempty"`
+	CoverageShown   bool                     `json:"coverage_shown"`
+	CoverageRatio   *float64                 `json:"coverage_ratio,omitempty"`
+	CoveragePercent *float64                 `json:"coverage_percent,omitempty"`
+	CoverageStatus  string                   `json:"coverage_status"` // "low" / "normal" / "over_100" / "used_too_small"
+}
+
 // Cycle 表示一个官方配额周期的完整计算结果。
 type Cycle struct {
 	ID                   string                `json:"id"`
@@ -292,6 +321,10 @@ type Cycle struct {
 	Provider             model.Provider        `json:"provider,omitempty"`
 	QuotaPool            string                `json:"quota_pool"`
 	PlanTier             string                `json:"plan_tier,omitempty"`
+	QuotaTier            string                `json:"quota_tier,omitempty"`
+	QuotaTierLabel       string                `json:"quota_tier_label,omitempty"`
+	QuotaTierSource      string                `json:"quota_tier_source,omitempty"`
+	QuotaValue           *QuotaValue           `json:"quota_value,omitempty"`
 	WindowMinutes        int                   `json:"window_minutes,omitempty"`
 	UnknownWindow        bool                  `json:"unknown_window,omitempty"`
 	UnknownWindowLabel   string                `json:"unknown_window_label,omitempty"`

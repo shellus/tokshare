@@ -142,6 +142,45 @@
 }
 ```
 
+### `GET /api/v1/quota-refs`
+
+无需鉴权。返回内置社区实测额度参考值表（单源 `internal/pricing/quota_refs.json`，前后端共用），包含可选套餐档位（`tiers`，涵盖 Antigravity、Claude Code、Codex）与各档位 × 额度池的 API 等值美元参考条目（`entries`，无 5h 限档位不填 5h）。仅收录有可靠社区出处的条目。
+
+响应 `200`：
+
+```json
+{
+  "updated_at": "2026-12-02",
+  "tiers": [
+    {
+      "id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "label": "Google AI Ultra 20x",
+      "short_label": "Ultra 20x",
+      "note": "Antigravity Ultra 20x 订阅（$200/月档）"
+    }
+  ],
+  "entries": [
+    {
+      "tier_id": "antigravity-ultra-20x",
+      "provider": "google",
+      "clients": ["antigravity-cli", "antigravity-app"],
+      "quota_pool": "gemini-weekly",
+      "window": "weekly",
+      "value_usd": 2400,
+      "range_min_usd": 1600,
+      "range_max_usd": 2200,
+      "as_of": "2026-12-02",
+      "note": "1× 权重模型（Neon / Hydrogen）理论上限 $2,400，实际可见约 $1,600–$2,200",
+      "sources": [
+        { "label": "ModelDial Google Subscriptions", "url": "https://modeldial.com/subscriptions?period=week&view=catalog&currency=USD&provider=Google" }
+      ]
+    }
+  ]
+}
+```
+
 ### `GET /api/v1/invites/{pool_key}`
 
 无需登录。根据拼车 KEY（邀请码，忽略大小写与连字符）查询拼车池公开邀请信息。
@@ -629,6 +668,9 @@
       "kind": "login",
       "label": "user@example.invalid",
       "plan_tier": "pro",
+      "quota_tier": "",
+      "effective_quota_tier": "",
+      "quota_tier_source": "",
       "first_seen": 1764500000000,
       "last_seen": 1764575980000,
       "last_used_at": 1764575980000,
@@ -654,7 +696,42 @@
 - `last_used_at`：该账号最近一条未删除事件的校正时间（UTC 毫秒；尚无事件时为 `0`）。
 - `clients`：该账号在个人空间未删除事件或配额观测中出现过的客户端列表（去重升序）。
 - `quota_pools`：该账号采集到的非禁用官方额度池名称列表（去重升序；API 类账号通常为空数组 `[]`）。
+- `quota_tier`：账号所有者手动设置的参考表档位 ID（未设置时为 `""`）；不会被后续观测的 `plan_tier` 覆盖。
+- `effective_quota_tier` / `quota_tier_source`：生效参考档位 ID 及来源（`"manual"` 手动设置、`"auto"` 由唯一可确定的观测 `plan_tier` 经同义映射自动带出、`""` 未确定，对 `Google AI Ultra` / OpenAI `pro` / OpenAI `business` / Anthropic `team` 等存在歧义的观测不猜测）。
 - `recent_usage`：最近 7 天内未删除事件的 token 与动态计价汇总（结构同 `overview.summary`）。
+
+### `PATCH /api/v1/me/accounts/{id}`
+
+仅账号所有者可修改本人账号的订阅套餐档位（向后兼容；未设置时传 `""` 清空手动覆写）。
+
+请求：
+
+```json
+{
+  "quota_tier": "antigravity-ultra-20x"
+}
+```
+
+校验与副作用：
+- 账号不存在或不属于当前登录用户返回 `404`（`not_found`）。
+- `quota_tier` 非空时，要求账号为 `login` 类型且档位存在于参考表并与账号 `provider` 匹配，否则返回 `400`（`bad_request`）。
+- 更新后立即失效本人及经 `shares` 关联的拼车池周期缓存，并仅向本人及这些关联池推送 `reason: "account"` 的 SSE 变更通知（未共享账号不会触发任何池推送）。
+
+响应 `200`：
+
+```json
+{
+  "id": 1,
+  "key": "login|google|user@example.invalid|",
+  "provider": "google",
+  "kind": "login",
+  "label": "user@example.invalid",
+  "plan_tier": "Google AI Ultra",
+  "quota_tier": "antigravity-ultra-20x",
+  "effective_quota_tier": "antigravity-ultra-20x",
+  "quota_tier_source": "manual"
+}
+```
 
 ### `GET /api/v1/me/observations`
 
@@ -992,6 +1069,9 @@
       "kind": "login",
       "label": "user@example.invalid",
       "plan_tier": "pro",
+      "quota_tier": "",
+      "effective_quota_tier": "",
+      "quota_tier_source": "",
       "clients": ["claude-code"],
       "quota_pools": ["five_hour", "seven_day"],
       "last_used_at": 1764575980000,
@@ -1091,6 +1171,25 @@
       "provider": "anthropic",
       "quota_pool": "seven_day",
       "plan_tier": "pro",
+      "quota_tier": "antigravity-ultra-20x",
+      "quota_tier_label": "Google AI Ultra 20x",
+      "quota_tier_source": "manual",
+      "quota_value": {
+        "tier_id": "antigravity-ultra-20x",
+        "tier_label": "Google AI Ultra 20x",
+        "tier_source": "manual",
+        "total_usd": 2400,
+        "used_usd": 1488,
+        "range_min_usd": 1600,
+        "range_max_usd": 2200,
+        "as_of": "2026-12-02",
+        "note": "1× 权重模型理论上限",
+        "sources": [{ "label": "ModelDial Google Subscriptions", "url": "https://modeldial.com/subscriptions?period=week&view=catalog&currency=USD&provider=Google" }],
+        "coverage_shown": true,
+        "coverage_ratio": 0.21,
+        "coverage_percent": 21.0,
+        "coverage_status": "low"
+      },
       "window_minutes": 10080,
       "unknown_window": false,
       "starts_at": 1764000000000,
@@ -1227,6 +1326,7 @@
 字段枚举说明：
 - `status`：`active`、`ended`、`early_reset`、`conflict`（冲突时返回 `conflict_hint` 与 `conflict_observations`）。
 - `k_status`：`calibrated`、`insufficient_samples`、`unavailable`。
+- `quota_value`：仅在账号具有确定档位且命中内置参考值表时返回，否则省略；`coverage_status` 取值为 `low`（`<80%`）、`normal`（`80%～100%`）、`over_100`（`>100%`）、`used_too_small`（官方已用 `<3%`，此时 `coverage_shown` 为 `false`）。
 - `incomplete_reasons`：`member_joined`、`share_started`、`share_stopped`、`quota_group_changed`、`rejected_events`、`unpriced_model`、`host_offline_unbackfilled`、`member_destroyed`、`conflict`。
 - 标注 `omitempty` 的可选字段在零值或为空时可能省略。
 

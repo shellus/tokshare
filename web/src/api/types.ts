@@ -205,6 +205,9 @@ export interface PersonalAccount {
   kind: AccountKind;
   label: string;
   plan_tier: string;
+  quota_tier?: string;
+  effective_quota_tier?: string;
+  quota_tier_source?: 'manual' | 'auto' | '';
   first_seen: number;
   last_seen: number;
   last_used_at?: number;
@@ -213,6 +216,18 @@ export interface PersonalAccount {
   recent_usage?: UsageSummary;
   ever_shared: boolean;
   active_shares: ActiveShareRef[];
+}
+
+export interface PatchMeAccountResponse {
+  id: number;
+  key: string;
+  provider: string;
+  kind: AccountKind;
+  label: string;
+  plan_tier: string;
+  quota_tier: string;
+  effective_quota_tier: string;
+  quota_tier_source: 'manual' | 'auto' | '';
 }
 
 export interface PersonalObservation {
@@ -423,6 +438,9 @@ export interface PoolAccount {
   kind: AccountKind;
   label: string;
   plan_tier: string;
+  quota_tier?: string;
+  effective_quota_tier?: string;
+  quota_tier_source?: 'manual' | 'auto' | '';
   clients?: string[];
   quota_pools?: string[];
   last_used_at?: number;
@@ -565,6 +583,59 @@ export interface KCalibration {
   window_size: number;
 }
 
+export interface QuotaRefSource {
+  label: string;
+  url: string;
+}
+
+export interface QuotaTierSpec {
+  id: string;
+  provider: string;
+  clients: string[];
+  label: string;
+  short_label: string;
+  note?: string;
+}
+
+export interface QuotaRefEntry {
+  tier_id: string;
+  provider: string;
+  clients: string[];
+  quota_pool: string;
+  window: string;
+  value_usd: number;
+  range_min_usd?: number;
+  range_max_usd?: number;
+  as_of: string;
+  note?: string;
+  sources?: QuotaRefSource[];
+}
+
+export interface QuotaRefCatalog {
+  updated_at: string;
+  tiers: QuotaTierSpec[];
+  entries: QuotaRefEntry[];
+}
+
+export type CoverageStatus = 'low' | 'normal' | 'over_100' | 'used_too_small';
+
+export interface CycleQuotaValue {
+  tier_id: string;
+  tier_label: string;
+  tier_source: 'manual' | 'auto' | string;
+  total_usd: number;
+  used_usd: number;
+  range_min_usd?: number;
+  range_max_usd?: number;
+  as_of: string;
+  note?: string;
+  sources?: QuotaRefSource[];
+  coverage_shown: boolean;
+  coverage_ratio?: number;
+  coverage_percent?: number;
+  coverage_status: CoverageStatus;
+}
+
 export interface Cycle {
   id: string;
   quota_group_id: string;
@@ -572,6 +643,10 @@ export interface Cycle {
   provider?: string;
   quota_pool: string;
   plan_tier?: string;
+  quota_tier?: string;
+  quota_tier_label?: string;
+  quota_tier_source?: 'manual' | 'auto' | '';
+  quota_value?: CycleQuotaValue;
   window_minutes?: number;
   unknown_window?: boolean;
   unknown_window_label?: string;

@@ -65,3 +65,31 @@ G   = max(0, 官方已用% × K − ΣC_i)        未上报（估算）
 ## 计价
 
 金额 = 各互斥分量 × 事件时刻生效的单价，`reasoning` 不单独计价。价格表内置官方 API 列表价（含长上下文阶梯与缓存 5m/1h 单价），每项记录来源链接与生效日期；Antigravity 的模型名带思考档位，先归一到官方模型再查价。查不到的显示“未定价”。
+
+## 社区实测参考值与统计覆盖率
+
+官方订阅额度并不等同于公开 API 计费，且家庭组或未安装客户端的设备会混入同一官方已用百分比，导致仅靠本机事件反推“每 100% 值多少美元”会被系统性压低。因此服务端额外内置一张集中维护的社区实测参考值表（`internal/pricing/quota_refs.json`，经 `GET /api/v1/quota-refs` 与前端共用），按“厂商 / 套餐档位 × 额度池”提供 5h 与周窗口的 API 等值美元理论参考值（附常见实测区间、数据日期与社区出处链接）。
+
+- **收录范围与原则**：只收录有可靠社区出处的条目，无可靠来源不编造数值：
+  - **Antigravity（Google）**：`Pro`、`Ultra 5x`、`Ultra 20x` 的 `gemini-5h`、`gemini-weekly`、`3p-5h`、`3p-weekly`。
+  - **Claude Code（Anthropic）**：`Pro`、`Max`（原 Max 5x）、`Ultra`（原 Max 20x，已验证账号无 5h 限，不填 5h）、`Team Standard`、`Team Premium` 的 `five_hour`、`seven_day`（按 Opus 5.5 / Sonnet 5.5 主力口径；Fable 5.2 专属 50% 子池记入条目备注，不单独建池）。
+  - **Codex（OpenAI）**：`Plus`、`Business Standard`（原 Team）、`Pro 100`（原 Pro 5x / `prolite`，无 5h 限）、`Business Premium`（无 5h 限）、`Pro 200`（原 Pro 20x，无 5h 限）、`Pro 500`（无 5h 限）的 `codex-5h`、`codex-weekly`（按 GPT-6.2 Sol / 6.1 Sol 主力口径；纯 GPT-6.2 Astra 口径记入条目备注）。
+- **档位确定与同义映射**：账号所有者在个人账号页选择并保存 `quota_tier`（默认未设置）。当观测到的 `plan_tier` 经同义归一后能唯一确定参考表档位时，服务端自动带出（例如 Google `Google AI Pro`→`antigravity-pro`，Anthropic `max_5x`/`max`→`claude-max`、`max_20x`→`claude-ultra`，OpenAI `plus`→`codex-plus`、`team`→`codex-business-standard`、`prolite`/`pro_5x`→`codex-pro-100`、`pro_20x`→`codex-pro-200`）；对存在歧义的观测（如 Google `Google AI Ultra`、OpenAI `pro`/`business`、Anthropic `team`）绝不猜测，由账号所有者手动选择。无确定档位或该档位无对应额度池参考值（如无 5h 限的高档位）时，周期不显示美元参考值。
+- **拼车池可见性**：共享账号的档位严格经 `shares` 过滤入口对同池成员可见；合并额度组内只要有已共享账号配置了档位，该组周期即可据此展示参考值。
+- **周期参考美元**：
+  ```text
+  已用参考美元 X = 官方已用比例 (used_fraction) × 社区参考总额 Y
+  ```
+  页面展示为“已用约 $X / 总额约 $Y（社区实测参考，日期）”，悬停展示常见实测区间、口径备注与原始出处链接。
+- **统计覆盖率**：
+  ```text
+  统计覆盖率 = 本周期 tokshare 统计到的计费成本 (reported_usd) ÷ X
+  ```
+  - 当 `used_fraction < 3%` 时不显示统计覆盖率，避免小基数与官方预扣返还（“电表倒转”）放大噪声。
+  - 当覆盖率 `< 80%`（明显低于 100%）时，提示“其余可能来自家庭组成员或未安装客户端的设备”。
+  - 当覆盖率 `> 100%` 时，如实显示并提示参考值可能偏低（或受模型计价与缓存折算差异影响）。
+- **已知误差与局限**：
+  - Antigravity Gemini 池的参考值按 1× 权重模型（Neon / Hydrogen）理论上限给出；使用更高扣减权重的旗舰模型（如 Carbon）时，本地计费成本与官方百分比之比会明显低于 1× 口径。
+  - Claude 各档位按 Opus 5.5 / Sonnet 5.5 主力口径给出，缓存读写比例与 Fable 5.2 专属子池（含隐藏倍率）会造成显著区间波动；Codex 按 GPT-6.2 Sol / 6.1 Sol 口径给出，纯 GPT-6.2 Astra 口径通常低 20%–30%，且 2026 年 12 月起与网页版 ChatGPT / Work 共享配额池。
+  - 后台上下文压缩、安全/命令审计调用等不写入本地日志的隐形消耗会直接扣减官方百分比，使单人全量接入时的账面覆盖率也常低于 100%（例如实际可见约 70%–90%）。
+  - 订阅方可能随时动态调整配额或缓存策略；参考值仅作直观量级参考，不替代官方账单或拼车份额计算。

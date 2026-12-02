@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"tokshare/internal/model"
+	"tokshare/internal/pricing"
 )
 
 // Reader 是拼车池读取数据的唯一入口；db 为私有字段，外部无法绕过 shares 过滤。
@@ -689,7 +690,7 @@ func (r *Reader) Shares(ctx context.Context, poolID string) ([]PoolShare, error)
 // Accounts 返回池中已共享过的账号（按 account_key 归并）及其共享用量。
 func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pricer Pricer, prices []PriceRule) ([]PoolAccount, error) {
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT a.account_key, a.provider, a.kind, a.label, a.plan_tier,
+		SELECT a.account_key, a.provider, a.kind, a.label, a.plan_tier, a.quota_tier,
 			s.user_id, COALESCE(pm.nickname, ''), s.valid_to IS NULL AS is_active
 		FROM shares s
 		JOIN accounts a ON a.id = s.account_id
@@ -704,10 +705,11 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 
 	accMap := map[string]*PoolAccount{}
 	sharerSeen := map[string]map[string]bool{}
+	hasActiveQuotaTier := map[string]bool{}
 	for rows.Next() {
-		var key, provider, kind, label, planTier, userID, nickname string
+		var key, provider, kind, label, planTier, quotaTier, userID, nickname string
 		var active int
-		if err := rows.Scan(&key, &provider, &kind, &label, &planTier, &userID, &nickname, &active); err != nil {
+		if err := rows.Scan(&key, &provider, &kind, &label, &planTier, &quotaTier, &userID, &nickname, &active); err != nil {
 			return nil, err
 		}
 		pa, ok := accMap[key]
@@ -718,6 +720,7 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 				Kind:           kind,
 				Label:          label,
 				PlanTier:       planTier,
+				QuotaTier:      quotaTier,
 				Clients:        make([]string, 0),
 				QuotaPools:     make([]string, 0),
 				QuotaGroupID:   "default:" + key,
@@ -726,9 +729,21 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 			}
 			accMap[key] = pa
 			sharerSeen[key] = map[string]bool{}
-		}
-		if pa.PlanTier == "" && planTier != "" {
-			pa.PlanTier = planTier
+			if active != 0 && quotaTier != "" {
+				hasActiveQuotaTier[key] = true
+			}
+		} else {
+			if pa.PlanTier == "" && planTier != "" {
+				pa.PlanTier = planTier
+			}
+			if quotaTier != "" {
+				if active != 0 && !hasActiveQuotaTier[key] {
+					pa.QuotaTier = quotaTier
+					hasActiveQuotaTier[key] = true
+				} else if pa.QuotaTier == "" {
+					pa.QuotaTier = quotaTier
+				}
+			}
 		}
 		if active != 0 && !sharerSeen[key][userID] {
 			sharerSeen[key][userID] = true
@@ -737,6 +752,11 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for _, pa := range accMap {
+		eff, src := pricing.ResolveQuotaTier(model.Provider(pa.Provider), pa.QuotaTier, pa.PlanTier)
+		pa.EffectiveQuotaTier = eff
+		pa.QuotaTierSource = src
 	}
 
 	// 关联当前有效的手动合并额度组。
@@ -1141,6 +1161,34 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		return nil, err
 	}
 
+	// 严格经 shares 过滤读取池内已共享账号的手动套餐档位（活跃共享优先）。
+	accountTiers := make(map[string]string)
+	tRows, err := r.db.QueryContext(ctx, `
+		SELECT a.account_key, a.quota_tier
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		WHERE s.pool_id = ? AND a.quota_tier != ''
+		ORDER BY a.account_key ASC, (s.valid_to IS NULL) DESC, s.id DESC
+	`, poolID)
+	if err != nil {
+		return nil, err
+	}
+	for tRows.Next() {
+		var accKey, qTier string
+		if err := tRows.Scan(&accKey, &qTier); err != nil {
+			tRows.Close()
+			return nil, err
+		}
+		if _, exists := accountTiers[accKey]; !exists {
+			accountTiers[accKey] = qTier
+		}
+	}
+	if err := tRows.Err(); err != nil {
+		tRows.Close()
+		return nil, err
+	}
+	tRows.Close()
+
 	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to, QuotaGroupID: quotaGroupID})
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
@@ -1234,6 +1282,7 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		PoolID:            poolID,
 		Members:           members,
 		Hosts:             hosts,
+		AccountTiers:      accountTiers,
 		Shares:            shares,
 		QuotaGroups:       groups,
 		Events:            events,
@@ -1323,6 +1372,31 @@ func (r *Reader) AffectedPoolsForRange(ctx context.Context, userID string, accou
 			AND s.valid_from < ?
 			AND (s.valid_to IS NULL OR s.valid_to > ?)
 	`, userID, accountID, toTS, fromTS)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var pid string
+		if err := rows.Scan(&pid); err != nil {
+			return nil, err
+		}
+		out = append(out, pid)
+	}
+	return out, rows.Err()
+}
+
+// AffectedPoolsForAccount 返回某个人账号存在共享记录的全部未停用拼车池 ID（严格经 shares 过滤）。
+func (r *Reader) AffectedPoolsForAccount(ctx context.Context, userID string, accountID int64) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT s.pool_id
+		FROM shares s
+		JOIN pools p ON p.id = s.pool_id
+		WHERE s.user_id = ?
+			AND s.account_id = ?
+			AND p.disabled_at IS NULL
+	`, userID, accountID)
 	if err != nil {
 		return nil, err
 	}

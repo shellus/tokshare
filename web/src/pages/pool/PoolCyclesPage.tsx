@@ -5,6 +5,7 @@ import { api } from '../../api/client';
 import type { Cycle, CyclesResult, QuotaGroup } from '../../api/types';
 import { AccountDisplay, ProviderBadge } from '../../components/AccountDisplay';
 import { CycleShareBar } from '../../components/CycleShareBar';
+import { QuotaValueSummary } from '../../components/QuotaValueSummary';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
 import {
@@ -150,7 +151,7 @@ export default function PoolCyclesPage() {
       <div className="notice-bar">
         <div>
           <strong className="text-strong">算法与误差说明：</strong>
-          {caveats.join(' ')} 样本少于 5 个完整周期时不估算缺口；估算缺口低于应有用量 10% 时按噪声归零；未定价与未匹配模型均直接列出，不按 0 美元静默计入。
+          {caveats.join(' ')} 样本少于 5 个完整周期时不估算缺口；估算缺口低于应有用量 10% 时按噪声归零；未定价与未匹配模型均直接列出，不按 0 美元静默计入。社区实测参考美元按主力模型口径估算，统计覆盖率受模型计价权重、缓存策略、隐藏后台开销与未接入设备影响，仅作参考。
         </div>
       </div>
 
@@ -467,7 +468,18 @@ function CycleDetailPanel({
             </>
           )}
           <span className="status-pill neutral" title={cycle.quota_pool}>{quotaPoolLabel(cycle.quota_pool)}</span>
-          {cycle.plan_tier && <span className="status-pill accent">{cycle.plan_tier}</span>}
+          {(cycle.quota_tier_label || cycle.plan_tier) && (
+            <span
+              className="status-pill accent"
+              title={
+                cycle.quota_tier_label && cycle.plan_tier && cycle.plan_tier !== cycle.quota_tier_label
+                  ? `观测档位：${cycle.plan_tier}`
+                  : undefined
+              }
+            >
+              {cycle.quota_tier_label || cycle.plan_tier}
+            </span>
+          )}
           <span
             className={`status-pill ${
               cycle.status === 'active'
@@ -502,6 +514,8 @@ function CycleDetailPanel({
 
       <div className="panel-body-stack">
         <CycleShareBar cycle={cycle} mode="pool" />
+
+        <QuotaValueSummary cycle={cycle} />
 
         {!cycle.complete && incompleteReasons.length > 0 && (
           <div className="notice-bar warn">
