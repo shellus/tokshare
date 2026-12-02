@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AGENT_INSTALL_DOC_URL,
+  buildAgentInstallPrompt,
   buildDirectBinaryInstallCommand,
   buildOneLineInstallCommand,
 } from './installCmd';
@@ -91,5 +93,19 @@ describe('install command generation aligned with scripts/install.sh & install.p
     expect(cmd).toBe(
       'tokshare install --server https://tokshare.example.invalid --key ABCD-1234-EFGH --pool WXYZ-5678-MNPR --name Carol',
     );
+  });
+
+  it('generates the one-sentence agent prompt with only the parameters each mode needs', () => {
+    const base = { os: 'unix' as const, serverUrl: server };
+    expect(buildAgentInstallPrompt({ ...base, mode: 'personal', personalKey: 'ABCD-1234-EFGH' })).toBe(
+      `按 ${AGENT_INSTALL_DOC_URL} 在本机安装 tokshare 客户端：服务器 https://tokshare.example.invalid，个人 KEY ABCD-1234-EFGH。`,
+    );
+    expect(
+      buildAgentInstallPrompt({ ...base, mode: 'invite_new', poolKey: 'WXYZ-5678-MNPR', nickname: 'Alice' }),
+    ).toBe(
+      `按 ${AGENT_INSTALL_DOC_URL} 在本机安装 tokshare 客户端：服务器 https://tokshare.example.invalid，拼车 KEY WXYZ-5678-MNPR，昵称 Alice。`,
+    );
+    const existing = buildAgentInstallPrompt({ ...base, mode: 'invite_existing' });
+    expect(existing).toContain('个人 KEY <你的个人KEY>，拼车 KEY <拼车KEY>，昵称 <池内昵称>');
   });
 });

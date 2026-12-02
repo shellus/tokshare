@@ -1,59 +1,96 @@
 # tokshare
 
-自托管的 AI 编码工具用量统计系统。各机器上的客户端采集本机用量并上报，网页按成员、主机、客户端和 AI 账号展示，支持按官方 5h/7d 额度周期计算拼车成员的份额。
+自托管的 AI 编码工具用量统计。每台机器装一个小客户端，自动把 Antigravity、Codex、Claude Code 的 token 用量和额度上报到你自己的服务器，网页按人、机器、工具和 AI 账号查看。和车友合租账号时，能看到每人在当前 5h/7d 额度周期里用了多少、占几成。
 
-状态：v1 已实现，尚未完成全部真机验收，进度见 [v1 实施计划](docs/plans/v1.md)。
+- **自用**：一个个人 KEY 汇总自己所有机器的用量与历史，只有本人可见。
+- **拼车**：多人共登一个账号、各用自己的账号加入家庭组，或两者混合，都能算份额。每人自己勾选把哪些账号共享到拼车池，没勾选的账号别人看不到。
+- 一个人可以加入多个拼车池，也可以同时向多台服务器上报。
 
-## 使用场景
+## 只采集什么
 
-- 自用：一个个人 KEY 汇总自己所有机器的全部用量与历史，只有本人可见。
-- 拼车：多人共登一个账号、各用自己的账号加入家庭组，或两者混合，各自把选定的账号共享到拼车池，互相看到各自用量、周期份额和最后上报时间。
-- 一个人可加入多个拼车池，也可同时向多台服务器上报。
+只上报用量数字：时间、工具、模型、token 数、额度百分比、账号名称。**不采集对话内容、会话标题、工作目录和代码**，不上传任何登录凭据；API KEY 只以“前 4 位 + 哈希前 8 位”的形式出现。客户端只读第三方工具的数据，唯一会改的第三方配置是 statusLine 与插件接入，安装前备份，卸载时还原。
 
-## v1 支持范围
+## 支持范围
 
 | 项目 | 范围 |
 | --- | --- |
 | 平台 | Windows、macOS、Linux |
 | 采集 | Antigravity CLI、Antigravity App 2.0、Codex、Claude Code |
-| 不含 | Antigravity IDE、托盘界面、每池自定义单价、客户端侧过滤（均列入第二版） |
+| 暂不支持 | Antigravity IDE、托盘界面、每池自定义单价、客户端侧过滤 |
 
-## 技术栈
+## 使用
 
-Go 单程序（agent 与 server 为子命令）、SQLite、内嵌 React + Vite + Mantine 网页。
+### 1. 拿到 KEY
 
-## 安装客户端
+打开服务器网页：
 
-在服务器网页的“安装指引”复制一行命令，或手动执行：
+- 自用：创建个人空间，得到**个人 KEY**。
+- 拼车发起人：创建个人空间，再创建拼车池，得到**拼车 KEY** 和**管理码**（只显示一次），把拼车 KEY 发给车友。
+- 车友：不用先注册，安装时带上拼车 KEY 会自动创建个人空间。
+
+### 2. 每台机器执行一行命令
+
+网页的“安装指引”能按系统和场景生成命令，也可以手写：
 
 ```sh
-# Linux / macOS
+# Linux / macOS，自用
 curl -fsSL https://你的服务器/download/install.sh | sh -s -- --server https://你的服务器 --key 个人KEY
+
+# Linux / macOS，受邀加入拼车池（已有个人 KEY 就再加 --key）
+curl -fsSL https://你的服务器/download/install.sh | sh -s -- --server https://你的服务器 --pool 拼车KEY --name 昵称
 ```
 
 ```powershell
-# Windows
+# Windows PowerShell，自用
 & ([scriptblock]::Create((irm https://你的服务器/download/install.ps1))) -Server https://你的服务器 -Key 个人KEY
+
+# Windows PowerShell，受邀加入拼车池（已有个人 KEY 就再加 -Key）
+& ([scriptblock]::Create((irm https://你的服务器/download/install.ps1))) -Server https://你的服务器 -Pool 拼车KEY -Name 昵称
 ```
 
-安装会备份并接入 Antigravity CLI、Claude Code 的 statusLine 和 Antigravity App 插件，注册用户级自启。`tokshare status`、`tokshare doctor` 查看状态，`tokshare uninstall` 还原第三方配置。
+受邀安装会显示新建的**个人 KEY**，务必保存：以后其他机器用 `--key` 安装，用量才归到同一个人。安装时可勾选共享哪些账号，没勾的稍后在网页“共享”页勾选。
+
+客户端装在 `~/.tokshare/`，注册为用户级自启，不需要管理员权限，按签名自动升级。
+
+### 让 AI 助手代装
+
+把下面一句话发给 Claude Code、Codex 等编码助手，换成你的服务器和 KEY 即可（网页“安装指引”可一键复制填好的版本）：
+
+```text
+按 https://github.com/shellus/tokshare/blob/main/docs/agent-install.md 在本机安装 tokshare 客户端：服务器 https://你的服务器，拼车 KEY 拼车KEY，昵称 你的昵称。
+```
+
+自用时把“拼车 KEY……昵称……”换成“个人 KEY 个人KEY”。助手按 [AI 助手安装说明](docs/agent-install.md) 执行、验证，并把新建的个人 KEY 告诉你。
+
+### 3. 常用命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `tokshare status` | 查看采集与上报状态 |
+| `tokshare doctor` | 诊断采集器、额度来源与解析失败 |
+| `tokshare target add --server URL --key 个人KEY` | 同时上报到另一台服务器 |
+| `tokshare update --status` | 查看自动升级状态 |
+| `tokshare uninstall` | 停止自启并还原第三方配置，加 `--purge` 删除本地数据 |
 
 ## 部署服务端
 
-见 [deploy/README.md](deploy/README.md)。
+Go 单程序 + SQLite，网页内嵌，Docker 部署，见 [deploy/README.md](deploy/README.md)。
 
 ## 开发
+
+技术栈：Go（agent 与 server 为同一程序的子命令）、SQLite、React + Vite + Mantine。
 
 ```sh
 cd web && npm ci && npm run build && npm test && cd ..
 go vet ./... && go test ./...
 ```
 
-`scripts/seed-demo.mjs` 可向本地服务端写入合成数据。发布：推送 `v*` 标签，CI 构建、签名清单并发布。
+`scripts/seed-demo.mjs` 可向本地服务端写入合成数据。发布：推送 `v*` 标签，CI 构建、签名清单并发布；不带 `-` 后缀的标签进入 stable 通道。
 
 ## 文档
 
 - [需求与已定决策](docs/requirements.md)
+- [AI 助手安装说明](docs/agent-install.md)
 - [架构、数据模型、接口与安全](docs/dev-spec/architecture.md)
 - [代码结构](docs/dev-spec/code-layout.md)
 - [HTTP 接口](docs/dev-spec/api.md)

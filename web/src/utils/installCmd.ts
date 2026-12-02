@@ -66,6 +66,23 @@ export function buildOneLineInstallCommand(opts: InstallCommandOptions): string 
   return `curl -fsSL ${server}/download/install.sh | sh -s -- ${args.map(quoteUnixArg).join(' ')}`;
 }
 
+export const AGENT_INSTALL_DOC_URL = 'https://github.com/shellus/tokshare/blob/main/docs/agent-install.md';
+
+/**
+ * 生成发给 AI 编码助手的一句话安装指令，参数含义与一行命令一致，执行细节见 docs/agent-install.md。
+ */
+export function buildAgentInstallPrompt(opts: InstallCommandOptions): string {
+  const server = normalizeServer(opts.serverUrl);
+  const keyVal = opts.personalKey?.trim() || '<你的个人KEY>';
+  const poolVal = opts.poolKey?.trim() || '<拼车KEY>';
+  const nickVal = opts.nickname?.trim() || '<池内昵称>';
+
+  const parts = [`服务器 ${server}`];
+  if (opts.mode !== 'invite_new') parts.push(`个人 KEY ${keyVal}`);
+  if (opts.mode !== 'personal') parts.push(`拼车 KEY ${poolVal}`, `昵称 ${nickVal}`);
+  return `按 ${AGENT_INSTALL_DOC_URL} 在本机安装 tokshare 客户端：${parts.join('，')}。`;
+}
+
 /**
  * 依据 cmd/tokshare/cmd_install.go 的真实标志生成直接使用 tokshare 二进制的安装命令。
  */

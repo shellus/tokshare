@@ -5,6 +5,7 @@ import { ArrowLeft, Moon, Sun, Terminal } from 'lucide-react';
 import { CopyButton } from '../components/States';
 import { useUrlFilterState } from '../hooks/useUrlFilterState';
 import {
+  buildAgentInstallPrompt,
   buildDirectBinaryInstallCommand,
   buildOneLineInstallCommand,
   type InstallMode,
@@ -50,6 +51,7 @@ export default function InstallGuidePage() {
 
   const command = useMemo(() => buildOneLineInstallCommand(cmdOpts), [cmdOpts]);
   const directBinaryCmd = useMemo(() => buildDirectBinaryInstallCommand(cmdOpts), [cmdOpts]);
+  const agentPrompt = useMemo(() => buildAgentInstallPrompt(cmdOpts), [cmdOpts]);
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--bg-canvas)' }}>
@@ -179,6 +181,16 @@ export default function InstallGuidePage() {
             </div>
             <pre className="code-block" style={{ margin: 0 }}>
               {command}
+            </pre>
+          </div>
+
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>或发给 AI 编码助手代装</span>
+              <CopyButton value={agentPrompt} label="复制这句话" />
+            </div>
+            <pre className="code-block" style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
+              {agentPrompt}
             </pre>
           </div>
 
