@@ -52,6 +52,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintf(stdout, "安装时间: %s\n", formatTS(rep.InstalledAt))
 	fmt.Fprintf(stdout, "时钟偏差: %dms\n", rep.ClockOffsetMS)
 	fmt.Fprintf(stdout, "本机合计: 事件=%d token=%d 配额观测=%d\n", rep.TotalEvents, rep.TotalTokens, rep.TotalObs)
+	printQuotaProbeDoctor(stdout, out.QuotaProbe)
 
 	fmt.Fprintln(stdout, "\n各客户端本机统计:")
 	for _, c := range rep.Clients {
@@ -102,4 +103,34 @@ func okText(ok bool) string {
 		return "正常"
 	}
 	return "缺失"
+}
+
+func printQuotaProbeDoctor(w io.Writer, qp *quotaProbeSummary) {
+	if qp == nil {
+		return
+	}
+	fmt.Fprintln(w, "\n额度探针（Antigravity CLI）:")
+	cfgText := "开启"
+	if !qp.Enabled {
+		cfgText = "已关闭"
+	}
+	slText := "已接入"
+	if !qp.StatusLineReady {
+		slText = "未接入"
+		if qp.StatusLineReason != "" {
+			slText += "（" + qp.StatusLineReason + "）"
+		}
+	}
+	fmt.Fprintf(w, "  配置=%s  statusLine=%s\n", cfgText, slText)
+	if qp.Status == nil || qp.Status.LastAttemptAt == 0 {
+		fmt.Fprintln(w, "  最近探测=-  结果=尚未触发")
+		return
+	}
+	st := qp.Status
+	fmt.Fprintf(w, "  最近探测=%s  最近成功=%s  结果=%s  观测=%d\n",
+		formatTS(st.LastAttemptAt), formatTS(st.LastSuccessAt), probeResultLabel(st.LastResult), st.LastObsCount)
+	if st.LastError != "" || st.ConsecutiveFailures > 0 {
+		fmt.Fprintf(w, "  最近错误=%s  连续失败=%d  下次允许=%s\n",
+			st.LastError, st.ConsecutiveFailures, formatTS(st.NextAllowedAt))
+	}
 }

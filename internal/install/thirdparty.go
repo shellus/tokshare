@@ -936,3 +936,54 @@ func isTokshareHookCmd(cmd string, client model.Client) bool {
 	}
 	return client == model.ClientAntigravityCLI && strings.Contains(strings.ToLower(cmd), "hook-agy.cmd")
 }
+
+// IsStatusLineIntegrated 只读检查指定客户端是否已由 install 接入 statusLine 且当前仍有效。
+// 绝不修改第三方配置文件。
+func IsStatusLineIntegrated(layout config.Layout, client model.Client) (bool, string) {
+	var targetID string
+	switch client {
+	case model.ClientAntigravityCLI:
+		targetID = TargetAntigravityCLIStatusLine
+	case model.ClientClaudeCode:
+		targetID = TargetClaudeCodeStatusLine
+	default:
+		return false, "该客户端不支持 statusLine"
+	}
+
+	manifest, err := loadBackupManifest(layout)
+	if err != nil {
+		return false, fmt.Sprintf("读取安装清单失败: %v", err)
+	}
+	entry := manifest.find(targetID)
+	if entry == nil || entry.TargetPath == "" {
+		return false, "尚未通过 install 接入 statusLine"
+	}
+
+	targetFile, existed, _, _, err := statFollowSymlink(entry.TargetPath)
+	if err != nil {
+		return false, fmt.Sprintf("读取 settings.json 状态失败: %v", err)
+	}
+	if !existed {
+		return false, "settings.json 不存在"
+	}
+	raw, err := os.ReadFile(targetFile)
+	if err != nil {
+		return false, fmt.Sprintf("读取 settings.json 失败: %v", err)
+	}
+	curSLRaw, found, err := GetJSONMemberRaw(raw, []string{"statusLine"})
+	if err != nil || !found || strings.TrimSpace(string(curSLRaw)) == "null" {
+		return false, "settings.json 中缺少 statusLine 配置"
+	}
+	var sl map[string]any
+	if err := json.Unmarshal(curSLRaw, &sl); err != nil {
+		return false, "settings.json 中 statusLine 格式无效"
+	}
+	if en, ok := sl["enabled"].(bool); ok && !en {
+		return false, "statusLine 已被禁用"
+	}
+	cmd, _ := sl["command"].(string)
+	if cmd == "" || (cmd != entry.WrittenCommand && !isTokshareHookCmd(cmd, client)) {
+		return false, "statusLine 命令未指向 tokshare"
+	}
+	return true, ""
+}

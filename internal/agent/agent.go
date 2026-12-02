@@ -45,15 +45,17 @@ type SpoolDrainer interface {
 	Drain(consume func(collect.Batch) error) error
 }
 
-// Deps 聚合所有外部依赖（采集器、账号源、切换日志、切换策略、spool 与 OTA 回调），作为唯一装配点。
+// Deps 聚合所有外部依赖（采集器、账号源、切换日志、切换策略、spool、OTA 与额度探针回调），作为唯一装配点。
 type Deps struct {
-	Collectors     []collect.Collector
-	AccountSources []collect.AccountSource
-	SwitchLogs     []collect.SwitchLog
-	FollowsSwitch  map[model.Client]bool
-	Spool          SpoolDrainer
-	Updater        UpdateNotifier
-	AgentVersion   string
+	Collectors       []collect.Collector
+	AccountSources   []collect.AccountSource
+	SwitchLogs       []collect.SwitchLog
+	FollowsSwitch    map[model.Client]bool
+	Spool            SpoolDrainer
+	Updater          UpdateNotifier
+	AgentVersion     string
+	QuotaProbeRunner PTYRunner             // 无头伪终端执行器（为空时使用默认跨平台实现）
+	StatusLineReady  func() (bool, string) // 检查 Antigravity CLI statusLine 是否已由 install 接入
 }
 
 // Options 控制 agent 运行参数，测试可覆盖间隔、时钟与 HTTP 客户端。
@@ -73,6 +75,7 @@ type Options struct {
 	Logger                 *slog.Logger
 	ConfigPath             string // 非空时，每轮扫描检测 config.yaml 变更并动态增删目标与更新 OTA 配置
 	InitialAssignmentsPath string // 非空时，自动导入安装期“最近 7 天”确认的本地 manual 规则
+	QuotaProbe             QuotaProbeOptions
 }
 
 func (o *Options) withDefaults() Options {
@@ -141,6 +144,10 @@ type Agent struct {
 
 	assignMu      sync.Mutex
 	assignModTime time.Time
+
+	spoolMu      sync.Mutex
+	probeMu      sync.Mutex
+	probeRunning bool
 
 	hostname    string
 	clockOffset atomic.Int64
@@ -219,6 +226,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.opts.Logger.Warn("首轮扫描出现错误", "err", err)
 	}
 	a.markHealthyOnce()
+	a.maybeStartQuotaProbe(ctx)
 
 	// 启动全部已配置目标的独立上报协程。
 	a.syncWorkers()
@@ -250,6 +258,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			if sum.EventsUpserted > 0 || sum.EventsDeleted > 0 || sum.ObsInserted > 0 || sum.Reattributed > 0 {
 				a.wakeAllWorkers()
 			}
+			a.maybeStartQuotaProbe(ctx)
 		}
 	}
 }
@@ -385,6 +394,17 @@ func (a *Agent) drainSpool(
 	changedClients map[model.Client]bool,
 	sum *ScanSummary,
 ) (int, error) {
+	a.spoolMu.Lock()
+	defer a.spoolMu.Unlock()
+	return a.drainSpoolLocked(ctx, resolver, changedClients, sum)
+}
+
+func (a *Agent) drainSpoolLocked(
+	ctx context.Context,
+	resolver *attribution.Resolver,
+	changedClients map[model.Client]bool,
+	sum *ScanSummary,
+) (int, error) {
 	totalAttributions := 0
 	clockOff := a.clockOffset.Load()
 	thresholdMS := a.opts.DowntimeThreshold.Milliseconds()
@@ -451,6 +471,41 @@ func (a *Agent) drainSpool(
 		return nil
 	})
 	return totalAttributions, err
+}
+
+// drainSpoolNow 立即排空 hook spool、必要时重算未 exact 归属并唤醒上报协程。
+// 供额度探针与正常 statusLine 走同一入库入口，并经 spoolMu 与定时扫描互斥。
+func (a *Agent) drainSpoolNow(ctx context.Context) (int, error) {
+	if a.deps.Spool == nil {
+		return 0, nil
+	}
+	a.spoolMu.Lock()
+	defer a.spoolMu.Unlock()
+
+	st, err := a.store.LoadAttributionState(ctx, a.deps.FollowsSwitch)
+	if err != nil {
+		return 0, err
+	}
+	resolver := attribution.NewResolver(st)
+	changedClients := make(map[model.Client]bool)
+	var sum ScanSummary
+	if _, err := a.drainSpoolLocked(ctx, resolver, changedClients, &sum); err != nil {
+		return sum.ObsInserted, err
+	}
+	if len(changedClients) > 0 {
+		if st2, lerr := a.store.LoadAttributionState(ctx, a.deps.FollowsSwitch); lerr == nil {
+			resolver2 := attribution.NewResolver(st2)
+			for c := range changedClients {
+				if n, rerr := a.store.ReattributePending(ctx, c, resolver2); rerr == nil {
+					sum.Reattributed += n
+				}
+			}
+		}
+	}
+	if sum.ObsInserted > 0 || sum.Reattributed > 0 {
+		a.wakeAllWorkers()
+	}
+	return sum.ObsInserted, nil
 }
 
 // ReattributeAll 使用当前时间线、会话观测与 manual 规则重算全部客户端未 exact 的事件（如新增 manual 规则后调用）。
@@ -856,6 +911,10 @@ func cloneConfig(c *config.Config) *config.Config {
 		for k, v := range c.DataDir {
 			cp.DataDir[k] = v
 		}
+	}
+	if c.QuotaProbe.Enabled != nil {
+		v := *c.QuotaProbe.Enabled
+		cp.QuotaProbe.Enabled = &v
 	}
 	return &cp
 }

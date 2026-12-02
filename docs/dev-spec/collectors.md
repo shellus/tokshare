@@ -29,7 +29,11 @@ CLI：使用官方 [statusLine](https://antigravity.google/docs/cli/statusline/)
 - `email` 在启动认证阶段（`agent_state="authenticating"`）缺失，进入 `idle` 后出现；`quota` 随后异步出现；`plan_tier` 可选（实测可缺省）；`conversation_id`/`session_id` 在首条消息前为空字符串。缺失时沿用规则见“账号归属”。
 - 触发频率：状态变化时触发，官方限流至多每 300ms 一次（实测启动后 10 秒内触发 11 次），且子进程继承父 shell 环境变量。
 
-statusLine 的限制：仅交互式会话触发，`agy -p` 不触发。同一额度组任一主机的观测都可用于整个拼车池，因此可接受。
+statusLine 的限制：仅交互式会话触发，`agy -p` / `stream-json` / ACP 等无界面运行不触发且输出中不含额度字段。为此 `tokshare agent` 内置**额度探针**（默认开启，可在 `config.yaml` 中设 `quota_probe.enabled: false` 关闭）：
+- 仅在 `install` 已为 Antigravity CLI 接入 statusLine 且 `settings.json` 中命令仍指向 tokshare 时激活；找不到 `agy`、未登录或停留在登录/交互界面时安静超时放弃并按 5m→2h 指数退避，绝不修改 `agy` 的配置、登录态与会话，也不发送任何提示词（不产生 `brain` 会话、不消耗 token）。
+- 调度条件：本机 Antigravity CLI 最近 20 分钟内有新事件（活跃），且对应账号最近 15 分钟内无额度观测（过期），并受 15 分钟最小冷却与最大并发 1 约束；不活跃时不探。
+- 跨平台无头启动：Linux/macOS 通过纯 Go PTY（`/dev/ptmx` + 独立会话/进程组）、Windows 通过 ConPTY + Job Object（兼容 `proxy-shim/agy.cmd`）在后台无可见窗口启动 `PATH` 中的 `agy`；探针经与正常 statusLine 完全相同的 spool 入口收到已归属配额观测（短暂等待 500ms 收齐同批多池）或到达 30 秒超时即立即终止整个进程树。
+- 最近探测时间与结果持久化于本地 `state.db` `meta`，在 `tokshare status` 与 `tokshare doctor` 展示；也可通过 `tokshare agent --probe` 手动执行一次探针验证。
 
 App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/.gemini/config/plugins/tokshare/sidecars/quota/sidecar.json`，需在 `~/.gemini/config/config.json` 启用 `sidecars."tokshare/quota".enabled = true`，App 自动拉起并重启；已按官方文档 `docs/sidecars`、`schemas/v1/plugin.json` 与 `agy plugin validate --strict` 核对）。插件进程（`tokshare hook plugin`）只读取 App 注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`（仅连环回地址，同时携带 `X-Antigravity-Csrf-Token` 与 `X-Codeium-Csrf-Token`，每 20 秒轮询，**待真机启用插件实测**，不改动真实 App 登录态）：
 - `GetUserStatus` 的 `clientModelConfigs[].quotaInfo` 仅按单个模型返回 `remainingFraction`/`resetTime`，不区分 5h 与 7d（也不能靠 `resetTime - now` 反推，7d 临近重置时同样 ≤5h），且与 CLI 分组池名（`gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly`）无法可靠归并。为避免误建按模型的“未知窗口”或重复周期，`GetUserStatus` **仅提取账号（`email`/`planTier`），不产出配额观测**。

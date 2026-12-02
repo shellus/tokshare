@@ -323,3 +323,104 @@ func TestOTAUpdaterAdapter_DynamicConfigReloadAndSources(t *testing.T) {
 		t.Fatalf("期望 3 目标 + 1 GitHub 兜底 = 4，got %d", len(got))
 	}
 }
+
+type stubProbeRunner struct {
+	spool *hook.Spool
+}
+
+func (s *stubProbeRunner) LookPath() (string, error) { return "/synth/agy", nil }
+
+func (s *stubProbeRunner) Run(ctx context.Context, _ agent.PTYRunOptions) error {
+	acc := model.LoginAccount(model.ProviderGoogle, "cli-probe@example.com", "")
+	now := time.Now().UTC().UnixMilli()
+	_ = s.spool.Append(&hook.Record{
+		Client:  model.ClientAntigravityCLI,
+		At:      now,
+		Account: &acc,
+		Observations: []model.Observation{
+			{QuotaPool: "gemini-5h", UsedFraction: 0.12, ResetAt: now + 3600_000, ObservedAt: now, Client: model.ClientAntigravityCLI},
+			{QuotaPool: "gemini-weekly", UsedFraction: 0.04, ResetAt: now + 7*86400_000, ObservedAt: now, Client: model.ClientAntigravityCLI},
+		},
+	})
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestCLI_QuotaProbe_StatusAndDoctor(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("TOKSHARE_HOME", home)
+	layout := config.Layout{Root: home}
+
+	origWire := agentDepsFunc
+	defer func() { agentDepsFunc = origWire }()
+
+	agentDepsFunc = func(l config.Layout, _ *config.Config) agent.Deps {
+		sp := hook.NewSpool(l.Spool())
+		return agent.Deps{
+			Spool:            sp,
+			FollowsSwitch:    map[model.Client]bool{model.ClientAntigravityCLI: false},
+			QuotaProbeRunner: &stubProbeRunner{spool: sp},
+			StatusLineReady:  func() (bool, string) { return true, "" },
+			AgentVersion:     "v0.1.0-test",
+		}
+	}
+
+	// 1. 执行 agent --probe 触发一次探针
+	var out, errOut bytes.Buffer
+	if err := runAgent([]string{"--probe"}, &out, &errOut); err != nil {
+		t.Fatalf("agent --probe failed: %v (%s)", err, errOut.String())
+	}
+	if !strings.Contains(out.String(), "结果=成功") || !strings.Contains(out.String(), "观测=2") {
+		t.Fatalf("unexpected agent --probe output: %s", out.String())
+	}
+
+	// 2. status 与 doctor 均显示额度探针信息（含 JSON 字段）
+	out.Reset()
+	if err := runStatus(nil, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "额度探针:") {
+		t.Fatalf("status output missing quota probe line:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := runDoctor(nil, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	docStr := out.String()
+	for _, want := range []string{"额度探针（Antigravity CLI）:", "配置=开启", "结果=成功", "观测=2"} {
+		if !strings.Contains(docStr, want) {
+			t.Fatalf("doctor output missing %q:\n%s", want, docStr)
+		}
+	}
+
+	out.Reset()
+	if err := runDoctor([]string{"--json"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	var parsed statusOutput
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.QuotaProbe == nil || !parsed.QuotaProbe.Enabled || parsed.QuotaProbe.Status == nil || parsed.QuotaProbe.Status.LastResult != agent.ProbeResultOK || parsed.QuotaProbe.Status.LastObsCount != 2 {
+		t.Fatalf("unexpected doctor --json quota_probe: %+v", parsed.QuotaProbe)
+	}
+
+	// 3. 在 config.yaml 关闭 quota_probe.enabled 后，status 显示“已关闭”
+	cfg, err := config.Load(layout.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := false
+	cfg.QuotaProbe.Enabled = &disabled
+	if err := config.Save(layout.Config(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runStatus(nil, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "额度探针: 已关闭") {
+		t.Fatalf("expected disabled probe in status output:\n%s", out.String())
+	}
+}

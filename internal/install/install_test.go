@@ -661,3 +661,69 @@ func TestAutostart_WindowsRealScheduledTaskCreateAndDelete(t *testing.T) {
 		t.Fatalf("task %s still exists after uninstall", taskName)
 	}
 }
+
+func TestIsStatusLineIntegrated(t *testing.T) {
+	home := t.TempDir()
+	layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(agyDir, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte("{\"theme\": \"dark\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 安装前：未接入
+	if ok, reason := IsStatusLineIntegrated(layout, model.ClientAntigravityCLI); ok || reason == "" {
+		t.Fatalf("before install: expected not integrated, got ok=%v reason=%q", ok, reason)
+	}
+
+	// 2. 安装后：已接入
+	_, err := IntegrateThirdParty(IntegrateOptions{
+		Layout:      layout,
+		HomeDir:     home,
+		TokshareBin: filepath.Join(layout.Bin(), "tokshare"),
+		OS:          "linux",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := IsStatusLineIntegrated(layout, model.ClientAntigravityCLI); !ok || reason != "" {
+		t.Fatalf("after install: expected integrated, got ok=%v reason=%q", ok, reason)
+	}
+
+	// 3. 用户手动禁用 statusLine：检测为未就绪
+	disabledJSON := `{"theme":"dark","statusLine":{"type":"command","command":"` + filepath.ToSlash(filepath.Join(layout.Bin(), "tokshare")) + ` hook statusline --client antigravity-cli","enabled":false}}`
+	if err := os.WriteFile(settingsPath, []byte(disabledJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := IsStatusLineIntegrated(layout, model.ClientAntigravityCLI); ok || !strings.Contains(reason, "禁用") {
+		t.Fatalf("disabled statusLine: expected false, got ok=%v reason=%q", ok, reason)
+	}
+
+	// 4. 用户把命令改成别的程序：检测为未就绪
+	otherCmdJSON := `{"theme":"dark","statusLine":{"type":"command","command":"my-custom-status","enabled":true}}`
+	if err := os.WriteFile(settingsPath, []byte(otherCmdJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, reason := IsStatusLineIntegrated(layout, model.ClientAntigravityCLI); ok || !strings.Contains(reason, "tokshare") {
+		t.Fatalf("replaced statusLine: expected false, got ok=%v reason=%q", ok, reason)
+	}
+
+	// 5. 还原安装后再卸载：检测为未接入
+	if _, err := IntegrateThirdParty(IntegrateOptions{
+		Layout:      layout,
+		HomeDir:     home,
+		TokshareBin: filepath.Join(layout.Bin(), "tokshare"),
+		OS:          "linux",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RestoreThirdParty(layout); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := IsStatusLineIntegrated(layout, model.ClientAntigravityCLI); ok {
+		t.Fatal("after restore: expected not integrated")
+	}
+}

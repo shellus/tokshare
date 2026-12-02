@@ -12,6 +12,8 @@ import (
 
 	"tokshare/internal/agent"
 	"tokshare/internal/config"
+	"tokshare/internal/install"
+	"tokshare/internal/model"
 	"tokshare/internal/ota"
 )
 
@@ -21,14 +23,22 @@ func init() {
 	})
 }
 
+type quotaProbeSummary struct {
+	Enabled          bool                    `json:"enabled"`
+	StatusLineReady  bool                    `json:"statusline_ready"`
+	StatusLineReason string                  `json:"statusline_reason,omitempty"`
+	Status           *agent.QuotaProbeStatus `json:"status,omitempty"`
+}
+
 type statusOutput struct {
-	Home      string             `json:"home"`
-	HostID    string             `json:"host_id,omitempty"`
-	Version   string             `json:"version"`
-	Update    config.Update      `json:"update"`
-	ConfigOK  bool               `json:"config_ok"`
-	StateDBOK bool               `json:"state_db_ok"`
-	Report    *agent.LocalReport `json:"report,omitempty"`
+	Home       string             `json:"home"`
+	HostID     string             `json:"host_id,omitempty"`
+	Version    string             `json:"version"`
+	Update     config.Update      `json:"update"`
+	ConfigOK   bool               `json:"config_ok"`
+	StateDBOK  bool               `json:"state_db_ok"`
+	QuotaProbe *quotaProbeSummary `json:"quota_probe,omitempty"`
+	Report     *agent.LocalReport `json:"report,omitempty"`
 }
 
 func runStatus(args []string, stdout, stderr io.Writer) error {
@@ -58,6 +68,7 @@ func runStatus(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "主机 ID: %s\n", out.HostID)
 	fmt.Fprintf(stdout, "更新策略: %s（通道 %s）\n", out.Update.Policy, out.Update.Channel)
+	printQuotaProbeStatusLine(stdout, out.QuotaProbe)
 
 	if !out.StateDBOK || out.Report == nil {
 		fmt.Fprintln(stdout, "状态库: 尚未创建（agent 尚未运行）")
@@ -127,6 +138,12 @@ func collectStatusOutput(ctx context.Context) (*statusOutput, error) {
 	out.ConfigOK = true
 	out.HostID = cfg.HostID
 	out.Update = cfg.Update
+	slReady, slReason := install.IsStatusLineIntegrated(layout, model.ClientAntigravityCLI)
+	out.QuotaProbe = &quotaProbeSummary{
+		Enabled:          cfg.QuotaProbeEnabled(),
+		StatusLineReady:  slReady,
+		StatusLineReason: slReason,
+	}
 
 	store, err := agent.OpenStoreReadOnly(layout.StateDB())
 	if errors.Is(err, os.ErrNotExist) {
@@ -143,7 +160,60 @@ func collectStatusOutput(ctx context.Context) (*statusOutput, error) {
 	}
 	out.StateDBOK = true
 	out.Report = rep
+	if rep.QuotaProbe != nil {
+		out.QuotaProbe.Status = rep.QuotaProbe
+	}
 	return out, nil
+}
+
+func printQuotaProbeStatusLine(w io.Writer, qp *quotaProbeSummary) {
+	if qp == nil {
+		return
+	}
+	if !qp.Enabled {
+		fmt.Fprintln(w, "额度探针: 已关闭")
+		return
+	}
+	if !qp.StatusLineReady {
+		fmt.Fprintf(w, "额度探针: 开启（未激活：%s）\n", qp.StatusLineReason)
+		return
+	}
+	if qp.Status == nil || qp.Status.LastAttemptAt == 0 {
+		fmt.Fprintln(w, "额度探针: 开启  最近探测=-  结果=尚未触发")
+		return
+	}
+	st := qp.Status
+	if st.LastResult == agent.ProbeResultOK {
+		fmt.Fprintf(w, "额度探针: 开启  最近探测=%s  结果=成功（%d 条观测）\n",
+			formatTS(st.LastAttemptAt), st.LastObsCount)
+		return
+	}
+	detail := st.LastError
+	if detail != "" {
+		detail += "，"
+	}
+	fmt.Fprintf(w, "额度探针: 开启  最近探测=%s  结果=%s（%s连续失败 %d 次，下次允许 %s）\n",
+		formatTS(st.LastAttemptAt), probeResultLabel(st.LastResult), detail, st.ConsecutiveFailures, formatTS(st.NextAllowedAt))
+}
+
+func probeResultLabel(res string) string {
+	switch res {
+	case agent.ProbeResultOK:
+		return "成功"
+	case agent.ProbeResultTimeout:
+		return "超时"
+	case agent.ProbeResultAgyNotFound:
+		return "未找到 agy"
+	case agent.ProbeResultExited:
+		return "提前退出"
+	case agent.ProbeResultError:
+		return "错误"
+	default:
+		if res == "" {
+			return "尚未触发"
+		}
+		return res
+	}
 }
 
 func targetStateLabel(t agent.TargetStatus) string {

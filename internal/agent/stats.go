@@ -47,17 +47,18 @@ type TargetStatus struct {
 	LatestVersion       string `json:"latest_version,omitempty"`
 }
 
-// LocalReport 汇总本地状态库的健康、客户端、账号与各目标状态，供 status 与 doctor 展示。
+// LocalReport 汇总本地状态库的健康、客户端、账号、额度探针与各目标状态，供 status 与 doctor 展示。
 type LocalReport struct {
-	QuickCheck    string         `json:"quick_check"`
-	InstalledAt   int64          `json:"installed_at"`
-	ClockOffsetMS int64          `json:"clock_offset_ms"`
-	TotalEvents   int64          `json:"total_events"`
-	TotalTokens   int64          `json:"total_tokens"`
-	TotalObs      int64          `json:"total_observations"`
-	Clients       []ClientStats  `json:"clients"`
-	Accounts      []AccountStats `json:"accounts"`
-	Targets       []TargetStatus `json:"targets"`
+	QuickCheck    string            `json:"quick_check"`
+	InstalledAt   int64             `json:"installed_at"`
+	ClockOffsetMS int64             `json:"clock_offset_ms"`
+	TotalEvents   int64             `json:"total_events"`
+	TotalTokens   int64             `json:"total_tokens"`
+	TotalObs      int64             `json:"total_observations"`
+	QuotaProbe    *QuotaProbeStatus `json:"quota_probe,omitempty"`
+	Clients       []ClientStats     `json:"clients"`
+	Accounts      []AccountStats    `json:"accounts"`
+	Targets       []TargetStatus    `json:"targets"`
 }
 
 // LocalReport 从本地库汇总 status / doctor 所需的全部指标（只读查询）。
@@ -71,6 +72,9 @@ func (s *Store) LocalReport(ctx context.Context, targets []config.Target) (*Loca
 	}
 	rep.InstalledAt, _, _ = s.GetMetaInt64(ctx, "installed_at")
 	rep.ClockOffsetMS, _, _ = s.GetMetaInt64(ctx, "clock_offset_ms")
+	if qp, err := s.GetQuotaProbeStatus(ctx); err == nil && qp.LastAttemptAt > 0 {
+		rep.QuotaProbe = &qp
+	}
 
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM observations`).Scan(&rep.TotalObs)
 

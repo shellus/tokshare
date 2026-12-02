@@ -27,6 +27,7 @@ func runAgent(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	once := fs.Bool("once", false, "执行一轮扫描与上报后退出")
+	probe := fs.Bool("probe", false, "立即执行一次 Antigravity CLI 额度探针后退出")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -82,6 +83,16 @@ func runAgent(args []string, stdout, stderr io.Writer) error {
 	})
 	if err != nil {
 		return err
+	}
+
+	if *probe {
+		st, err := ag.ProbeQuotaOnce(runCtx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "额度探针完成: 结果=%s 观测=%d 时间=%s\n",
+			probeResultLabel(st.LastResult), st.LastObsCount, formatTS(st.LastSuccessAt))
+		return nil
 	}
 
 	if *once {

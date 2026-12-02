@@ -13,6 +13,7 @@ import (
 	"tokshare/internal/collect/codex"
 	"tokshare/internal/config"
 	"tokshare/internal/hook"
+	"tokshare/internal/install"
 	"tokshare/internal/model"
 	"tokshare/internal/ota"
 )
@@ -74,10 +75,14 @@ func assembleAgentDeps(layout config.Layout, cfg *config.Config) agent.Deps {
 		SwitchLogs: []collect.SwitchLog{
 			cliSwitchLog,
 		},
-		FollowsSwitch: follows,
-		Spool:         hook.NewSpool(layout.Spool()),
-		Updater:       newOTAUpdaterAdapter(layout, cfg, nil),
-		AgentVersion:  ota.Version,
+		FollowsSwitch:    follows,
+		Spool:            hook.NewSpool(layout.Spool()),
+		Updater:          newOTAUpdaterAdapter(layout, cfg, nil),
+		AgentVersion:     ota.Version,
+		QuotaProbeRunner: agent.DefaultPTYRunner(),
+		StatusLineReady: func() (bool, string) {
+			return install.IsStatusLineIntegrated(layout, model.ClientAntigravityCLI)
+		},
 	}
 }
 
