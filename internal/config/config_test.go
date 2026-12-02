@@ -25,3 +25,54 @@ func TestRoundTripAndUnknownField(t *testing.T) {
 		t.Fatal("未知字段应拒绝")
 	}
 }
+
+func TestQuotaProbeConfigDefaultAndToggle(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.yaml")
+
+	// 默认未写 quota_probe 时应为开启
+	c, err := Load(p)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected ErrNotExist, got %v", err)
+	}
+	if !c.QuotaProbeEnabled() {
+		t.Fatal("default config should enable quota probe")
+	}
+	if err := Save(p, c); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.QuotaProbeEnabled() {
+		t.Fatal("loaded config without quota_probe should default to enabled")
+	}
+
+	// 显式关闭
+	f := false
+	got.QuotaProbe.Enabled = &f
+	if err := Save(p, got); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got2.QuotaProbeEnabled() {
+		t.Fatal("explicit quota_probe.enabled=false should disable quota probe")
+	}
+
+	// 显式开启
+	tr := true
+	got2.QuotaProbe.Enabled = &tr
+	if err := Save(p, got2); err != nil {
+		t.Fatal(err)
+	}
+	got3, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got3.QuotaProbeEnabled() {
+		t.Fatal("explicit quota_probe.enabled=true should enable quota probe")
+	}
+}

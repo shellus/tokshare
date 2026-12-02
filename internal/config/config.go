@@ -49,12 +49,26 @@ type Update struct {
 	Channel string `yaml:"channel"` // stable / beta
 }
 
+// QuotaProbe 控制 Antigravity CLI 无界面额度探针。Enabled 为 nil 时默认开启。
+type QuotaProbe struct {
+	Enabled *bool `yaml:"enabled,omitempty"`
+}
+
 type Config struct {
-	Version int               `yaml:"version"`
-	HostID  string            `yaml:"host_id"`
-	Targets []Target          `yaml:"targets"`
-	DataDir map[string]string `yaml:"data_dir,omitempty"` // 客户端 -> 数据目录覆盖
-	Update  Update            `yaml:"update"`
+	Version    int               `yaml:"version"`
+	HostID     string            `yaml:"host_id"`
+	Targets    []Target          `yaml:"targets"`
+	DataDir    map[string]string `yaml:"data_dir,omitempty"` // 客户端 -> 数据目录覆盖
+	Update     Update            `yaml:"update"`
+	QuotaProbe QuotaProbe        `yaml:"quota_probe,omitempty"`
+}
+
+// QuotaProbeEnabled 返回是否启用 Antigravity CLI 额度探针（默认开启）。
+func (c *Config) QuotaProbeEnabled() bool {
+	if c == nil || c.QuotaProbe.Enabled == nil {
+		return true
+	}
+	return *c.QuotaProbe.Enabled
 }
 
 // Load 读取配置；不存在时返回带新 host_id 的默认配置与 os.ErrNotExist，由调用方决定是否 Save。
