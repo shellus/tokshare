@@ -4,7 +4,8 @@ import { Button } from '@mantine/core';
 import { SessionProvider } from './context/SessionContext';
 import { EmptyState, PanelSkeleton } from './components/States';
 
-const EntryPage = lazy(() => import('./pages/EntryPage'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const AuthPage = lazy(() => import('./pages/AuthPage'));
 const JoinPoolPage = lazy(() => import('./pages/JoinPoolPage'));
 const InstallGuidePage = lazy(() => import('./pages/InstallGuidePage'));
 const WorkspaceShell = lazy(() => import('./components/WorkspaceShell'));
@@ -69,7 +70,9 @@ export default function App() {
       <SessionProvider>
         <Suspense fallback={<RouteFallback />}>
           <Routes>
-            <Route path="/" element={<EntryPage />} />
+            <Route path="/" element={<HomePage />} />
+            <Route path="/login" element={<AuthPage defaultTab="login" />} />
+            <Route path="/register" element={<AuthPage defaultTab="register" />} />
             <Route path="/join/:poolKey" element={<JoinPoolPage />} />
             <Route path="/install" element={<InstallGuidePage />} />
 

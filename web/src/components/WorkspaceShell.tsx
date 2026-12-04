@@ -76,7 +76,7 @@ export default function WorkspaceShell() {
           title="请先登录"
           description="登录后即可在统一面板中查看个人用量、创建或加入拼车池、管理共享与安装客户端。"
           action={
-            <Button size="md" onClick={() => navigate('/')}>
+            <Button size="md" onClick={() => navigate('/login')}>
               前往登录页
             </Button>
           }

@@ -81,7 +81,8 @@ export function buildOneLineInstallCommand(opts: InstallCommandOptions): string 
   return `curl -fsSL ${server}/download/install.sh | sh -s -- ${args.map(quoteUnixArg).join(' ')}`;
 }
 
-export const AGENT_INSTALL_DOC_URL = 'https://github.com/shellus/tokshare/blob/main/docs/agent-install.md';
+export const GITHUB_REPO_URL = 'https://github.com/shellus/tokshare';
+export const AGENT_INSTALL_DOC_URL = `${GITHUB_REPO_URL}/blob/main/docs/agent-install.md`;
 
 /**
  * 生成发给 AI 编码助手的一句话安装指令，参数含义与一行命令一致，执行细节见 docs/agent-install.md。
