@@ -1,391 +1,237 @@
-import { ArrowRight, Lock, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useInViewOnce } from './useInView';
 
-function SharedCycleIllustration() {
+const RECEIPT_STRIPS = [
+  {
+    name: '阿杰',
+    pct: '31%',
+    usd: '$23.25',
+    tokens: '14.2M tok',
+    fillPct: 78,
+    color: 'var(--hp-blue-bright)',
+    className: 'strip-0',
+  },
+  {
+    name: '小林',
+    pct: '18%',
+    usd: '$13.50',
+    tokens: '8.1M tok',
+    fillPct: 48,
+    color: 'var(--hp-amber-bright)',
+    className: 'strip-1',
+  },
+  {
+    name: '我',
+    pct: '13%',
+    usd: '$9.75',
+    tokens: '5.9M tok',
+    fillPct: 34,
+    color: 'var(--hp-teal-bright)',
+    className: 'strip-2',
+  },
+];
+
+function TornReceiptVisual() {
+  const { ref, inView } = useInViewOnce<HTMLDivElement>(0.25);
+
   return (
-    <svg className="hp-viz-svg" viewBox="0 0 420 156" fill="none" aria-hidden="true">
-      {/* Cycle window frame */}
-      <rect
-        x="16"
-        y="16"
-        width="388"
-        height="124"
-        rx="12"
-        fill="var(--hp-stage-surface)"
-        stroke="var(--border-subtle)"
-      />
-
-      {/* Cycle ruler labels */}
-      <text
-        x="34"
-        y="40"
-        fill="var(--text-muted)"
-        fontSize="11"
-        fontWeight="600"
-        fontFamily="var(--font-mono)"
-      >
-        5h CYCLE
-      </text>
-      <text
-        x="386"
-        y="40"
-        textAnchor="end"
-        fill="var(--text-secondary)"
-        fontSize="11"
-        fontWeight="600"
-        fontFamily="var(--font-mono)"
-      >
-        08:00 — 13:00
-      </text>
-
-      {/* Stacked cycle bar */}
-      <rect x="34" y="54" width="352" height="22" rx="6" fill="var(--bg-subtle)" />
-      <rect
-        x="36"
-        y="56"
-        width="132"
-        height="18"
-        rx="4"
-        fill="var(--member-0)"
-        className="hp-pulse-bar"
-      />
-      <rect
-        x="171"
-        y="56"
-        width="82"
-        height="18"
-        rx="4"
-        fill="var(--member-1)"
-        className="hp-pulse-bar hp-pulse-bar-delay"
-      />
-      <rect
-        x="256"
-        y="56"
-        width="56"
-        height="18"
-        rx="4"
-        fill="var(--accent)"
-        className="hp-pulse-bar hp-pulse-bar-delay-2"
-      />
-
-      {/* Vertical calibration ticks */}
-      <line x1="122" y1="54" x2="122" y2="76" stroke="var(--hp-stage-surface)" strokeOpacity="0.45" />
-      <line x1="210" y1="54" x2="210" y2="76" stroke="var(--hp-stage-surface)" strokeOpacity="0.45" />
-      <line x1="298" y1="54" x2="298" y2="76" stroke="var(--hp-stage-surface)" strokeOpacity="0.45" />
-
-      {/* Three member pills below */}
-      <g transform="translate(34, 92)">
-        <rect width="108" height="32" rx="8" fill="var(--bg-inset)" stroke="var(--border-subtle)" />
-        <rect x="10" y="11" width="10" height="10" rx="3" fill="var(--member-0)" />
-        <text x="27" y="20" fill="var(--text-primary)" fontSize="12" fontWeight="600">
-          阿杰
-        </text>
-        <text
-          x="96"
-          y="20"
-          textAnchor="end"
-          fill="var(--text-secondary)"
-          fontSize="12"
-          fontWeight="700"
-          fontFamily="var(--font-mono)"
-        >
-          42%
-        </text>
-      </g>
-
-      <g transform="translate(156, 92)">
-        <rect width="108" height="32" rx="8" fill="var(--bg-inset)" stroke="var(--border-subtle)" />
-        <rect x="10" y="11" width="10" height="10" rx="3" fill="var(--member-1)" />
-        <text x="27" y="20" fill="var(--text-primary)" fontSize="12" fontWeight="600">
-          小林
-        </text>
-        <text
-          x="96"
-          y="20"
-          textAnchor="end"
-          fill="var(--text-secondary)"
-          fontSize="12"
-          fontWeight="700"
-          fontFamily="var(--font-mono)"
-        >
-          26%
-        </text>
-      </g>
-
-      <g transform="translate(278, 92)">
-        <rect width="108" height="32" rx="8" fill="var(--bg-inset)" stroke="var(--border-subtle)" />
-        <rect x="10" y="11" width="10" height="10" rx="3" fill="var(--accent)" />
-        <text x="27" y="20" fill="var(--text-primary)" fontSize="12" fontWeight="600">
-          我
-        </text>
-        <text
-          x="96"
-          y="20"
-          textAnchor="end"
-          fill="var(--text-secondary)"
-          fontSize="12"
-          fontWeight="700"
-          fontFamily="var(--font-mono)"
-        >
-          18%
-        </text>
-      </g>
-    </svg>
+    <div ref={ref} className={`hp-receipt-stage${inView ? ' is-torn' : ''}`} aria-hidden="true">
+      <div className="hp-receipt-glow" />
+      <div className="hp-receipt-head">
+        <span className="hp-receipt-title">CLAUDE MAX · 5H CYCLE</span>
+        <span className="hp-receipt-total">62% · $46.50</span>
+      </div>
+      <div className="hp-receipt-strips">
+        {RECEIPT_STRIPS.map((s) => (
+          <div key={s.name} className={`hp-receipt-strip ${s.className}`}>
+            <div className="hp-strip-who">
+              <span className="hp-strip-name">{s.name}</span>
+              <span className="hp-strip-tok">{s.tokens}</span>
+            </div>
+            <div className="hp-strip-bar-wrap">
+              <div className="hp-strip-bar">
+                <div
+                  className="hp-strip-bar-fill"
+                  style={{ width: `${s.fillPct}%`, background: s.color }}
+                />
+              </div>
+              <div className="hp-strip-dots" />
+            </div>
+            <div className="hp-strip-nums">
+              <span className="hp-strip-pct">{s.pct}</span>
+              <span className="hp-strip-usd">{s.usd}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
-function MultiToolHubIllustration() {
+const TARGET_USD = 148.6;
+
+const STAR_NODES = [
+  { x: 64, y: 54, label: 'MacBook · Claude Code', color: '#fbbf24', align: 'start' as const, dx: 12, dy: -8 },
+  { x: 42, y: 205, label: 'Workstation', sub: 'Codex', color: '#34d399', align: 'start' as const, dx: 12, dy: -8 },
+  { x: 84, y: 356, label: 'Dev Box · Antigravity', color: '#60a5fa', align: 'start' as const, dx: 12, dy: 20 },
+  { x: 566, y: 66, label: 'Linux · Claude Code', color: '#fbbf24', align: 'end' as const, dx: -12, dy: -8 },
+  { x: 548, y: 344, label: 'Studio · Codex', color: '#34d399', align: 'end' as const, dx: -12, dy: 20 },
+];
+
+function ConstellationUsdVisual() {
+  const { ref, inView, reduced } = useInViewOnce<HTMLDivElement>(0.25);
+  const [displayVal, setDisplayVal] = useState(() => (reduced ? TARGET_USD : 0));
+
+  useEffect(() => {
+    if (reduced) {
+      setDisplayVal(TARGET_USD);
+      return;
+    }
+    if (!inView) return;
+
+    let raf = 0;
+    const duration = 1200;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setDisplayVal(TARGET_USD * eased);
+      if (t < 1) {
+        raf = window.requestAnimationFrame(tick);
+      }
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [inView, reduced]);
+
+  const cx = 310;
+  const cy = 205;
+
   return (
-    <svg className="hp-viz-svg" viewBox="0 0 420 156" fill="none" aria-hidden="true">
-      {/* Left 3 tool/machine chips */}
-      <g>
-        <rect
-          x="14"
-          y="16"
-          width="134"
-          height="34"
-          rx="9"
-          fill="var(--hp-stage-surface)"
-          stroke="var(--provider-anthropic-border)"
-        />
-        <circle cx="30" cy="33" r="4.5" fill="var(--provider-anthropic)" />
-        <text x="43" y="37" fill="var(--text-primary)" fontSize="12" fontWeight="600">
-          Claude Code
-        </text>
+    <div ref={ref} className="hp-constellation-stage" aria-hidden="true">
+      <svg className="hp-constellation-svg" viewBox="0 0 620 410" fill="none">
+        <defs>
+          <radialGradient id="hp-star-halo" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="rgba(20, 184, 166, 0.22)" />
+            <stop offset="100%" stopColor="rgba(20, 184, 166, 0)" />
+          </radialGradient>
+        </defs>
 
-        <rect
-          x="14"
-          y="61"
-          width="134"
-          height="34"
-          rx="9"
-          fill="var(--hp-stage-surface)"
-          stroke="var(--provider-openai-border)"
+        <circle cx={cx} cy={cy} r="175" fill="url(#hp-star-halo)" />
+        <circle
+          cx={cx}
+          cy={cy}
+          r="152"
+          stroke="rgba(255, 255, 255, 0.05)"
+          strokeDasharray="3 8"
         />
-        <circle cx="30" cy="78" r="4.5" fill="var(--provider-openai)" />
-        <text x="43" y="82" fill="var(--text-primary)" fontSize="12" fontWeight="600">
-          Codex
-        </text>
 
-        <rect
-          x="14"
-          y="106"
-          width="134"
-          height="34"
-          rx="9"
-          fill="var(--hp-stage-surface)"
-          stroke="var(--provider-google-border)"
-        />
-        <circle cx="30" cy="123" r="4.5" fill="var(--provider-google)" />
-        <text x="43" y="127" fill="var(--text-primary)" fontSize="12" fontWeight="600">
-          Antigravity
-        </text>
-      </g>
+        {STAR_NODES.map((node, i) => {
+          const midX = (node.x + cx) / 2;
+          const midY = (node.y + cy) / 2 + (i % 2 === 0 ? -18 : 18);
+          const d = `M ${node.x} ${node.y} Q ${midX} ${midY} ${cx} ${cy}`;
+          return (
+            <g key={node.label}>
+              <path d={d} stroke={node.color} strokeOpacity="0.22" strokeWidth="1.2" />
+              <path
+                d={d}
+                stroke={node.color}
+                strokeOpacity="0.82"
+                strokeWidth="1.6"
+                className="hp-star-ray"
+              />
+              <circle cx={node.x} cy={node.y} r="9" fill={node.color} fillOpacity="0.2" className="hp-star-pulse" />
+              <circle cx={node.x} cy={node.y} r="4" fill={node.color} />
+              <text
+                x={node.x + node.dx}
+                y={node.y + node.dy}
+                textAnchor={node.align}
+                fill="#94a3b8"
+                fontSize="11.5"
+                fontFamily="var(--hp-font-mono)"
+              >
+                {node.label}
+              </text>
+              {'sub' in node && node.sub && (
+                <text
+                  x={node.x + node.dx}
+                  y={node.y + node.dy + 15}
+                  textAnchor={node.align}
+                  fill="#64748b"
+                  fontSize="10.5"
+                  fontFamily="var(--hp-font-mono)"
+                >
+                  {node.sub}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
 
-      {/* Converging animated flow conduits */}
-      <path
-        d="M148 33 C 190 33, 194 78, 232 78"
-        stroke="var(--provider-anthropic)"
-        strokeWidth="1.75"
-        strokeOpacity="0.7"
-        className="hp-flow-line"
-      />
-      <path
-        d="M148 78 L 232 78"
-        stroke="var(--provider-openai)"
-        strokeWidth="1.75"
-        strokeOpacity="0.8"
-        className="hp-flow-line"
-      />
-      <path
-        d="M148 123 C 190 123, 194 78, 232 78"
-        stroke="var(--provider-google)"
-        strokeWidth="1.75"
-        strokeOpacity="0.7"
-        className="hp-flow-line"
-      />
-
-      {/* Right unified USD dashboard readout */}
-      <g>
-        <rect
-          x="232"
-          y="20"
-          width="174"
-          height="116"
-          rx="12"
-          fill="var(--hp-stage-surface)"
-          stroke="var(--accent-border)"
-        />
-        <text x="250" y="44" fill="var(--text-muted)" fontSize="11" fontWeight="600">
-          本月折算用量
-        </text>
-        <text
-          x="250"
-          y="76"
-          fill="var(--text-primary)"
-          fontSize="26"
-          fontWeight="700"
-          fontFamily="var(--font-mono)"
-        >
-          $148.60
-        </text>
-
-        {/* Mini trend polyline */}
-        <path
-          d="M250 116 L272 108 L294 112 L316 96 L338 102 L360 88 L386 92"
-          stroke="var(--accent)"
-          strokeWidth="2.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx="386" cy="92" r="3.5" fill="var(--accent)" className="hp-breathe-node" />
-      </g>
-    </svg>
+      <div className="hp-usd-focal">
+        <span className="hp-usd-eyebrow">30D EQUIVALENT</span>
+        <span className="hp-usd-value">${displayVal.toFixed(2)}</span>
+        <span className="hp-usd-caption">5 台主机 · 3 个客户端汇总</span>
+      </div>
+    </div>
   );
 }
 
-function SilentDaemonIllustration() {
+function PrivacySieveVisual() {
   return (
-    <svg className="hp-viz-svg" viewBox="0 0 420 156" fill="none" aria-hidden="true">
-      {/* Top direct lane: Local Tool -> Official API (no proxy) */}
-      <rect
-        x="16"
-        y="24"
-        width="116"
-        height="40"
-        rx="10"
-        fill="var(--hp-stage-surface)"
-        stroke="var(--border-strong)"
-      />
-      <text x="74" y="48" textAnchor="middle" fill="var(--text-primary)" fontSize="12.5" fontWeight="600">
-        本机编码工具
-      </text>
-
-      <rect
-        x="288"
-        y="24"
-        width="116"
-        height="40"
-        rx="10"
-        fill="var(--hp-stage-surface)"
-        stroke="var(--border-strong)"
-      />
-      <text x="346" y="48" textAnchor="middle" fill="var(--text-primary)" fontSize="12.5" fontWeight="600">
-        官方服务直连
-      </text>
-
-      {/* Direct unobstructed beam */}
-      <line
-        x1="132"
-        y1="44"
-        x2="282"
-        y2="44"
-        stroke="var(--status-online)"
-        strokeWidth="2.2"
-        className="hp-flow-line"
-      />
-      <path d="M276 39 L285 44 L276 49" stroke="var(--status-online)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-
-      <rect x="167" y="13" width="86" height="20" rx="10" fill="var(--status-online-bg)" stroke="var(--status-online-border)" />
-      <text x="210" y="26.5" textAnchor="middle" fill="var(--status-online)" fontSize="10.5" fontWeight="600">
-        直连 · 非反代
-      </text>
-
-      {/* Bottom side-car read-only daemon */}
-      <path
-        d="M74 64 L74 114 L132 114"
-        stroke="var(--accent)"
-        strokeWidth="1.6"
-        strokeDasharray="4 4"
-      />
-      <text x="84" y="92" fill="var(--text-muted)" fontSize="10.5" fontWeight="500">
-        只读日志
-      </text>
-
-      <rect
-        x="134"
-        y="92"
-        width="148"
-        height="44"
-        rx="10"
-        fill="var(--accent-soft)"
-        stroke="var(--accent-border)"
-      />
-      <circle cx="154" cy="114" r="4.5" fill="var(--accent)" className="hp-breathe-node" />
-      <text x="166" y="111" fill="var(--accent-text)" fontSize="12" fontWeight="700">
-        tokshare daemon
-      </text>
-      <text x="166" y="126" fill="var(--text-secondary)" fontSize="10.5">
-        后台静默上报
-      </text>
-
-      <line
-        x1="282"
-        y1="114"
-        x2="334"
-        y2="114"
-        stroke="var(--accent)"
-        strokeWidth="1.75"
-        className="hp-flow-line-slow"
-      />
-      <rect
-        x="336"
-        y="96"
-        width="68"
-        height="36"
-        rx="9"
-        fill="var(--hp-stage-surface)"
-        stroke="var(--border-subtle)"
-      />
-      <text x="370" y="118" textAnchor="middle" fill="var(--text-secondary)" fontSize="12" fontWeight="600">
-        看板
-      </text>
-    </svg>
-  );
-}
-
-function PrivacyControlIllustration() {
-  return (
-    <div className="hp-privacy-stage" aria-hidden="true">
-      {/* Local boundary */}
-      <div className="hp-local-vault">
-        <div className="hp-vault-head">
-          <Lock size={13} />
-          <span>仅留本机</span>
+    <div className="hp-sieve-stage" aria-hidden="true">
+      {/* Blurred unreadable local prompts & source code */}
+      <div className="hp-local-blur-box">
+        <span className="hp-local-label">LOCAL · 仅留本机</span>
+        <div className="hp-redacted-block">
+          <div className="hp-redacted-bar" style={{ width: '92%' }} />
+          <div className="hp-redacted-bar" style={{ width: '68%' }} />
+          <div className="hp-redacted-bar" style={{ width: '84%' }} />
+          <div className="hp-redacted-bar" style={{ width: '54%' }} />
+          <div className="hp-redacted-bar" style={{ width: '76%' }} />
         </div>
-        <div className="hp-vault-lines">
-          <div className="hp-vault-line" style={{ width: '88%' }} />
-          <div className="hp-vault-line" style={{ width: '64%' }} />
-          <div className="hp-vault-line" style={{ width: '76%' }} />
-        </div>
-        <div className="hp-vault-tag">
-          <ShieldCheck size={12} />
-          <span>对话与代码不出本机</span>
-        </div>
+        <div className="hp-local-seal">对话与代码，绝不出本机</div>
       </div>
 
-      {/* Selective gate */}
-      <div className="hp-gate-divider">
-        <ArrowRight size={17} />
+      {/* Luminous sieve passing only numeric tokens & percentages */}
+      <div className="hp-sieve-lane">
+        <div className="hp-sieve-wall" />
+        <span className="hp-particle p1">1.4k</span>
+        <span className="hp-particle p2">62%</span>
+        <span className="hp-particle p3">5h</span>
+        <span className="hp-particle p4">0.8%</span>
       </div>
 
-      {/* Selective share toggles */}
-      <div className="hp-share-toggles">
-        <div className="hp-toggle-row">
-          <span>Claude Max</span>
-          <span className="hp-switch-pill is-on">
-            <span className="hp-switch-knob" />
+      {/* Selective share switches to pools */}
+      <div className="hp-switch-stack">
+        <div className="hp-channel-switch is-on">
+          <div className="hp-channel-info">
+            <span className="hp-channel-name">Claude Max</span>
+            <span className="hp-channel-dest">→ 周末拼车池</span>
+          </div>
+          <span className="hp-toggle-track is-on">
+            <span className="hp-toggle-thumb" />
           </span>
         </div>
-        <div className="hp-toggle-row">
-          <span>Codex 车次</span>
-          <span className="hp-switch-pill is-on">
-            <span className="hp-switch-knob" />
+
+        <div className="hp-channel-switch is-on">
+          <div className="hp-channel-info">
+            <span className="hp-channel-name">Codex</span>
+            <span className="hp-channel-dest">→ 工作室车次</span>
+          </div>
+          <span className="hp-toggle-track is-on">
+            <span className="hp-toggle-thumb" />
           </span>
         </div>
-        <div className="hp-toggle-row is-off">
-          <span>私人账号</span>
-          <span className="hp-switch-pill">
-            <span className="hp-switch-knob" />
+
+        <div className="hp-channel-switch is-off">
+          <div className="hp-channel-info">
+            <span className="hp-channel-name">私人账号</span>
+            <span className="hp-channel-dest">仅自己可见</span>
+          </div>
+          <span className="hp-toggle-track">
+            <span className="hp-toggle-thumb" />
           </span>
         </div>
       </div>
@@ -393,47 +239,96 @@ function PrivacyControlIllustration() {
   );
 }
 
-const FEATURES = [
-  {
-    key: 'shared-billing',
-    title: '共用一个订阅，账算得清',
-    subtitle: '拼车、家庭组、同登账号，谁用多少按周期算明白',
-    visual: <SharedCycleIllustration />,
-  },
-  {
-    key: 'solo-worth',
-    title: '一个人用，也值得装',
-    subtitle: 'Claude Code、Codex、Antigravity，所有机器汇成一张看板，用量折成美元',
-    visual: <MultiToolHubIllustration />,
-  },
-  {
-    key: 'install-forget',
-    title: '装上就忘了它',
-    subtitle: '后台守护程序无感上报，不是反代，不违反厂商政策',
-    visual: <SilentDaemonIllustration />,
-  },
-  {
-    key: 'privacy-control',
-    title: '分享什么，你说了算',
-    subtitle: '自选账号、Agent、周期分享到车次；对话和代码从不离开你的电脑',
-    visual: <PrivacyControlIllustration />,
-  },
-];
-
 export function FeatureShowcase() {
   return (
-    <section className="hp-section" aria-label="核心特性">
-      <div className="hp-features-grid">
-        {FEATURES.map((item) => (
-          <article key={item.key} className="hp-feature-card">
-            <div className="hp-card-stage">{item.visual}</div>
-            <div className="hp-card-copy">
-              <h2 className="hp-card-title">{item.title}</h2>
-              <p className="hp-card-subtitle">{item.subtitle}</p>
+    <div className="hp-scenes" aria-label="核心特性">
+      {/* ① 共用一个订阅，账算得清（文左图右） */}
+      <section className="hp-scene">
+        <div className="hp-wrap hp-scene-grid">
+          <div className="hp-scene-copy">
+            <span className="hp-scene-index">01</span>
+            <h2 className="hp-scene-title">
+              共用一个订阅，
+              <br />
+              账算得清
+            </h2>
+            <p className="hp-scene-subtitle">拼车、家庭组、同登账号，谁用多少按周期算明白</p>
+          </div>
+          <div className="hp-scene-visual hp-bleed-right">
+            <TornReceiptVisual />
+          </div>
+        </div>
+      </section>
+
+      {/* ② 一个人用，也值得装（图左文右） */}
+      <section className="hp-scene is-reversed">
+        <div className="hp-wrap hp-scene-grid">
+          <div className="hp-scene-visual hp-bleed-left">
+            <ConstellationUsdVisual />
+          </div>
+          <div className="hp-scene-copy">
+            <span className="hp-scene-index">02</span>
+            <h2 className="hp-scene-title">
+              一个人用，
+              <br />
+              也值得装
+            </h2>
+            <p className="hp-scene-subtitle">
+              Claude Code、Codex、Antigravity，所有机器汇成一张看板，用量折成美元
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* ③ 装上就忘了它（居中极简大留白 —— 全页休止符） */}
+      <section className="hp-scene hp-scene-quiet">
+        <div className="hp-wrap hp-quiet-inner">
+          <span className="hp-scene-index">03</span>
+
+          <div className="hp-daemon-orb-wrap" aria-hidden="true">
+            <span className="hp-daemon-ring" />
+            <span className="hp-daemon-ring hp-daemon-ring-2" />
+            <span className="hp-daemon-halo" />
+            <span className="hp-daemon-core" />
+          </div>
+
+          <h2 className="hp-scene-title">装上就忘了它</h2>
+          <p className="hp-scene-subtitle">后台守护程序无感上报，不是反代，不违反厂商政策</p>
+
+          <div className="hp-quiet-paths" aria-hidden="true">
+            <div className="hp-path-row hp-path-crossed">
+              <span>本机工具</span>
+              <span className="hp-strike-line" />
+              <span>反代转发</span>
             </div>
-          </article>
-        ))}
-      </div>
-    </section>
+            <div className="hp-path-row hp-path-direct">
+              <span>本机工具</span>
+              <span className="hp-direct-beam" />
+              <span>官方直连</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ④ 分享什么，你说了算（文左图右） */}
+      <section className="hp-scene">
+        <div className="hp-wrap hp-scene-grid">
+          <div className="hp-scene-copy">
+            <span className="hp-scene-index">04</span>
+            <h2 className="hp-scene-title">
+              分享什么，
+              <br />
+              你说了算
+            </h2>
+            <p className="hp-scene-subtitle">
+              自选账号、Agent、周期分享到车次；对话和代码从不离开你的电脑
+            </p>
+          </div>
+          <div className="hp-scene-visual hp-bleed-right">
+            <PrivacySieveVisual />
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }

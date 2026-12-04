@@ -112,14 +112,17 @@ describe('HomePage brochure & auth state switching', () => {
     expect(text).toContain('我');
     expect(text).toContain('13%');
 
-    // Four feature cards in fixed order
-    const titles = Array.from(el.querySelectorAll('.hp-card-title')).map((n) => n.textContent?.trim());
+    // Four alternating scenes in fixed order
+    const titles = Array.from(el.querySelectorAll('.hp-scene-title')).map((n) => n.textContent?.trim());
     expect(titles).toEqual([
       '共用一个订阅，账算得清',
       '一个人用，也值得装',
       '装上就忘了它',
       '分享什么，你说了算',
     ]);
+
+    // Fixed dark brochure: no theme toggle button on homepage
+    expect(el.querySelector('[aria-label*="主题"]')).toBeNull();
 
     // Closing three blocks
     expect(text).toContain('开源 · 可审计 · 可自己部署');

@@ -1,27 +1,8 @@
-interface BrandIconsProps {
+interface GitHubMarkProps {
   size?: number;
 }
 
-export function TokshareEmblem({ size = 16 }: BrandIconsProps) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect x="2" y="3" width="7" height="4.2" rx="1.4" fill="currentColor" />
-      <rect x="10.5" y="3" width="7.5" height="4.2" rx="1.4" fill="currentColor" fillOpacity="0.45" />
-      <rect x="2" y="8.4" width="11" height="4.2" rx="1.4" fill="currentColor" />
-      <rect x="14.5" y="8.4" width="3.5" height="4.2" rx="1.4" fill="currentColor" fillOpacity="0.45" />
-      <rect x="2" y="13.8" width="5" height="4.2" rx="1.4" fill="currentColor" />
-      <rect x="8.5" y="13.8" width="9.5" height="4.2" rx="1.4" fill="currentColor" fillOpacity="0.65" />
-    </svg>
-  );
-}
-
-export function GitHubMark({ size = 17 }: BrandIconsProps) {
+export function GitHubMark({ size = 17 }: GitHubMarkProps) {
   return (
     <svg
       width={size}
