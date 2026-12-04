@@ -71,11 +71,11 @@ function TornReceiptVisual() {
 const TARGET_USD = 148.6;
 
 const STAR_NODES = [
-  { x: 64, y: 54, label: 'MacBook · Claude Code', color: '#fbbf24', align: 'start' as const, dx: 12, dy: -8 },
-  { x: 42, y: 205, label: 'Workstation', sub: 'Codex', color: '#34d399', align: 'start' as const, dx: 12, dy: -8 },
-  { x: 84, y: 356, label: 'Dev Box · Antigravity', color: '#60a5fa', align: 'start' as const, dx: 12, dy: 20 },
-  { x: 566, y: 66, label: 'Linux · Claude Code', color: '#fbbf24', align: 'end' as const, dx: -12, dy: -8 },
-  { x: 548, y: 344, label: 'Studio · Codex', color: '#34d399', align: 'end' as const, dx: -12, dy: 20 },
+  { x: 64, y: 58, label: 'MacBook · Claude Code', color: '#fbbf24', align: 'start' as const, dx: 14, dy: -12 },
+  { x: 38, y: 230, label: 'Workstation · Codex', color: '#34d399', align: 'start' as const, dx: 12, dy: -16 },
+  { x: 82, y: 404, label: 'Dev Box · Antigravity', color: '#60a5fa', align: 'start' as const, dx: 14, dy: 24 },
+  { x: 616, y: 74, label: 'Linux · Claude Code', color: '#fbbf24', align: 'end' as const, dx: -14, dy: -12 },
+  { x: 598, y: 392, label: 'Studio · Codex', color: '#34d399', align: 'end' as const, dx: -14, dy: 24 },
 ];
 
 function ConstellationUsdVisual() {
@@ -104,66 +104,56 @@ function ConstellationUsdVisual() {
     return () => window.cancelAnimationFrame(raf);
   }, [inView, reduced]);
 
-  const cx = 310;
-  const cy = 205;
+  const cx = 340;
+  const cy = 230;
 
   return (
     <div ref={ref} className="hp-constellation-stage" aria-hidden="true">
-      <svg className="hp-constellation-svg" viewBox="0 0 620 410" fill="none">
+      <svg className="hp-constellation-svg" viewBox="0 0 680 460" fill="none">
         <defs>
           <radialGradient id="hp-star-halo" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stopColor="rgba(20, 184, 166, 0.22)" />
+            <stop offset="0%" stopColor="rgba(20, 184, 166, 0.28)" />
+            <stop offset="62%" stopColor="rgba(20, 184, 166, 0.08)" />
             <stop offset="100%" stopColor="rgba(20, 184, 166, 0)" />
           </radialGradient>
         </defs>
 
-        <circle cx={cx} cy={cy} r="175" fill="url(#hp-star-halo)" />
+        <circle cx={cx} cy={cy} r="215" fill="url(#hp-star-halo)" />
         <circle
           cx={cx}
           cy={cy}
-          r="152"
-          stroke="rgba(255, 255, 255, 0.05)"
-          strokeDasharray="3 8"
+          r="176"
+          stroke="rgba(255, 255, 255, 0.08)"
+          strokeDasharray="3 9"
         />
 
         {STAR_NODES.map((node, i) => {
           const midX = (node.x + cx) / 2;
-          const midY = (node.y + cy) / 2 + (i % 2 === 0 ? -18 : 18);
+          const midY = (node.y + cy) / 2 + (i % 2 === 0 ? -20 : 20);
           const d = `M ${node.x} ${node.y} Q ${midX} ${midY} ${cx} ${cy}`;
           return (
             <g key={node.label}>
-              <path d={d} stroke={node.color} strokeOpacity="0.22" strokeWidth="1.2" />
+              <path d={d} stroke={node.color} strokeOpacity="0.26" strokeWidth="1.4" />
               <path
                 d={d}
                 stroke={node.color}
-                strokeOpacity="0.82"
-                strokeWidth="1.6"
+                strokeOpacity="0.88"
+                strokeWidth="2"
                 className="hp-star-ray"
               />
-              <circle cx={node.x} cy={node.y} r="9" fill={node.color} fillOpacity="0.2" className="hp-star-pulse" />
-              <circle cx={node.x} cy={node.y} r="4" fill={node.color} />
+              <circle cx={node.x} cy={node.y} r="13" fill={node.color} fillOpacity="0.22" className="hp-star-pulse" />
+              <circle cx={node.x} cy={node.y} r="5.5" fill={node.color} />
               <text
                 x={node.x + node.dx}
                 y={node.y + node.dy}
                 textAnchor={node.align}
-                fill="#94a3b8"
-                fontSize="11.5"
+                fill="#cbd5e1"
+                fontSize="13.5"
+                fontWeight="500"
                 fontFamily="var(--hp-font-mono)"
               >
                 {node.label}
               </text>
-              {'sub' in node && node.sub && (
-                <text
-                  x={node.x + node.dx}
-                  y={node.y + node.dy + 15}
-                  textAnchor={node.align}
-                  fill="#64748b"
-                  fontSize="10.5"
-                  fontFamily="var(--hp-font-mono)"
-                >
-                  {node.sub}
-                </text>
-              )}
             </g>
           );
         })}
@@ -299,11 +289,14 @@ export function FeatureShowcase() {
             <div className="hp-path-row hp-path-crossed">
               <span>本机工具</span>
               <span className="hp-strike-line" />
-              <span>反代转发</span>
+              <span className="hp-crossed-word">反代转发</span>
             </div>
             <div className="hp-path-row hp-path-direct">
               <span>本机工具</span>
-              <span className="hp-direct-beam" />
+              <span className="hp-direct-track">
+                <span className="hp-direct-beam" />
+                <span className="hp-direct-arrow" />
+              </span>
               <span>官方直连</span>
             </div>
           </div>

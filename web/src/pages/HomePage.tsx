@@ -1,4 +1,4 @@
-import '@fontsource-variable/syne';
+import '@fontsource-variable/space-grotesk';
 import '@fontsource-variable/jetbrains-mono';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
@@ -172,8 +172,15 @@ export default function HomePage() {
                 <stop offset="48%" stopColor="#f59e0b" stopOpacity="0.85" />
                 <stop offset="100%" stopColor="#14b8a6" stopOpacity="0.95" />
               </linearGradient>
-              <filter id="hp-finale-blur" x="-20%" y="-20%" width="140%" height="140%">
-                <feGaussianBlur stdDeviation="24" />
+              <filter
+                id="hp-finale-blur"
+                filterUnits="userSpaceOnUse"
+                x="-120"
+                y="-120"
+                width="1160"
+                height="700"
+              >
+                <feGaussianBlur stdDeviation="28" />
               </filter>
             </defs>
             <path

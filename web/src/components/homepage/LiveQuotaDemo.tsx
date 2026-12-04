@@ -247,11 +247,35 @@ export function LiveQuotaDemo() {
               <stop offset="0%" stopColor="#14b8a6" />
               <stop offset="100%" stopColor="#5eead4" />
             </linearGradient>
-            <filter id="hp-arc-bloom" x="-30%" y="-30%" width="160%" height="160%">
-              <feGaussianBlur stdDeviation="11" />
+            <filter
+              id="hp-arc-bloom"
+              filterUnits="userSpaceOnUse"
+              x="-120"
+              y="-120"
+              width="920"
+              height="630"
+            >
+              <feGaussianBlur stdDeviation="16" />
             </filter>
-            <filter id="hp-tip-bloom" x="-120%" y="-120%" width="340%" height="340%">
-              <feGaussianBlur stdDeviation="8" />
+            <filter
+              id="hp-arc-bloom-inner"
+              filterUnits="userSpaceOnUse"
+              x="-120"
+              y="-120"
+              width="920"
+              height="630"
+            >
+              <feGaussianBlur stdDeviation="6" />
+            </filter>
+            <filter
+              id="hp-tip-bloom"
+              filterUnits="userSpaceOnUse"
+              x="-120"
+              y="-120"
+              width="920"
+              height="630"
+            >
+              <feGaussianBlur stdDeviation="10" />
             </filter>
           </defs>
 
@@ -276,16 +300,17 @@ export function LiveQuotaDemo() {
                   y1={p1.y}
                   x2={p2.x}
                   y2={p2.y}
-                  stroke="rgba(255, 255, 255, 0.18)"
-                  strokeWidth="1.2"
+                  stroke="rgba(255, 255, 255, 0.36)"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                 />
                 <text
                   x={labelP.x}
                   y={labelP.y + 4}
                   textAnchor="middle"
-                  fill="rgba(148, 163, 184, 0.55)"
-                  fontSize="11"
+                  fill="#a3b5ca"
+                  fontSize="13"
+                  fontWeight="600"
                   fontFamily="var(--hp-font-mono)"
                 >
                   {t}%
@@ -302,18 +327,29 @@ export function LiveQuotaDemo() {
             strokeLinecap="round"
           />
 
-          {/* Member light beams (bloom aura + solid luminous core) */}
+          {/* Member light beams (two-stage userSpaceOnUse soft bloom + luminous core, zero rectangular clip) */}
           {segments.map((seg) => (
             <g key={seg.id}>
               <path
                 d={seg.path}
                 stroke={seg.glow}
-                strokeWidth="26"
+                strokeWidth="30"
+                strokeLinecap="round"
+                strokeOpacity={seg.charged ? 0.32 : 0}
+                strokeDasharray={seg.len}
+                strokeDashoffset={seg.charged ? 0 : seg.len}
+                filter="url(#hp-arc-bloom)"
+                className="hp-arc-beam"
+              />
+              <path
+                d={seg.path}
+                stroke={seg.glow}
+                strokeWidth="18"
                 strokeLinecap="round"
                 strokeOpacity={seg.charged ? 0.42 : 0}
                 strokeDasharray={seg.len}
                 strokeDashoffset={seg.charged ? 0 : seg.len}
-                filter="url(#hp-arc-bloom)"
+                filter="url(#hp-arc-bloom-inner)"
                 className="hp-arc-beam"
               />
               <path
