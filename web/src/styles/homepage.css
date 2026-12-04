@@ -1016,7 +1016,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .hp-sieve-wall {
@@ -1028,7 +1028,24 @@
   transform: translateX(-50%);
   z-index: 1;
   background: linear-gradient(180deg, transparent 0%, rgba(94, 234, 212, 0.9) 32%, rgba(94, 234, 212, 0.9) 68%, transparent 100%);
-  box-shadow: 0 0 26px 3px rgba(20, 184, 166, 0.58);
+  pointer-events: none;
+}
+
+.hp-sieve-wall::before {
+  content: '';
+  position: absolute;
+  top: -16px;
+  bottom: -16px;
+  left: 50%;
+  width: 96px;
+  transform: translateX(-50%);
+  background: radial-gradient(
+    ellipse 50% 44% at 50% 50%,
+    rgba(20, 184, 166, 0.36) 0%,
+    rgba(20, 184, 166, 0.1) 48%,
+    transparent 74%
+  );
+  pointer-events: none;
 }
 
 .hp-particle {
@@ -1667,6 +1684,21 @@
     height: 2px;
     transform: translateY(-50%);
     background: linear-gradient(90deg, transparent 0%, rgba(94, 234, 212, 0.85) 35%, rgba(94, 234, 212, 0.85) 65%, transparent 100%);
+  }
+  .hp-sieve-wall::before {
+    top: 50%;
+    bottom: auto;
+    left: -12px;
+    right: -12px;
+    width: auto;
+    height: 68px;
+    transform: translateY(-50%);
+    background: radial-gradient(
+      ellipse 44% 50% at 50% 50%,
+      rgba(20, 184, 166, 0.34) 0%,
+      rgba(20, 184, 166, 0.09) 48%,
+      transparent 74%
+    );
   }
   .hp-particle {
     top: 6px !important;
