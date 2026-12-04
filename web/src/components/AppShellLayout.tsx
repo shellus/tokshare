@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ActionIcon, Drawer, useMantineColorScheme } from '@mantine/core';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import { LogOut, Menu as MenuIcon, Moon, Sun } from 'lucide-react';
 
 export interface NavItem {
@@ -30,7 +30,6 @@ export function AppShellLayout({
   children,
 }: AppShellLayoutProps) {
   const { colorScheme, setColorScheme } = useMantineColorScheme();
-  const navigate = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const renderNav = (closeDrawer?: () => void) => (
@@ -72,7 +71,7 @@ export function AppShellLayout({
             <MenuIcon size={20} />
           </ActionIcon>
 
-          <Link to="/" className="brand-btn" onClick={() => navigate('/')}>
+          <Link to="/" className="brand-btn">
             <span className="brand-mark" />
             <span>tokshare</span>
           </Link>

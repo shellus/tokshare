@@ -84,7 +84,7 @@ export default function JoinPoolPage() {
     <div className="app-shell">
       <header className="app-topbar">
         <div className="topbar-left">
-          <Link to={isLoggedIn ? '/me' : '/'} className="brand-btn">
+          <Link to="/" className="brand-btn">
             <span className="brand-mark" />
             <span>tokshare</span>
           </Link>

@@ -255,7 +255,7 @@ export default function WorkspaceShell() {
               <MenuIcon size={20} />
             </ActionIcon>
 
-            <Link to="/me" className="brand-btn">
+            <Link to="/" className="brand-btn">
               <span className="brand-mark" />
               <span>tokshare</span>
             </Link>
