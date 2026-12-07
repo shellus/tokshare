@@ -743,7 +743,10 @@
   animation: hp-ray-flow 2.4s linear infinite;
 }
 
+/* SVG 元素的 transform-origin 默认是画布原点，必须以自身包围盒中心缩放，否则节点会被横向拖拽 */
 .hp-star-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
   animation: hp-beacon 3.2s ease-in-out infinite;
 }
 

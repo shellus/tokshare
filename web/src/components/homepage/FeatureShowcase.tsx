@@ -141,6 +141,19 @@ function ConstellationUsdVisual() {
                 strokeWidth="2"
                 className="hp-star-ray"
               />
+              {!reduced && (
+                <circle r="3.2" fill={node.color} opacity="0">
+                  <animateMotion dur="2.6s" begin={`${i * 0.45}s`} repeatCount="indefinite" path={d} />
+                  <animate
+                    attributeName="opacity"
+                    dur="2.6s"
+                    begin={`${i * 0.45}s`}
+                    repeatCount="indefinite"
+                    values="0;1;1;0"
+                    keyTimes="0;0.12;0.8;1"
+                  />
+                </circle>
+              )}
               <circle cx={node.x} cy={node.y} r="13" fill={node.color} fillOpacity="0.22" className="hp-star-pulse" />
               <circle cx={node.x} cy={node.y} r="5.5" fill={node.color} />
               <text
