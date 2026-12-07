@@ -97,6 +97,7 @@ go vet ./... && go test ./...
 - [采集器规范](docs/dev-spec/collectors.md)
 - [周期与份额算法](docs/dev-spec/cycles.md)
 - [v1 实施计划](docs/plans/v1.md)
+- [待办](docs/plans/backlog.md)
 
 ## 来源
 
