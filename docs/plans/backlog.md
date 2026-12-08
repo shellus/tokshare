@@ -14,7 +14,3 @@
 
 - **手动档位不带有效期**：`accounts.quota_tier` 是账号级的单值。同一个账号先在家庭组（Ultra）、后自己开 Pro 时，手动设成 Pro 会把它加入合并额度组那段时期的周期也解析成 Pro。目前的规避办法是不给这类账号设手动档位，改用观测到的 `plan_tier` 自动识别。可以考虑在解析周期档位时只认周期内仍在组里的账号，或者给档位加有效期。
 - **家庭组成员上报的 plan 为 `Pro`**：Antigravity 家庭组成员账号的 statusLine 套餐名是 `Pro`，`InferQuotaTier` 会把它识别为 `antigravity-pro`。只要合并额度组里有账号手动设了档位，就不受影响；单独使用的成员账号会被误判。
-
-## 采集
-
-- **核对 App 额度池名与 CLI 是否一致**：v0.1.13 起按 `response.groups[].buckets[]` 解析 App 额度，池名直接取 `bucketId`。若 App 的 `bucketId` 与 CLI 的 `gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly` 不同，同一额度组会多出一套周期。升级后在「主机诊断」页的插件接口行核对 bucket 列表，不一致时补池名映射。
