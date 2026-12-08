@@ -211,6 +211,8 @@ export interface PluginCallDiag {
   fields?: string[];
   account: boolean;
   observations: number;
+  /** 额度接口返回的分组池名与窗口原值 */
+  buckets?: string[];
 }
 
 export interface PluginStatusDiag {

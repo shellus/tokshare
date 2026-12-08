@@ -185,6 +185,38 @@ func TestParseAppPluginResponse(t *testing.T) {
 	}
 }
 
+func TestParseAppQuotaSummaryNestedBuckets(t *testing.T) {
+	now := int64(1796106770000)
+	// 当前 App 结构：response.groups[].buckets[]；窗口取自 window 枚举/时长或 bucketId，无法判定的丢弃。
+	body := []byte(`{"response":{"description":"d","groups":[
+		{"displayName":"Gemini","buckets":[
+			{"bucketId":"gemini-5h","window":"QUOTA_WINDOW_FIVE_HOUR","remainingFraction":0.75,"resetTime":"2026-12-01T15:00:00Z"},
+			{"bucketId":"gemini-weekly","window":"604800s","remainingFraction":0.5,"resetTime":"2026-12-08T00:00:00Z"}]},
+		{"displayName":"Other","buckets":[
+			{"bucketId":"3p-weekly","remainingFraction":1,"resetTime":"2026-12-08T00:00:00Z"},
+			{"bucketId":"mystery","window":"monthly","remainingFraction":0.5}]}]}}`)
+	rec, err := ParseAppPluginResponse(body, now)
+	if err != nil || rec == nil {
+		t.Fatalf("err=%v rec=%v", err, rec)
+	}
+	want := map[string]int{"gemini-5h": 300, "gemini-weekly": 10080, "3p-weekly": 10080}
+	if len(rec.Observations) != len(want) {
+		t.Fatalf("want %d observations, got %+v", len(want), rec.Observations)
+	}
+	for _, o := range rec.Observations {
+		if want[o.QuotaPool] != o.WindowMin {
+			t.Fatalf("pool %s window=%d", o.QuotaPool, o.WindowMin)
+		}
+		if o.QuotaPool == "gemini-5h" && math.Abs(o.UsedFraction-0.25) > 1e-9 {
+			t.Fatalf("used=%v", o.UsedFraction)
+		}
+	}
+	got := AppQuotaBuckets(body, 3)
+	if len(got) != 3 || got[0] != "gemini-5h window=QUOTA_WINDOW_FIVE_HOUR" || got[2] != "3p-weekly" {
+		t.Fatalf("buckets=%v", got)
+	}
+}
+
 func TestSpoolAppendRotateDrainAndErrorRetention(t *testing.T) {
 	dir := t.TempDir()
 	sp := NewSpool(dir)

@@ -184,6 +184,9 @@ func (r *AppPluginRunner) PollOnce(ctx context.Context) (*Record, error) {
 			continue
 		}
 		call.Fields = JSONFieldPaths(body, maxDiagFieldDepth, maxDiagFields)
+		if ep == lsEndpointQuotaSummary {
+			call.Buckets = AppQuotaBuckets(body, maxDiagBuckets)
+		}
 		rec, perr := ParseAppPluginResponse(body, now)
 		if perr != nil {
 			call.Error = truncateDiagText("解析失败: " + perr.Error())

@@ -15,6 +15,7 @@ import (
 const (
 	maxDiagFieldDepth = 4
 	maxDiagFields     = 120
+	maxDiagBuckets    = 20
 	maxDiagTextRunes  = 300
 )
 

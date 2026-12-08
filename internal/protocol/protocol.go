@@ -65,6 +65,8 @@ type PluginCall struct {
 	Fields       []string `json:"fields,omitempty"`
 	Account      bool     `json:"account"`
 	Observations int      `json:"observations"`
+	// Buckets 是额度接口返回的分组池名与窗口原值（如 "gemini-5h window=5h"），只含池名，用于核对与 CLI 池名是否一致。
+	Buckets []string `json:"buckets,omitempty"`
 }
 
 // IntegrationStatus 是某项第三方接入（statusLine / App 插件）的当前状态。

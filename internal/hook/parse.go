@@ -290,12 +290,51 @@ type appPluginPayload struct {
 			} `json:"clientModelConfigs"`
 		} `json:"cascadeModelConfigData"`
 	} `json:"userStatus"`
-	Groups []struct {
-		BucketID          string   `json:"bucketId"`
-		Window            string   `json:"window"`
-		RemainingFraction *float64 `json:"remainingFraction"`
-		ResetTime         string   `json:"resetTime"`
-	} `json:"groups"`
+	// Groups 为早期平铺结构（groups[] 直接带 bucketId）；当前 App 返回 response.groups[].buckets[]。
+	Groups   []appQuotaBucket `json:"groups"`
+	Response *struct {
+		Groups []struct {
+			Buckets []appQuotaBucket `json:"buckets"`
+		} `json:"groups"`
+	} `json:"response"`
+}
+
+type appQuotaBucket struct {
+	BucketID          string   `json:"bucketId"`
+	Window            string   `json:"window"`
+	RemainingFraction *float64 `json:"remainingFraction"`
+	ResetTime         string   `json:"resetTime"`
+}
+
+// quotaBuckets 汇总两种结构中的全部分组池。
+func (p *appPluginPayload) quotaBuckets() []appQuotaBucket {
+	out := append([]appQuotaBucket(nil), p.Groups...)
+	if p.Response != nil {
+		for _, g := range p.Response.Groups {
+			out = append(out, g.Buckets...)
+		}
+	}
+	return out
+}
+
+// AppQuotaBuckets 返回额度接口响应中的分组池名与窗口原值，仅供诊断核对池名，不含额度数值与账号。
+func AppQuotaBuckets(body []byte, limit int) []string {
+	var p appPluginPayload
+	if json.Unmarshal(body, &p) != nil {
+		return nil
+	}
+	var out []string
+	for _, b := range p.quotaBuckets() {
+		if len(out) >= limit {
+			break
+		}
+		s := truncateDiagText(strings.TrimSpace(b.BucketID))
+		if w := strings.TrimSpace(b.Window); w != "" {
+			s += " window=" + truncateDiagText(w)
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // ParseAppPluginResponse 解析 Antigravity App 插件从本机 GetUserStatus 或 RetrieveUserQuotaSummary 得到的响应。
@@ -305,7 +344,7 @@ type appPluginPayload struct {
 //     既无窗口长度字段（无法可靠区分 5h 与 7d，也不能从 resetTime-now 推断，因 7d 临近重置时同样 <=5h），
 //     也无法与 CLI 的分组池名（gemini-5h/gemini-weekly/3p-5h/3p-weekly）安全归并；
 //     为避免误建按模型的“未知窗口”或重复周期，此处只提取账号（email/planTier），不产出单模型配额观测。
-//   - RetrieveUserQuotaSummary 的 groups[] 携带分组 bucketId 与 window 字段；
+//   - RetrieveUserQuotaSummary 的 response.groups[].buckets[]（早期为平铺的 groups[]）携带分组 bucketId 与 window 字段；
 //     仅当 bucketId 非空且窗口长度可明确判定（window 字段解析出有效分钟数，或 bucketId 本身含 5h/weekly 等窗口标识）
 //     时才产出观测，池名直接取 bucketId（与 CLI 池名保持同一命名空间），无法确定窗口的一律丢弃。
 func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
@@ -340,7 +379,7 @@ func ParseAppPluginResponse(body []byte, now int64) (*Record, error) {
 
 	var obs []model.Observation
 	// GetUserStatus.clientModelConfigs[].quotaInfo 不产出观测，理由见函数注释。
-	for _, g := range p.Groups {
+	for _, g := range p.quotaBuckets() {
 		if g.RemainingFraction == nil {
 			continue
 		}
@@ -401,15 +440,33 @@ func epochToMillis(v int64) int64 {
 	return v * 1000
 }
 
+// parseWindowLabel 识别窗口标签：5h/7d/weekly 等简写、FIVE_HOUR/WEEKLY 等枚举名、18000s/604800s 等时长；其余返回 0。
 func parseWindowLabel(w string) int {
-	switch strings.ToLower(strings.TrimSpace(w)) {
+	l := strings.ToLower(strings.TrimSpace(w))
+	switch l {
 	case "5h", "five_hour", "5_hour":
 		return 300
 	case "7d", "weekly", "seven_day", "7_day":
 		return 10080
-	default:
+	case "":
 		return 0
 	}
+	if d, err := time.ParseDuration(l); err == nil {
+		switch d {
+		case 5 * time.Hour:
+			return 300
+		case 7 * 24 * time.Hour:
+			return 10080
+		}
+		return 0
+	}
+	if strings.Contains(l, "five_hour") || strings.Contains(l, "fivehour") || strings.HasSuffix(l, "_5h") {
+		return 300
+	}
+	if strings.Contains(l, "weekly") || strings.Contains(l, "seven_day") || strings.Contains(l, "sevenday") || strings.HasSuffix(l, "_7d") {
+		return 10080
+	}
+	return 0
 }
 
 func inferWindowFromBucketID(bucketID string) int {

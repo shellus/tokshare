@@ -17,4 +17,4 @@
 
 ## 采集
 
-- **Antigravity App 插件拿不到额度百分比**：插件已是新版的主机上，仍然“能识别邮箱、观测数为 0”，说明 `RetrieveUserQuotaSummary` 在当前 App 版本上不可用，或者返回结构变了。主机诊断里有每个本机接口的 HTTP 状态码、错误信息和响应字段名，等车友主机升级后，在站点管理「主机诊断」页按这些信息改解析。
+- **核对 App 额度池名与 CLI 是否一致**：v0.1.13 起按 `response.groups[].buckets[]` 解析 App 额度，池名直接取 `bucketId`。若 App 的 `bucketId` 与 CLI 的 `gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly` 不同，同一额度组会多出一套周期。升级后在「主机诊断」页的插件接口行核对 bucket 列表，不一致时补池名映射。

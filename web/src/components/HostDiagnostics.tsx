@@ -94,7 +94,12 @@ function PluginSection({ diagnostics }: { diagnostics: HostDiagnostics }) {
             <tbody className="tabular-nums">
               {calls.map((c) => (
                 <tr key={c.endpoint}>
-                  <td className="mono">{c.endpoint}</td>
+                  <td className="mono">
+                    {c.endpoint}
+                    {(c.buckets || []).length > 0 && (
+                      <div className="text-caption text-break">{(c.buckets || []).join(' · ')}</div>
+                    )}
+                  </td>
                   <td className="mono">{c.http_status || '—'}</td>
                   <td>{c.account ? '有' : '无'}</td>
                   <td className="mono">{c.observations}</td>
