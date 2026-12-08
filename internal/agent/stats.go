@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 
+	"tokshare/internal/attribution"
 	"tokshare/internal/config"
 	"tokshare/internal/model"
+	"tokshare/internal/protocol"
 )
 
 // ClientStats 是单个客户端在本地库中的统计汇总。
@@ -254,4 +256,37 @@ SELECT COUNT(*) FROM target_event_acks WHERE target_id = ? AND rejected = 0`, ti
 	}
 
 	return rep, nil
+}
+
+// DiagClients 汇总各客户端的诊断摘要：累计事件、最近事件、解析失败、
+// since 之后的事件数与其中未归属条数，以及账号时间线上最近一次记录的账号标签。
+func (s *Store) DiagClients(ctx context.Context, since int64) ([]protocol.ClientDiag, error) {
+	parseErrs, err := s.ParseErrorsMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.ClientDiag, 0, len(model.Clients))
+	for _, c := range model.Clients {
+		d := protocol.ClientDiag{Client: c, ParseErrors: parseErrs[string(c)]}
+		if err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*), COALESCE(MAX(ts), 0),
+       COALESCE(SUM(CASE WHEN ts >= ? THEN 1 ELSE 0 END), 0),
+       COALESCE(SUM(CASE WHEN ts >= ? AND confidence = ? THEN 1 ELSE 0 END), 0)
+FROM events WHERE deleted = 0 AND client = ?`,
+			since, since, string(model.ConfidenceUnknown), string(c),
+		).Scan(&d.Events, &d.LastEventAt, &d.Recent, &d.RecentUnknown); err != nil {
+			return nil, err
+		}
+		var label sql.NullString
+		err := s.db.QueryRowContext(ctx, `
+SELECT a.label FROM account_timeline t LEFT JOIN accounts a ON a.key = t.account_key
+WHERE t.client = ? AND t.source != ? ORDER BY t.at DESC, t.id DESC LIMIT 1`,
+			string(c), string(attribution.SourceGap)).Scan(&label)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		d.CurrentAccount = label.String
+		out = append(out, d)
+	}
+	return out, nil
 }

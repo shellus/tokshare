@@ -1183,7 +1183,7 @@ func (s *Server) handleMeHosts(w http.ResponseWriter, r *http.Request) {
 		SELECT host_id, hostname, os, arch, agent_version, channel,
 			first_seen, last_heartbeat, last_event_at, clock_offset,
 			rejected_count, corrected_count, update_status, parse_errors_json,
-			pending, backfilling
+			pending, backfilling, diagnostics_json, diagnostics_at
 		FROM hosts
 		WHERE user_id = ?
 		ORDER BY last_heartbeat DESC, host_id ASC
@@ -1213,17 +1213,19 @@ func (s *Server) handleMeHosts(w http.ResponseWriter, r *http.Request) {
 		ParseErrors      map[string]int64 `json:"parse_errors"`
 		Pending          int64            `json:"pending"`
 		Backfilling      bool             `json:"backfilling"`
+		Diagnostics      json.RawMessage  `json:"diagnostics"`
+		DiagnosticsAt    int64            `json:"diagnostics_at"`
 	}
 	hosts := make([]hostResp, 0)
 	for rows.Next() {
 		var h hostResp
-		var peJSON string
+		var peJSON, diagJSON string
 		var bf int
 		if err := rows.Scan(
 			&h.HostID, &h.Hostname, &h.OS, &h.Arch, &h.AgentVersion, &h.Channel,
 			&h.FirstSeen, &h.LastHeartbeat, &h.LastEventAt, &h.ClockOffset,
 			&h.RejectedCount, &h.CorrectedCount, &h.UpdateStatus, &peJSON,
-			&h.Pending, &bf,
+			&h.Pending, &bf, &diagJSON, &h.DiagnosticsAt,
 		); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描主机失败")
 			return
@@ -1233,6 +1235,7 @@ func (s *Server) handleMeHosts(w http.ResponseWriter, r *http.Request) {
 		h.Backfilling = bf != 0
 		h.ParseErrors = map[string]int64{}
 		_ = json.Unmarshal([]byte(peJSON), &h.ParseErrors)
+		h.Diagnostics = diagnosticsJSON(diagJSON)
 		hosts = append(hosts, h)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"hosts": hosts})

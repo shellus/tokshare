@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"tokshare/internal/pricing"
+	"tokshare/internal/server/poolread"
 )
 
 const placeholderSPAHTML = `<!doctype html>
@@ -619,4 +620,71 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		_, _ = io.WriteString(w, placeholderSPAHTML)
 	}
+}
+
+// diagnosticsJSON 把库中的诊断快照原样转为响应字段；为空或损坏时返回 JSON null。
+func diagnosticsJSON(raw string) json.RawMessage {
+	if raw == "" || !json.Valid([]byte(raw)) {
+		return json.RawMessage("null")
+	}
+	return json.RawMessage(raw)
+}
+
+// handleSiteAdminListHosts 列出全站主机及其最近诊断快照，供站点管理员远程排查。
+func (s *Server) handleSiteAdminListHosts(w http.ResponseWriter, r *http.Request) {
+	if !s.authSiteAdmin(w, r) {
+		return
+	}
+	now := s.now().UnixMilli()
+	rows, err := s.readDB.QueryContext(r.Context(), `
+		SELECT h.user_id, u.username, u.name, h.host_id, h.hostname, h.os, h.arch,
+			h.agent_version, h.channel, h.first_seen, h.last_heartbeat, h.last_event_at,
+			h.update_status, h.pending, h.diagnostics_json, h.diagnostics_at
+		FROM hosts h JOIN users u ON u.id = h.user_id
+		ORDER BY h.last_heartbeat DESC, h.host_id ASC
+	`)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询主机列表失败")
+		return
+	}
+	defer rows.Close()
+	type item struct {
+		UserID        string          `json:"user_id"`
+		Username      *string         `json:"username"`
+		UserName      string          `json:"user_name"`
+		HostID        string          `json:"host_id"`
+		Hostname      string          `json:"hostname"`
+		OS            string          `json:"os"`
+		Arch          string          `json:"arch"`
+		AgentVersion  string          `json:"agent_version"`
+		Channel       string          `json:"channel"`
+		FirstSeen     int64           `json:"first_seen"`
+		LastHeartbeat int64           `json:"last_heartbeat"`
+		LastEventAt   int64           `json:"last_event_at"`
+		OnlineStatus  string          `json:"online_status"`
+		UpdateStatus  string          `json:"update_status"`
+		Pending       int64           `json:"pending"`
+		Diagnostics   json.RawMessage `json:"diagnostics"`
+		DiagnosticsAt int64           `json:"diagnostics_at"`
+	}
+	out := make([]item, 0)
+	for rows.Next() {
+		var it item
+		var uname sql.NullString
+		var diagRaw string
+		if err := rows.Scan(&it.UserID, &uname, &it.UserName, &it.HostID, &it.Hostname, &it.OS, &it.Arch,
+			&it.AgentVersion, &it.Channel, &it.FirstSeen, &it.LastHeartbeat, &it.LastEventAt,
+			&it.UpdateStatus, &it.Pending, &diagRaw, &it.DiagnosticsAt); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "扫描主机列表失败")
+			return
+		}
+		if uname.Valid {
+			v := uname.String
+			it.Username = &v
+		}
+		it.OnlineStatus = poolread.OnlineStatus(it.LastHeartbeat, now)
+		it.Diagnostics = diagnosticsJSON(diagRaw)
+		out = append(out, it)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"hosts": out})
 }

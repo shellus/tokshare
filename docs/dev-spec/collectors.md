@@ -38,6 +38,8 @@ statusLine 的限制：仅交互式会话触发，`agy -p` / `stream-json` / ACP
 App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/.gemini/config/plugins/tokshare/sidecars/quota/sidecar.json`，需在 `~/.gemini/config/config.json` 启用 `sidecars."tokshare/quota".enabled = true`，App 自动拉起并重启；已按官方文档 `docs/sidecars`、`schemas/v1/plugin.json` 与 `agy plugin validate --strict` 核对）。插件进程（`tokshare hook plugin`）只读取 App 注入的 `ANTIGRAVITY_LS_ADDRESS` 与 `ANTIGRAVITY_CSRF_TOKEN`（仅连环回地址，同时携带 `X-Antigravity-Csrf-Token` 与 `X-Codeium-Csrf-Token`，每 20 秒轮询，**待真机启用插件实测**，不改动真实 App 登录态）：
 - `GetUserStatus` 的 `clientModelConfigs[].quotaInfo` 仅按单个模型返回 `remainingFraction`/`resetTime`，不区分 5h 与 7d（也不能靠 `resetTime - now` 反推，7d 临近重置时同样 ≤5h），且与 CLI 分组池名（`gemini-5h`/`gemini-weekly`/`3p-5h`/`3p-weekly`）无法可靠归并。为避免误建按模型的“未知窗口”或重复周期，`GetUserStatus` **仅提取账号（`email`/`planTier`），不产出配额观测**。
 - 插件观测到的账号（无会话 ID）落入本地 spool，经 `agent` 写入 `antigravity-app` 的客户端账号时间线（`source="plugin"`，与其余客户端 10 秒轮询的 `AccountSource` 同等地位，产出 `inferred` 归属；停机或插件停止期间换号插入 `gap` 未知区间），并按既有升级规则把规则允许范围内的既有 `unknown` App 事件提升为 `inferred`；插件未运行或安装前的历史事件仍为 `unknown`。transcript 与本机 LS 响应均无会话 ID 到账号的绑定，不硬升 `exact`。
+- 插件每轮轮询后把自身状态原子写入 `~/.tokshare/plugin-status.json`：版本、进程号、启动与更新时间、最近识别的账号与套餐名，以及每个本机接口最近一次请求的 HTTP 状态码、错误摘要、是否识别到账号、产出的观测数和响应 JSON 的字段路径（只含字段名，不含任何值，最多 120 项、4 层）。agent 读取该文件并随诊断快照上报。
+- 插件启动时记下自身可执行文件的大小与修改时间，每轮轮询前检查；被 OTA 替换后写入 `exit_reason: "binary_replaced"` 并以非零码退出，由 sidecar 的 `on-failure` 策略用新版本重新拉起。替换过程中文件暂时不存在时不判为替换。
 - 仅当接口返回带明确分组池名与窗口的 `RetrieveUserQuotaSummary`（`groups[]`，含 `bucketId` 与可判定的 5h/weekly 窗口）时才产出观测，池名直接取 `bucketId` 与 CLI 归并到同一池；窗口不明确的分组一律丢弃。失败时只丢观测，不影响 token 采集，App 配额默认依赖同额度组的 CLI 观测。
 
 ### 接入 statusLine

@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   DollarSign,
   Layers,
+  Monitor,
   Moon,
   Shield,
   Sliders,
@@ -144,6 +145,7 @@ export default function SiteAdminLayout() {
     { to: '/site-admin', label: '概览与开关', icon: <Sliders size={17} />, end: true },
     { to: '/site-admin/prices', label: '价格表', icon: <DollarSign size={17} /> },
     { to: '/site-admin/spaces', label: '空间与拼车池', icon: <Layers size={17} /> },
+    { to: '/site-admin/hosts', label: '主机诊断', icon: <Monitor size={17} /> },
   ];
 
   return (

@@ -11,10 +11,13 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"tokshare/internal/agent"
 	"tokshare/internal/config"
+	"tokshare/internal/diag"
 	"tokshare/internal/ota"
+	"tokshare/internal/protocol"
 )
 
 func init() {
@@ -68,6 +71,12 @@ func runAgent(args []string, stdout, stderr io.Writer) error {
 	deps := agentDepsFunc(layout, cfg)
 	if deps.AgentVersion == "" {
 		deps.AgentVersion = ota.Version
+	}
+	if deps.Diagnostics == nil {
+		agentVersion := deps.AgentVersion
+		deps.Diagnostics = func(ctx context.Context, now time.Time) (*protocol.Diagnostics, error) {
+			return diag.Collect(ctx, diagSource(layout, store, agentVersion), now)
+		}
 	}
 	if setter, ok := deps.Updater.(interface{ SetOnRestart(func(string)) }); ok {
 		setter.SetOnRestart(func(newVer string) {

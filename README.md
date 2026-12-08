@@ -8,7 +8,7 @@
 
 ## 只采集什么
 
-只上报用量数字：时间、工具、模型、token 数、额度百分比、账号名称。**不采集对话内容、会话标题、工作目录和代码**，不上传任何登录凭据；API KEY 只以“前 4 位 + 哈希前 8 位”的形式出现。客户端只读第三方工具的数据，唯一会改的第三方配置是 statusLine 与插件接入，安装前备份，卸载时还原。对于只使用 `agy -p` 等无界面模式的 Antigravity CLI 主机，agent 仅在活跃且额度观测过期时于后台无头伪终端空闲启动一次 `agy` 触发 statusLine 后立即结束（不输入提示词、不创建会话、不消耗 token，可在 `config.yaml` 通过 `quota_probe.enabled: false` 关闭）。
+只上报用量数字：时间、工具、模型、token 数、额度百分比、账号名称，外加一份只读诊断（版本、计数、错误摘要、本机接口的字段名，仅本人与站点管理员可见，用于远程排查）。**不采集对话内容、会话标题、工作目录和代码**，不上传任何登录凭据；API KEY 只以“前 4 位 + 哈希前 8 位”的形式出现。客户端只读第三方工具的数据，唯一会改的第三方配置是 statusLine 与插件接入，安装前备份，卸载时还原。对于只使用 `agy -p` 等无界面模式的 Antigravity CLI 主机，agent 仅在活跃且额度观测过期时于后台无头伪终端空闲启动一次 `agy` 触发 statusLine 后立即结束（不输入提示词、不创建会话、不消耗 token，可在 `config.yaml` 通过 `quota_probe.enabled: false` 关闭）。
 
 ## 支持范围
 
@@ -67,7 +67,7 @@ curl -fsSL https://你的服务器/download/install.sh | sh -s -- --server https
 | 命令 | 作用 |
 | --- | --- |
 | `tokshare status` | 查看采集与上报状态 |
-| `tokshare doctor` | 诊断采集器、额度来源与解析失败 |
+| `tokshare doctor` | 列出诊断结论与处理方法，以及采集器、额度来源、解析失败等明细；加 `--fix` 自动处理可修复项 |
 | `tokshare target add --server URL --key 个人KEY` | 同时上报到另一台服务器 |
 | `tokshare update --status` | 查看自动升级状态 |
 | `tokshare uninstall` | 停止自启并还原第三方配置，加 `--purge` 删除本地数据 |

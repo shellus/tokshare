@@ -23,6 +23,85 @@ type Heartbeat struct {
 	ParseErrors  map[string]int64 `json:"parse_errors,omitempty"` // 客户端 -> 解析失败数
 	Pending      int64            `json:"pending"`                // 该目标未确认条数
 	Backfilling  bool             `json:"backfilling"`
+	Diagnostics  *Diagnostics     `json:"diagnostics,omitempty"` // 只读诊断快照，仅本人与站点管理员可见
+}
+
+// MaxDiagnosticsBytes 是诊断快照序列化后的上限，超出时服务端丢弃该快照（心跳照常落库）。
+const MaxDiagnosticsBytes = 64 << 10
+
+// Diagnostics 是 agent 周期性生成的只读诊断快照。
+// 只含状态、计数、版本、错误摘要与接口字段名，不含对话内容、会话标题、工作目录、代码或凭据。
+type Diagnostics struct {
+	CollectedAt   int64               `json:"collected_at"`
+	AgentVersion  string              `json:"agent_version"`
+	ClockOffsetMS int64               `json:"clock_offset_ms"`
+	Plugin        *PluginStatus       `json:"plugin,omitempty"` // Antigravity App 插件最近状态；未接入或尚未写出时为空
+	Integrations  []IntegrationStatus `json:"integrations"`
+	QuotaProbe    *QuotaProbeDiag     `json:"quota_probe,omitempty"`
+	Clients       []ClientDiag        `json:"clients"`
+	Findings      []Finding           `json:"findings"`
+}
+
+// PluginStatus 由 App 插件进程每轮轮询后写入本地状态文件，agent 原样随诊断上报。
+type PluginStatus struct {
+	Version      string       `json:"version"`
+	PID          int          `json:"pid"`
+	StartedAt    int64        `json:"started_at"`
+	UpdatedAt    int64        `json:"updated_at"`
+	LastRecordAt int64        `json:"last_record_at"`        // 最近一次写入 spool 的时间
+	Account      string       `json:"account,omitempty"`     // 最近识别到的账号标签
+	PlanTier     string       `json:"plan_tier,omitempty"`   // 最近识别到的套餐名
+	Calls        []PluginCall `json:"calls"`                 // 每个 LS 接口最近一次请求结果
+	EnvMissing   bool         `json:"env_missing,omitempty"` // 缺少 ANTIGRAVITY_LS_ADDRESS / CSRF 环境变量
+	ExitReason   string       `json:"exit_reason,omitempty"` // 插件主动退出的原因（如检测到新版本）
+}
+
+// PluginCall 记录一次本机 LS 接口请求结果；Fields 只含响应 JSON 的字段路径，不含任何值。
+type PluginCall struct {
+	Endpoint     string   `json:"endpoint"`
+	At           int64    `json:"at"`
+	HTTPStatus   int      `json:"http_status,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	Fields       []string `json:"fields,omitempty"`
+	Account      bool     `json:"account"`
+	Observations int      `json:"observations"`
+}
+
+// IntegrationStatus 是某项第三方接入（statusLine / App 插件）的当前状态。
+type IntegrationStatus struct {
+	Target string `json:"target"`
+	OK     bool   `json:"ok"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// QuotaProbeDiag 是 Antigravity CLI 无头额度探针的状态摘要。
+type QuotaProbeDiag struct {
+	Enabled             bool   `json:"enabled"`
+	LastAttemptAt       int64  `json:"last_attempt_at"`
+	LastSuccessAt       int64  `json:"last_success_at"`
+	LastResult          string `json:"last_result,omitempty"`
+	LastError           string `json:"last_error,omitempty"`
+	ConsecutiveFailures int    `json:"consecutive_failures"`
+}
+
+// ClientDiag 是单个客户端的本机采集与归属摘要。
+type ClientDiag struct {
+	Client         model.Client `json:"client"`
+	Events         int64        `json:"events"`
+	LastEventAt    int64        `json:"last_event_at"`
+	ParseErrors    int64        `json:"parse_errors"`
+	Recent         int64        `json:"recent_24h"`         // 最近 24 小时事件数
+	RecentUnknown  int64        `json:"recent_24h_unknown"` // 其中未归属账号的条数
+	CurrentAccount string       `json:"current_account,omitempty"`
+}
+
+// Finding 是一条诊断结论；Action 是给本人的操作指引，AutoFix 表示 `tokshare doctor --fix` 能自动处理。
+type Finding struct {
+	Code    string `json:"code"`
+	Level   string `json:"level"` // info / warn / error
+	Message string `json:"message"`
+	Action  string `json:"action,omitempty"`
+	AutoFix bool   `json:"auto_fix,omitempty"`
 }
 
 type IngestRequest struct {

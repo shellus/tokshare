@@ -15,5 +15,4 @@
 
 ## 采集
 
-- **Antigravity App 用量大面积归不到账号**：好几台车友主机上 `antigravity-app` 的事件绝大多数是 `unknown`，其中有主机从某个时刻起 sidecar 插件就没有再写账号时间线。需要排查插件在 App 重启或升级后是否还活着，并让 `tokshare doctor` 明确提示“App 账号插件未运行”。
-- **agent 自动升级不会替换正在运行的 App 插件进程**：`tokshare hook plugin` 是 App language_server 的子进程，agent 升级后它仍然跑着旧版本，直到 App 重启。已有车友主机出现过这种情况：插件停在 v0.1.3，缺少 v0.1.10 新加的 Antigravity 2.x CSRF 头和优先走 HTTP 的逻辑，配额观测一直是 0，账号也从某个时刻起不再更新。修法：插件定期检查磁盘上的可执行文件，发现已被换成新版本就主动退出，由 sidecar 用新版本重新拉起；`tokshare doctor` 同时显示插件进程的版本，与 agent 版本不一致时给出警告。
+- **Antigravity App 插件拿不到额度百分比**：插件已是新版的主机上，仍然“能识别邮箱、观测数为 0”，说明 `RetrieveUserQuotaSummary` 在当前 App 版本上不可用，或者返回结构变了。主机诊断里有每个本机接口的 HTTP 状态码、错误信息和响应字段名，等车友主机升级后，在站点管理「主机诊断」页按这些信息改解析。

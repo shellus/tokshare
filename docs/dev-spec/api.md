@@ -386,6 +386,7 @@
   - `parser_version` 相同：token 整条取舍（优先取 `Total` 较大者，与到达顺序无关）；`deleted=true` 标记删除；账号归属仅按 `unknown < manual < inferred < exact` 提升，不降级。
   - `parser_version` 更低：忽略解析值变更（计入 `accepted`）。
 - 时钟偏差：`clock_offset = sent_at - server_time`；事件或观测的 `|clock_offset| > 120000`（2 分钟）时，查询与共享过滤使用校正时间 `ts - clock_offset`。
+- 诊断快照：`heartbeat.diagnostics`（`protocol.Diagnostics`）可选，agent 每 5 分钟刷新一次并随心跳携带。服务端原样存入主机的 `diagnostics_json` 与 `diagnostics_at`；序列化后超过 64 KiB 时丢弃该快照、保留上一份，心跳照常成功；不带快照的心跳不清空已有快照。
 - 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时自动将 `valid_from` 前移至 `reset_at - window`。
 
 ### `POST /api/v1/reconcile`
@@ -621,6 +622,7 @@
 
 返回个人空间全部主机及在线状态（`online`：3 分钟内；`delayed`：3～10 分钟；`offline`：超过 10 分钟）。
 
+- `diagnostics`：该主机最近一份只读诊断快照（结构同 `internal/protocol.Diagnostics`：`findings` 诊断结论、`plugin` App 插件状态与本机接口请求结果、`clients` 各客户端最近 24 小时用量与未归属条数、`integrations` 第三方接入、`quota_probe` 额度探针），旧版客户端未上报时为 `null`；`diagnostics_at` 为服务端收到该快照的时间。拼车池的主机接口不返回这两个字段。
 - `rejected_count`：该主机当前仍处于永久拒绝状态的事件条数（与服务端 `rejected_events` 表实时一致；同一 `event_id` 后续被接受后自动减少，不含配额临时拒绝 `retryable: true` 与被拒配额观测）。
 
 响应 `200`：
@@ -646,7 +648,31 @@
       "update_status": "ok",
       "parse_errors": {},
       "pending": 0,
-      "backfilling": false
+      "backfilling": false,
+      "diagnostics": {
+        "collected_at": 1764575900000,
+        "agent_version": "v0.1.12",
+        "clock_offset_ms": 120,
+        "plugin": {
+          "version": "v0.1.12",
+          "pid": 4321,
+          "started_at": 1764570000000,
+          "updated_at": 1764575890000,
+          "last_record_at": 1764575890000,
+          "account": "user@example.invalid",
+          "calls": [
+            { "endpoint": "GetUserStatus", "at": 1764575890000, "http_status": 200, "fields": ["userStatus", "userStatus.email"], "account": true, "observations": 0 }
+          ]
+        },
+        "integrations": [{ "target": "antigravity-app-plugin", "ok": true }],
+        "clients": [
+          { "client": "antigravity-app", "events": 120, "last_event_at": 1764575800000, "parse_errors": 0, "recent_24h": 40, "recent_24h_unknown": 3, "current_account": "user@example.invalid" }
+        ],
+        "findings": [
+          { "code": "app_old_sessions", "level": "info", "message": "最近 24 小时有 3 条 App 用量未归属账号……", "action": "在 App 里新建对话即可自动归属……" }
+        ]
+      },
+      "diagnostics_at": 1764575990000
     }
   ]
 }
@@ -1472,6 +1498,10 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 ### `GET /api/v1/site-admin/users`
 
 列出全站用户摘要（`id`、`username`、`name`、`created_at`、`disabled_at`、`host_count`、`event_count`）。
+
+### `GET /api/v1/site-admin/hosts`
+
+列出全站主机，用于远程排查：`user_id`、`username`、`user_name`、`host_id`、`hostname`、`os`、`arch`、`agent_version`、`channel`、`first_seen`、`last_heartbeat`、`last_event_at`、`online_status`、`update_status`、`pending`、`diagnostics`（同 `/me/hosts`）、`diagnostics_at`。按最后心跳倒序。
 
 ### `POST /api/v1/site-admin/users/{id}/disable` / `enable`
 

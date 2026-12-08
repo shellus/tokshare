@@ -12,9 +12,11 @@ import (
 
 	"tokshare/internal/agent"
 	"tokshare/internal/config"
+	"tokshare/internal/diag"
 	"tokshare/internal/install"
 	"tokshare/internal/model"
 	"tokshare/internal/ota"
+	"tokshare/internal/protocol"
 )
 
 func init() {
@@ -39,6 +41,18 @@ type statusOutput struct {
 	StateDBOK  bool               `json:"state_db_ok"`
 	QuotaProbe *quotaProbeSummary `json:"quota_probe,omitempty"`
 	Report     *agent.LocalReport `json:"report,omitempty"`
+	// Diagnostics 与随心跳上报的诊断快照同源（diag.Collect）。
+	Diagnostics      *protocol.Diagnostics `json:"diagnostics,omitempty"`
+	DiagnosticsError string                `json:"diagnostics_error,omitempty"`
+}
+
+// diagSource 组装诊断来源；额度探针开关每次从配置文件读取，以反映运行中的修改。
+func diagSource(layout config.Layout, store *agent.Store, agentVersion string) diag.Source {
+	enabled := true
+	if c, err := config.Load(layout.Config()); err == nil {
+		enabled = c.QuotaProbeEnabled()
+	}
+	return diag.Source{Layout: layout, Store: store, AgentVersion: agentVersion, QuotaProbeEnabled: enabled}
 }
 
 func runStatus(args []string, stdout, stderr io.Writer) error {
@@ -67,6 +81,9 @@ func runStatus(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	fmt.Fprintf(stdout, "主机 ID: %s\n", out.HostID)
+	if d := out.Diagnostics; d != nil && len(d.Findings) > 0 {
+		fmt.Fprintf(stdout, "诊断: 有 %d 项需要留意，运行 tokshare doctor 查看处理方法\n", len(d.Findings))
+	}
 	fmt.Fprintf(stdout, "更新策略: %s（通道 %s）\n", out.Update.Policy, out.Update.Channel)
 	printQuotaProbeStatusLine(stdout, out.QuotaProbe)
 
@@ -160,6 +177,11 @@ func collectStatusOutput(ctx context.Context) (*statusOutput, error) {
 	}
 	out.StateDBOK = true
 	out.Report = rep
+	if d, err := diag.Collect(ctx, diagSource(layout, store, ota.Version), time.Now()); err == nil {
+		out.Diagnostics = d
+	} else {
+		out.DiagnosticsError = err.Error()
+	}
 	if rep.QuotaProbe != nil {
 		out.QuotaProbe.Status = rep.QuotaProbe
 	}

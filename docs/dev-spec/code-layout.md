@@ -8,6 +8,7 @@
 | `internal/collect` | 采集器、账号来源、切换日志的接口；`collect/<客户端>` 为实现 |
 | `internal/hook` | statusLine 与插件载荷的解析、spool 读写 |
 | `internal/attribution` | 账号归属的唯一实现 |
+| `internal/diag` | 只读诊断快照与诊断结论的唯一实现，agent 上报与 `doctor` 共用 |
 | `internal/agent` | 配置、本地状态库、扫描循环、上报、补录、对账 |
 | `internal/ota`、`cmd/tokshare-launcher` | 签名清单、下载、替换、健康确认、回退 |
 | `internal/install` | 自启、第三方配置接入与还原、安装流程 |

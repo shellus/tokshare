@@ -17,6 +17,7 @@ import (
 	"tokshare/internal/collect"
 	"tokshare/internal/config"
 	"tokshare/internal/model"
+	"tokshare/internal/protocol"
 )
 
 const (
@@ -56,7 +57,12 @@ type Deps struct {
 	AgentVersion     string
 	QuotaProbeRunner PTYRunner             // 无头伪终端执行器（为空时使用默认跨平台实现）
 	StatusLineReady  func() (bool, string) // 检查 Antigravity CLI statusLine 是否已由 install 接入
+	// Diagnostics 生成只读诊断快照随心跳上报（为空时不上报）；结果按 DiagnosticsInterval 缓存。
+	Diagnostics func(ctx context.Context, now time.Time) (*protocol.Diagnostics, error)
 }
+
+// DiagnosticsInterval 是诊断快照的刷新间隔。
+const DiagnosticsInterval = 5 * time.Minute
 
 // Options 控制 agent 运行参数，测试可覆盖间隔、时钟与 HTTP 客户端。
 type Options struct {
@@ -157,6 +163,31 @@ type Agent struct {
 	workers   map[string]*targetWorker
 	runCtx    context.Context
 	workersWG sync.WaitGroup
+
+	diagMu sync.Mutex
+	diagAt time.Time
+	diag   *protocol.Diagnostics
+}
+
+// currentDiagnostics 返回缓存的诊断快照，过期时重新生成；生成失败时沿用上一份。
+func (a *Agent) currentDiagnostics(ctx context.Context) *protocol.Diagnostics {
+	if a.deps.Diagnostics == nil {
+		return nil
+	}
+	a.diagMu.Lock()
+	defer a.diagMu.Unlock()
+	now := a.opts.Now()
+	if !a.diagAt.IsZero() && now.Sub(a.diagAt) < DiagnosticsInterval {
+		return a.diag
+	}
+	a.diagAt = now // 失败后同样按间隔重试，避免每次心跳都重复查询与记录日志
+	d, err := a.deps.Diagnostics(ctx, now)
+	if err != nil {
+		a.opts.Logger.Warn("生成诊断快照失败", "err", err)
+		return a.diag
+	}
+	a.diag = d
+	return d
 }
 
 // New 创建 Agent 实例。调用方负责管理 Store 的生命周期（或调用 Close）。

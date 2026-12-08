@@ -987,3 +987,24 @@ func IsStatusLineIntegrated(layout config.Layout, client model.Client) (bool, st
 	}
 	return true, ""
 }
+
+// IsAppPluginIntegrated 检查 Antigravity App 插件是否由 install 接入且文件仍在。
+// 第二个返回值为 false 时说明原因；install 时未发现 App 也视为未接入。
+func IsAppPluginIntegrated(layout config.Layout) (bool, string) {
+	manifest, err := loadBackupManifest(layout)
+	if err != nil {
+		return false, fmt.Sprintf("读取安装清单失败: %v", err)
+	}
+	entry := manifest.find(TargetAntigravityAppPlugin)
+	if entry == nil || entry.TargetPath == "" {
+		return false, "尚未通过 install 接入 App 插件"
+	}
+	sidecar := filepath.Join(entry.TargetPath, "sidecars", "quota", "sidecar.json")
+	if _, err := os.Stat(sidecar); err != nil {
+		return false, "App 插件文件缺失"
+	}
+	if manifest.find(TargetAntigravityAppSidecarConfig) == nil {
+		return false, "App 配置中未启用 tokshare sidecar"
+	}
+	return true, ""
+}

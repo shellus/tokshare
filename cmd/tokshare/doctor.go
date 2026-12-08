@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 
+	"tokshare/internal/diag"
 	"tokshare/internal/model"
+	"tokshare/internal/protocol"
 )
 
 func init() {
@@ -21,6 +23,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "以 JSON 格式输出")
+	fix := fs.Bool("fix", false, "自动处理可修复的问题（只动 tokshare 自己的进程）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -30,6 +33,26 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	if *fix {
+		if out.Diagnostics == nil {
+			fmt.Fprintln(stdout, "无法生成诊断（agent 尚未运行），没有可处理的问题")
+			return nil
+		}
+		results := diag.Fix(out.Diagnostics)
+		if len(results) == 0 {
+			fmt.Fprintln(stdout, "没有可以自动修复的问题；需要手动处理的事项见 tokshare doctor")
+			return nil
+		}
+		for _, r := range results {
+			mark := "✓"
+			if !r.OK {
+				mark = "✗"
+			}
+			fmt.Fprintf(stdout, "%s %s\n", mark, r.Message)
+		}
+		return nil
+	}
+
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -37,7 +60,12 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 	}
 
 	fmt.Fprintf(stdout, "tokshare doctor (%s)\n", out.Version)
-	fmt.Fprintf(stdout, "目录: %s\n", out.Home)
+	if out.DiagnosticsError != "" {
+		fmt.Fprintf(stdout, "\n诊断生成失败: %s\n", out.DiagnosticsError)
+	}
+	printFindings(stdout, out.Diagnostics)
+	printPluginDoctor(stdout, out.Diagnostics)
+	fmt.Fprintf(stdout, "\n目录: %s\n", out.Home)
 	fmt.Fprintf(stdout, "配置: %v\n", okText(out.ConfigOK))
 	if out.ConfigOK {
 		fmt.Fprintf(stdout, "主机 ID: %s\n", out.HostID)
@@ -96,6 +124,45 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 		}
 	}
 	return nil
+}
+
+func printFindings(w io.Writer, d *protocol.Diagnostics) {
+	if d == nil {
+		return
+	}
+	fmt.Fprintln(w, "\n诊断结论:")
+	if len(d.Findings) == 0 {
+		fmt.Fprintln(w, "  未发现问题")
+		return
+	}
+	labels := map[string]string{diag.LevelError: "错误", diag.LevelWarn: "注意", diag.LevelInfo: "提示"}
+	for _, f := range d.Findings {
+		fmt.Fprintf(w, "  [%s] %s\n", labels[f.Level], f.Message)
+		if f.Action != "" {
+			fmt.Fprintf(w, "         处理: %s\n", f.Action)
+		}
+	}
+	fmt.Fprintln(w, "  （以上诊断同时随心跳上报，本人与站点管理员可在网页「主机」页查看）")
+}
+
+func printPluginDoctor(w io.Writer, d *protocol.Diagnostics) {
+	if d == nil || d.Plugin == nil {
+		return
+	}
+	p := d.Plugin
+	fmt.Fprintln(w, "\nAntigravity App 账号插件:")
+	fmt.Fprintf(w, "  版本=%s 进程=%d 启动=%s 最近更新=%s 最近写入=%s\n",
+		p.Version, p.PID, formatTS(p.StartedAt), formatTS(p.UpdatedAt), formatTS(p.LastRecordAt))
+	if p.Account != "" {
+		fmt.Fprintf(w, "  账号=%s 套餐=%s\n", p.Account, p.PlanTier)
+	}
+	for _, c := range p.Calls {
+		res := "成功"
+		if c.Error != "" {
+			res = "失败: " + c.Error
+		}
+		fmt.Fprintf(w, "  %s HTTP=%d 账号=%v 观测=%d %s\n", c.Endpoint, c.HTTPStatus, c.Account, c.Observations, res)
+	}
 }
 
 func okText(ok bool) string {

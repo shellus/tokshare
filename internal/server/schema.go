@@ -256,4 +256,8 @@ DELETE FROM sessions WHERE kind IN ('pool', 'pool_admin');
 	`
 ALTER TABLE accounts ADD COLUMN quota_tier TEXT NOT NULL DEFAULT '';
 `,
+	`
+ALTER TABLE hosts ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE hosts ADD COLUMN diagnostics_at INTEGER NOT NULL DEFAULT 0;
+`,
 }

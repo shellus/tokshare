@@ -339,6 +339,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/site-admin/users/{id}/disable", s.handleSiteAdminDisableUser)
 	s.mux.HandleFunc("POST /api/v1/site-admin/users/{id}/enable", s.handleSiteAdminEnableUser)
 	s.mux.HandleFunc("GET /api/v1/site-admin/pools", s.handleSiteAdminListPools)
+	s.mux.HandleFunc("GET /api/v1/site-admin/hosts", s.handleSiteAdminListHosts)
 	s.mux.HandleFunc("POST /api/v1/site-admin/pools/{id}/disable", s.handleSiteAdminDisablePool)
 	s.mux.HandleFunc("POST /api/v1/site-admin/pools/{id}/enable", s.handleSiteAdminEnablePool)
 	s.mux.HandleFunc("GET /api/v1/site-admin/prices", s.handleSiteAdminListPrices)

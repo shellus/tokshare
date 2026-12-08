@@ -179,6 +179,18 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 1b. 诊断快照（可选）：仅本人与站点管理员可读，超限丢弃而不拒绝心跳。
+	if req.Heartbeat.Diagnostics != nil {
+		if raw, err := json.Marshal(req.Heartbeat.Diagnostics); err == nil && len(raw) <= protocol.MaxDiagnosticsBytes {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE hosts SET diagnostics_json = ?, diagnostics_at = ? WHERE user_id = ? AND host_id = ?
+			`, string(raw), now, userID, hostID); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "写入诊断快照失败")
+				return
+			}
+		}
+	}
+
 	// 2. 读取当日已用事件配额（配额临界时心跳、观测和配额内事件照常入库）。
 	var dailyUsed int64
 	if err := tx.QueryRowContext(ctx, `

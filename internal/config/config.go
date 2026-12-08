@@ -38,6 +38,9 @@ func (l Layout) Install() string  { return filepath.Join(l.Root, "install") } //
 func (l Layout) Update() string   { return filepath.Join(l.Root, "update") }  // OTA 状态、健康标记、黑名单
 func (l Layout) Log() string      { return filepath.Join(l.Root, "agent.log") }
 
+// PluginStatus 是 Antigravity App 插件写出的状态文件，agent 读取后随诊断上报。
+func (l Layout) PluginStatus() string { return filepath.Join(l.Root, "plugin-status.json") }
+
 type Target struct {
 	Server string `yaml:"server"`
 	Key    string `yaml:"key"`

@@ -14,6 +14,7 @@ import (
 	"tokshare/internal/config"
 	"tokshare/internal/hook"
 	"tokshare/internal/model"
+	"tokshare/internal/ota"
 )
 
 // 集成测试可覆写以下变量；默认直接接 internal/hook 的解析、spool 与 App 插件进程。
@@ -88,8 +89,13 @@ func runHookPlugin(_ []string) error {
 		if err != nil {
 			return err
 		}
+		layout := config.Layout{Root: root}
+		exe, _ := os.Executable()
 		runner = hook.NewAppPluginRunner(hook.AppPluginOptions{
-			Spool: hook.NewSpool(config.Layout{Root: root}.Spool()),
+			Spool:       hook.NewSpool(layout.Spool()),
+			StatusPath:  layout.PluginStatus(),
+			Version:     ota.Version,
+			WatchBinary: exe,
 		})
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

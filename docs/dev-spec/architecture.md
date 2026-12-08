@@ -18,7 +18,7 @@
 | `tokshare install --server URL [--key 个人KEY] [--pool 拼车KEY --name 昵称]` | 写配置、接入配额、注册自启；可同时建个人空间、入池、勾选共享 |
 | `tokshare uninstall` | 还原第三方配置并移除自启 |
 | `tokshare target add/list/remove` | 管理多个目标 |
-| `tokshare status` / `doctor` | 显示采集器、账号、配额来源、各目标上报状态 |
+| `tokshare status` / `doctor` | 显示采集器、账号、配额来源、各目标上报状态；`doctor` 先列诊断结论与处理方法，`doctor --fix` 自动处理可修复项（只动 tokshare 自己的进程） |
 | `tokshare update` | 立即检查并升级，或设置 `auto`/`notify`/`off` |
 | `tokshare hook statusline` | 供 statusLine 调用，快速落盘后转发原命令 |
 | `tokshare hook plugin` | App 插件进程入口 |
@@ -104,7 +104,7 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 | `pools` | id、key_hash、key_plain、owner_user_id、name、created_at、disabled_at |
 | `pool_members` | pool_id、user_id、nickname（池内唯一）、joined_at、left_at |
 | `shares` | pool_id、user_id、account_id、valid_from、valid_to |
-| `hosts` | user_id、host_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status |
+| `hosts` | user_id、host_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status、diagnostics_json、diagnostics_at（最近一份诊断快照，仅本人与站点管理员可读） |
 | `accounts` | user_id、provider、kind、label、account_key；池内按 `account_key` 视为同一账号 |
 | `account_assignments` | user_id、host_id、client、from、to、account_id；本人对未知用量的指定 |
 | `quota_groups` | pool_id、provider、name |
@@ -153,5 +153,6 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 - 鉴权失败按 IP 限流：10 次/分钟（含登录、无效邀请码查询、修改凭据时的当前密码校验、Bearer/入池 KEY 校验、站点管理员登录）；注册、匿名创建用户与创建拼车池合计按 IP 20 个/天、全站 200 个/天。反向代理后只信任配置的代理 IP 头。
 - 从未上报且不拥有拼车池的个人空间、无成员无共享的池 7 天后删除；已有数据的空间不自动删除。单空间每日事件上限 20 万条，超出在 `200` 响应中标为 `retryable: true` 并在次日继续；新主机首次补录另给 200 万条。
 - 写操作校验 Origin；昵称、主机名等自报文本限长 64 并按纯文本渲染。
+- 远程排查只靠客户端主动上报的只读诊断快照（状态、计数、版本、错误摘要、本机接口的响应字段名），不提供任何远程执行命令或读取文件的通道；快照不含对话内容、会话标题、工作目录、代码与凭据，也不含其他上报目标的地址；只有本人（`/me/hosts`）与站点管理员（`/site-admin/hosts`）能读，任何拼车池接口都不返回。
 - 轮换后旧 KEY 立即失效；已加入池的成员不受拼车 KEY 轮换影响；修改密码后吊销其他会话。
 - 提供同池成员视角的隔离测试：非成员与已退出成员全部拒绝，任何池接口与 SSE 都不得返回未共享账号、未共享时段或未贡献共享用量的主机。

@@ -492,6 +492,7 @@ func (a *Agent) buildIngestPayload(
 		updateStatus = a.deps.Updater.UpdateStatus()
 	}
 	goos, goarch := a.hostPlatform()
+	diagnostics := a.currentDiagnostics(ctx)
 
 	makeReq := func(evs []PendingEvent, obs []PendingObs) (protocol.IngestRequest, []byte, int, error) {
 		keySet := make(map[string]struct{})
@@ -533,6 +534,7 @@ func (a *Agent) buildIngestPayload(
 				ParseErrors:  parseErrs,
 				Pending:      pendingTotal,
 				Backfilling:  hasPreInstall || pendingTotal > int64(len(evs)+len(obs)),
+				Diagnostics:  diagnostics,
 			},
 			Accounts:     accounts,
 			Events:       evSlice,

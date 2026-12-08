@@ -31,6 +31,7 @@ import type {
   QuotaRefCatalog,
   RotateKeyResponse,
   SessionResponse,
+  SiteAdminHost,
   SiteAdminOverview,
   SiteAdminPool,
   SiteAdminUser,
@@ -393,6 +394,8 @@ export const api = {
       `/api/v1/site-admin/users/${encodeURIComponent(id)}/enable`,
       { method: 'POST' },
     ),
+  getSiteAdminHosts: () =>
+    request<{ hosts: SiteAdminHost[] }>('/api/v1/site-admin/hosts'),
   getSiteAdminPools: () =>
     request<{ pools: SiteAdminPool[] }>('/api/v1/site-admin/pools'),
   disableSiteAdminPool: (id: string) =>

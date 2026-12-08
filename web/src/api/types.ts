@@ -188,6 +188,88 @@ export interface PersonalHost {
   parse_errors: Record<string, number>;
   pending: number;
   backfilling: boolean;
+  diagnostics?: HostDiagnostics | null;
+  diagnostics_at?: number;
+}
+
+// 只读诊断快照（agent 随心跳上报，仅本人与站点管理员可见），字段与 internal/protocol.Diagnostics 一致。
+export type FindingLevel = 'error' | 'warn' | 'info';
+
+export interface DiagnosticFinding {
+  code: string;
+  level: FindingLevel;
+  message: string;
+  action?: string;
+  auto_fix?: boolean;
+}
+
+export interface PluginCallDiag {
+  endpoint: string;
+  at: number;
+  http_status?: number;
+  error?: string;
+  fields?: string[];
+  account: boolean;
+  observations: number;
+}
+
+export interface PluginStatusDiag {
+  version: string;
+  pid: number;
+  started_at: number;
+  updated_at: number;
+  last_record_at: number;
+  account?: string;
+  plan_tier?: string;
+  calls: PluginCallDiag[] | null;
+  env_missing?: boolean;
+  exit_reason?: string;
+}
+
+export interface HostDiagnostics {
+  collected_at: number;
+  agent_version: string;
+  clock_offset_ms: number;
+  plugin?: PluginStatusDiag | null;
+  integrations: { target: string; ok: boolean; reason?: string }[] | null;
+  quota_probe?: {
+    enabled: boolean;
+    last_attempt_at: number;
+    last_success_at: number;
+    last_result?: string;
+    last_error?: string;
+    consecutive_failures: number;
+  } | null;
+  clients: {
+    client: string;
+    events: number;
+    last_event_at: number;
+    parse_errors: number;
+    recent_24h: number;
+    recent_24h_unknown: number;
+    current_account?: string;
+  }[] | null;
+  findings: DiagnosticFinding[] | null;
+}
+
+export interface SiteAdminHost {
+  user_id: string;
+  username?: string | null;
+  user_name: string;
+  host_id: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  agent_version: string;
+  channel: string;
+  first_seen: number;
+  last_heartbeat: number;
+  last_event_at: number;
+  online_status: OnlineStatus;
+  update_status: string;
+  pending: number;
+  diagnostics: HostDiagnostics | null;
+  diagnostics_at: number;
 }
 
 export interface ActiveShareRef {

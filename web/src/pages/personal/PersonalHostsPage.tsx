@@ -4,6 +4,7 @@ import { Plus, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
 import type { PersonalHost } from '../../api/types';
 import { AddMachinePanel } from '../../components/AddMachinePanel';
+import { DiagnosticsBadge, HostDiagnosticsModal } from '../../components/HostDiagnostics';
 import {
   EmptyState,
   ErrorState,
@@ -44,6 +45,8 @@ export default function PersonalHostsPage() {
   const [error, setError] = useState<unknown>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [userToggledAdd, setUserToggledAdd] = useState(false);
+  const [diagHostId, setDiagHostId] = useState<string | null>(null);
+  const diagHost = hosts.find((h) => h.host_id === diagHostId) || null;
 
   const fetchHosts = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
@@ -202,6 +205,7 @@ export default function PersonalHostsPage() {
                   <th>版本与升级</th>
                   <th>时钟偏差</th>
                   <th>上报与解析健康</th>
+                  <th>诊断</th>
                 </tr>
               </thead>
               <tbody className="tabular-nums">
@@ -265,6 +269,14 @@ export default function PersonalHostsPage() {
                           )}
                         </div>
                       </td>
+                      <td className="nowrap">
+                        <div className="action-row">
+                          <DiagnosticsBadge diagnostics={h.diagnostics} />
+                          <Button variant="subtle" size="xs" onClick={() => setDiagHostId(h.host_id)}>
+                            查看
+                          </Button>
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -317,6 +329,12 @@ export default function PersonalHostsPage() {
                         解析失败：{parseErrEntries.map(([c, n]) => `${clientLabel(c)} ${n}`).join(' / ')}
                       </div>
                     )}
+                    <div className="action-row">
+                      <DiagnosticsBadge diagnostics={h.diagnostics} />
+                      <Button variant="subtle" size="xs" onClick={() => setDiagHostId(h.host_id)}>
+                        查看诊断
+                      </Button>
+                    </div>
                   </div>
                 );
               })}
@@ -324,6 +342,14 @@ export default function PersonalHostsPage() {
           </div>
         </section>
       )}
+
+      <HostDiagnosticsModal
+        opened={diagHost !== null}
+        onClose={() => setDiagHostId(null)}
+        title={`主机诊断：${diagHost?.hostname || diagHost?.host_id || ''}`}
+        diagnostics={diagHost?.diagnostics ?? null}
+        diagnosticsAt={diagHost?.diagnostics_at ?? 0}
+      />
     </div>
   );
 }

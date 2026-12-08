@@ -33,6 +33,7 @@ const SiteAdminLayout = lazy(() => import('./pages/site-admin/SiteAdminLayout'))
 const SiteAdminOverviewPage = lazy(() => import('./pages/site-admin/SiteAdminOverviewPage'));
 const SiteAdminPricesPage = lazy(() => import('./pages/site-admin/SiteAdminPricesPage'));
 const SiteAdminSpacesPage = lazy(() => import('./pages/site-admin/SiteAdminSpacesPage'));
+const SiteAdminHostsPage = lazy(() => import('./pages/site-admin/SiteAdminHostsPage'));
 
 function RouteFallback() {
   return (
@@ -107,6 +108,7 @@ export default function App() {
               <Route index element={<SiteAdminOverviewPage />} />
               <Route path="prices" element={<SiteAdminPricesPage />} />
               <Route path="spaces" element={<SiteAdminSpacesPage />} />
+              <Route path="hosts" element={<SiteAdminHostsPage />} />
             </Route>
 
             <Route path="*" element={<NotFoundPage />} />
