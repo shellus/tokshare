@@ -20,6 +20,8 @@ func TestNormalizeModel(t *testing.T) {
 		{"Gemini 4 Neon (High)", "gemini-4-neon"},
 		{"Gemini 4 Argon (Medium)", "gemini-4-argon"},
 		{"Gemini 4 Carbon (Xhigh)", "gemini-4-carbon"},
+		{"gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen"},
+		{"gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen"},
 		{"gemini-3.1-pro-high", "gemini-3.1-pro"},
 		{"gemini-3.1-pro-preview", "gemini-3.1-pro"},
 		{"gemini-2.5-pro-preview-06-05", "gemini-2.5-pro"},

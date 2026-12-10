@@ -395,6 +395,7 @@ var stripSuffixes = []string{
 	"-fast",
 	"-standard",
 	"-default",
+	"-tiered",
 	"-latest",
 	"-preview",
 	"-exp",
