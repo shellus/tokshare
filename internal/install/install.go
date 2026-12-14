@@ -510,13 +510,42 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func purgeDirectory(root string) error {
-	if root == "" {
-		return nil
+func canonicalPath(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
 	}
-	err := os.RemoveAll(root)
-	if err == nil || errors.Is(err, os.ErrNotExist) {
-		return nil
+	p = strings.TrimPrefix(p, `\\?\`)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
 	}
-	return err
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return filepath.Clean(p)
+}
+
+func isPathWithinDir(target, dir string) bool {
+	t := canonicalPath(target)
+	d := canonicalPath(dir)
+	if t == "" || d == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		tl := strings.ToLower(t)
+		dl := strings.ToLower(d)
+		if tl == dl {
+			return true
+		}
+		if !strings.HasSuffix(dl, `\`) {
+			dl += `\`
+		}
+		return strings.HasPrefix(tl, dl)
+	}
+	if t == d {
+		return true
+	}
+	if !strings.HasSuffix(d, string(filepath.Separator)) {
+		d += string(filepath.Separator)
+	}
+	return strings.HasPrefix(t, d)
 }

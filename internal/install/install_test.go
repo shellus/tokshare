@@ -727,3 +727,71 @@ func TestIsStatusLineIntegrated(t *testing.T) {
 		t.Fatal("after restore: expected not integrated")
 	}
 }
+
+func TestIsPathWithinDir(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".tokshare")
+	sibling := root + "2"
+
+	cases := []struct {
+		name   string
+		target string
+		dir    string
+		want   bool
+	}{
+		{"inside_bin", filepath.Join(root, "bin", "tokshare.exe"), root, true},
+		{"inside_prev", filepath.Join(root, "bin", "tokshare-launcher.exe.prev"), root, true},
+		{"exact_dir", root, root, true},
+		{"sibling_prefix", filepath.Join(sibling, "bin", "tokshare.exe"), root, false},
+		{"unrelated", filepath.Join(t.TempDir(), "other", "tokshare.exe"), root, false},
+		{"empty_dir", filepath.Join(root, "bin", "tokshare.exe"), "", false},
+		{"empty_target", "", root, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isPathWithinDir(tc.target, tc.dir); got != tc.want {
+				t.Fatalf("isPathWithinDir(%q, %q) = %v, want %v", tc.target, tc.dir, got, tc.want)
+			}
+		})
+	}
+	if runtime.GOOS == "windows" {
+		upper := strings.ToUpper(filepath.Join(root, "bin", "tokshare.exe"))
+		if !isPathWithinDir(upper, root) {
+			t.Fatalf("expected case-insensitive match on Windows for %q in %q", upper, root)
+		}
+	}
+}
+
+type failDeleteMissingTaskRunner struct {
+	calls [][]string
+}
+
+func (r *failDeleteMissingTaskRunner) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	r.calls = append(r.calls, append([]string{name}, args...))
+	if len(args) > 0 && (args[0] == "/Delete" || args[0] == "/Query") {
+		return []byte("ERROR: The system cannot find the file specified."), errors.New("not found")
+	}
+	return nil, nil
+}
+
+func TestUninstallWindowsTask_StopsProcessesEvenWhenTaskMissing(t *testing.T) {
+	layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+	runner := &failDeleteMissingTaskRunner{}
+	var stoppedRoot string
+	cfg := AutostartConfig{
+		OS:       "windows",
+		HomeDir:  t.TempDir(),
+		Layout:   layout,
+		TaskName: "tokshare-missing-task",
+		Runner:   runner,
+		StopProcesses: func(_ context.Context, installRoot string) error {
+			stoppedRoot = installRoot
+			return nil
+		},
+	}
+	if err := UninstallAutostart(context.Background(), cfg); err != nil {
+		t.Fatalf("UninstallAutostart failed: %v", err)
+	}
+	if stoppedRoot != layout.Root {
+		t.Fatalf("StopProcesses called with %q, want %q", stoppedRoot, layout.Root)
+	}
+}

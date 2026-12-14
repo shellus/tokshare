@@ -29,7 +29,10 @@ func runUninstall(args []string) error {
 		Layout:        config.Layout{Root: root},
 		Purge:         *purge,
 		SkipAutostart: *skipAutostart,
-		Out:           os.Stdout,
+		Autostart: install.AutostartConfig{
+			TaskName: os.Getenv("TOKSHARE_TASK_NAME"),
+		},
+		Out: os.Stdout,
 	})
 	return err
 }

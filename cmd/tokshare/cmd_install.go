@@ -67,6 +67,7 @@ func runInstall(args []string) error {
 		AccountSources: sources,
 		SkipAutostart:  *skipAutostart,
 		Autostart: install.AutostartConfig{
+			TaskName:   os.Getenv("TOKSHARE_TASK_NAME"),
 			CustomHome: customHome,
 			StartNow:   true,
 		},

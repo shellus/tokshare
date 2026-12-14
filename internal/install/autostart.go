@@ -52,7 +52,8 @@ type AutostartConfig struct {
 	XDGConfigHome  string // Linux 测试用覆盖
 	UID            string // macOS gui/<uid> 测试用覆盖
 	Runner         CmdRunner
-	StartNow       bool // 注册后是否立即拉起（默认由 InstallAutostart 决定；测试可按需开关）
+	StopProcesses  func(ctx context.Context, installRoot string) error // 可选，默认结束安装目录内残留进程（Windows）
+	StartNow       bool                                                // 注册后是否立即拉起（默认由 InstallAutostart 决定；测试可按需开关）
 }
 
 func (c AutostartConfig) normalized() (AutostartConfig, error) {
@@ -350,16 +351,25 @@ func installWindowsTask(ctx context.Context, cfg AutostartConfig) error {
 
 func uninstallWindowsTask(ctx context.Context, cfg AutostartConfig) error {
 	_, _ = cfg.Runner.Run(ctx, "schtasks", "/End", "/TN", cfg.TaskName)
-	out, err := cfg.Runner.Run(ctx, "schtasks", "/Delete", "/TN", cfg.TaskName, "/F")
-	if err != nil {
+	out, delErr := cfg.Runner.Run(ctx, "schtasks", "/Delete", "/TN", cfg.TaskName, "/F")
+	if delErr != nil {
 		// 若任务本来就不存在，视为幂等成功。
 		exists, _ := QueryWindowsTask(ctx, cfg)
 		if !exists {
-			return nil
+			delErr = nil
+		} else {
+			delErr = fmt.Errorf("删除 Windows 计划任务失败: %w (%s)", delErr, strings.TrimSpace(string(out)))
 		}
-		return fmt.Errorf("删除 Windows 计划任务失败: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	stopFn := cfg.StopProcesses
+	if stopFn == nil {
+		stopFn = stopInstallProcesses
+	}
+	stopErr := stopFn(ctx, cfg.Layout.Root)
+	if delErr != nil {
+		return delErr
+	}
+	return stopErr
 }
 
 func installMacOSLaunchAgent(ctx context.Context, cfg AutostartConfig) error {
