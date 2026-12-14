@@ -596,6 +596,7 @@ export interface CycleAccountUsage {
   account_key: string;
   tokens: TokensBreakdown;
   usd: number;
+  quota_usd?: number;
   event_count: number;
   unpriced_count?: number;
 }
@@ -605,10 +606,16 @@ export interface CycleMemberUsage {
   nickname: string;
   tokens: TokensBreakdown;
   usd: number;
+  quota_usd?: number;
   share: number;
   event_count: number;
   unpriced_count?: number;
   accounts?: CycleAccountUsage[];
+}
+
+export interface AppliedQuotaWeight {
+  model: string;
+  weight: number;
 }
 
 export interface CycleModelUsage {
@@ -750,6 +757,9 @@ export interface Cycle {
   last_observed_at?: number;
 
   reported_usd: number;
+  quota_usd?: number;
+  quota_weighted?: boolean;
+  applied_weights?: AppliedQuotaWeight[];
   tokens: TokensBreakdown;
   event_count: number;
   before_earliest_price?: boolean;
@@ -783,6 +793,9 @@ export interface NaturalWindow {
   starts_at: number;
   ends_at: number;
   reported_usd: number;
+  quota_usd?: number;
+  quota_weighted?: boolean;
+  applied_weights?: AppliedQuotaWeight[];
   tokens: TokensBreakdown;
   event_count: number;
   members?: CycleMemberUsage[];

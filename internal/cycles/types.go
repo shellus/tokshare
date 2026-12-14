@@ -212,24 +212,34 @@ type Input struct {
 }
 
 // AccountUsage 表示某成员在单个账号上的用量明细（供周期页展开查看）。
+// USD 为 API 列表价折算美元；仅当周期应用了模型额度权重时填充 QuotaUSD（按权重折算的额度等值美元）。
 type AccountUsage struct {
 	AccountKey    string       `json:"account_key"`
 	Tokens        model.Tokens `json:"tokens"`
 	USD           float64      `json:"usd"`
+	QuotaUSD      float64      `json:"quota_usd,omitempty"`
 	EventCount    int64        `json:"event_count"`
 	UnpricedCount int64        `json:"unpriced_count,omitempty"`
 }
 
 // MemberUsage 表示某池成员在一个周期或自然窗口内的用量与份额。
+// USD 为 API 列表价折算美元；Share 按额度等值美元（QuotaUSD，未加权时等于 USD）计算。
 type MemberUsage struct {
 	UserID        string         `json:"user_id"`
 	Nickname      string         `json:"nickname"`
 	Tokens        model.Tokens   `json:"tokens"`
 	USD           float64        `json:"usd"`
+	QuotaUSD      float64        `json:"quota_usd,omitempty"`
 	Share         float64        `json:"share"`
 	EventCount    int64          `json:"event_count"`
 	UnpricedCount int64          `json:"unpriced_count,omitempty"`
 	Accounts      []AccountUsage `json:"accounts,omitempty"`
+}
+
+// AppliedQuotaWeight 记录周期内实际生效的模型额度倍率（仅展示权重不为 1 的模型）。
+type AppliedQuotaWeight struct {
+	Model  string  `json:"model"`
+	Weight float64 `json:"weight"`
 }
 
 // ModelUsage 汇总未匹配池或未定价模型的用量。
@@ -343,11 +353,14 @@ type Cycle struct {
 	ObservationCount     int                   `json:"observation_count"`
 	LastObservedAt       int64                 `json:"last_observed_at,omitempty"`
 
-	ReportedUSD         float64       `json:"reported_usd"`
-	Tokens              model.Tokens  `json:"tokens"`
-	EventCount          int64         `json:"event_count"`
-	BeforeEarliestPrice bool          `json:"before_earliest_price,omitempty"`
-	Members             []MemberUsage `json:"members,omitempty"`
+	ReportedUSD         float64              `json:"reported_usd"`
+	QuotaUSD            float64              `json:"quota_usd,omitempty"`
+	QuotaWeighted       bool                 `json:"quota_weighted,omitempty"`
+	AppliedWeights      []AppliedQuotaWeight `json:"applied_weights,omitempty"`
+	Tokens              model.Tokens         `json:"tokens"`
+	EventCount          int64                `json:"event_count"`
+	BeforeEarliestPrice bool                 `json:"before_earliest_price,omitempty"`
+	Members             []MemberUsage        `json:"members,omitempty"`
 
 	KStatus            KStatus `json:"k_status"`
 	K                  float64 `json:"k,omitempty"`

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeCycleShareBar } from './shareBar';
+import { computeCycleShareBar, formatAppliedWeights } from './shareBar';
 
 const EMPTY_TOKENS = {
   input: 0,
@@ -85,5 +85,31 @@ describe('computeCycleShareBar', () => {
     expect(res.hasData).toBe(false);
     expect(res.segments).toHaveLength(0);
     expect(res.basisNote).toContain('未知窗口');
+  });
+
+  it('uses quota_usd while preserving list usd on quota-weighted cycles', () => {
+    const res = computeCycleShareBar({
+      k_status: 'insufficient_samples',
+      k_sample_count: 2,
+      reported_usd: 25,
+      quota_usd: 45,
+      quota_weighted: true,
+      applied_weights: [{ model: 'gemini-4-carbon', weight: 3 }],
+      gap_usd: 0,
+      gap_share: 0,
+      members: [
+        { user_id: 'uA', nickname: 'Alice', tokens: EMPTY_TOKENS, usd: 10, quota_usd: 30, share: 0, event_count: 5 },
+        { user_id: 'uB', nickname: 'Bob', tokens: EMPTY_TOKENS, usd: 15, quota_usd: 15, share: 0, event_count: 5 },
+      ],
+    });
+
+    expect(res.segments).toHaveLength(2);
+    expect(res.segments[0].usd).toBe(10);
+    expect(res.segments[0].quotaUsd).toBe(30);
+    expect(res.segments[0].share).toBeCloseTo(2 / 3, 4);
+    expect(res.segments[1].usd).toBe(15);
+    expect(res.segments[1].quotaUsd).toBe(15);
+    expect(res.segments[1].share).toBeCloseTo(1 / 3, 4);
+    expect(formatAppliedWeights([{ model: 'gemini-4-carbon', weight: 3 }])).toBe('gemini-4-carbon 3×');
   });
 });

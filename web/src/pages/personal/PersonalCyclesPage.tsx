@@ -27,6 +27,7 @@ import {
 } from '../../utils/format';
 import { usePersonalOutlet } from './PersonalLayout';
 import { quotaPoolLabel } from '../../utils/quotaPool';
+import { formatAppliedWeights } from '../../utils/shareBar';
 
 const CYCLES_SCHEMA = {
   defaults: {
@@ -197,11 +198,24 @@ export default function PersonalCyclesPage() {
 
                       <div className="setting-row-divider action-row text-secondary tabular-nums" style={{ gap: '8px 24px' }}>
                         <span>
-                          本人折算美元：
+                          {cyc.quota_weighted ? '本人列表价美元：' : '本人折算美元：'}
                           <strong className="mono text-strong">
                             {formatUSD(cyc.reported_usd, true)}
                           </strong>
                         </span>
+                        {cyc.quota_weighted && cyc.quota_usd !== undefined && (
+                          <span
+                            title={`含模型额度权重（${formatAppliedWeights(cyc.applied_weights)}），统计覆盖率按额度等值计算`}
+                          >
+                            额度等值：
+                            <strong className="mono text-strong">
+                              {formatUSD(cyc.quota_usd, true)}
+                            </strong>
+                            <span className="text-caption">
+                              （{formatAppliedWeights(cyc.applied_weights)}，用于统计覆盖率）
+                            </span>
+                          </span>
+                        )}
                         <span>
                           本人总 Token：
                           <strong className="mono text-strong">

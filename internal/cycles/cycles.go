@@ -101,6 +101,7 @@ func Compute(in Input) Result {
 			rts = append(rts, &cycleRuntime{
 				wc:                  wc,
 				out:                 out,
+				appliedWeights:      make(map[string]float64),
 				memberUsage:         make(map[string]*usageBucket),
 				postExhaustionUsers: make(map[string]*usageBucket),
 				unpricedModels:      make(map[string]*modelBucket),
@@ -176,17 +177,33 @@ func Compute(in Input) Result {
 				chosen.postTokens = addTokens(chosen.postTokens, ev.Tokens)
 				chosen.postUSD += ev.price.USD
 				chosen.postCount++
-				addToUsageBucket(chosen.postExhaustionUsers, ev.userID, ev.AccountRef, ev.Tokens, ev.price.USD, ev.price.Priced)
+				addToUsageBucket(chosen.postExhaustionUsers, ev.userID, ev.AccountRef, ev.Tokens, ev.price.USD, ev.price.USD, ev.price.Priced)
 				continue
 			}
 
+			var priceScope pricing.Scope
+			if ev.price.Entry != nil {
+				priceScope = ev.price.Entry.Scope
+			}
+			quotaWeight, weighted := pricing.LookupQuotaWeight(qp, ev.Model, ev.evTS, priceScope)
+			evQuotaUSD := ev.price.USD * quotaWeight
+
 			chosen.out.Tokens = addTokens(chosen.out.Tokens, ev.Tokens)
 			chosen.out.ReportedUSD += ev.price.USD
+			chosen.quotaUSD += evQuotaUSD
 			chosen.out.EventCount++
+			if weighted && ev.price.Priced && ev.price.USD > 0 {
+				chosen.quotaWeighted = true
+				normModel := ev.price.NormalizedModel
+				if normModel == "" {
+					normModel = pricing.NormalizeModel(ev.Model)
+				}
+				chosen.appliedWeights[normModel] = quotaWeight
+			}
 			if ev.price.BeforeEarliest {
 				chosen.out.BeforeEarliestPrice = true
 			}
-			addToUsageBucket(chosen.memberUsage, ev.userID, ev.AccountRef, ev.Tokens, ev.price.USD, ev.price.Priced)
+			addToUsageBucket(chosen.memberUsage, ev.userID, ev.AccountRef, ev.Tokens, ev.price.USD, evQuotaUSD, ev.price.Priced)
 			if !ev.price.Priced {
 				addToModelBucket(chosen.unpricedModels, ev.groupID, ev.Model, ev.price.NormalizedModel, ev.Tokens, 0)
 			}
@@ -237,8 +254,13 @@ func Compute(in Input) Result {
 					Tokens:     rt.postTokens,
 					USD:        rt.postUSD,
 					EventCount: rt.postCount,
-					Members:    finalizeMemberUsage(rt.postExhaustionUsers, nickByUser, rt.postUSD, false),
+					Members:    finalizeMemberUsage(rt.postExhaustionUsers, nickByUser, rt.postUSD, false, false),
 				}
+			}
+			if rt.quotaWeighted {
+				rt.out.QuotaWeighted = true
+				rt.out.QuotaUSD = rt.quotaUSD
+				rt.out.AppliedWeights = finalizeAppliedWeights(rt.appliedWeights)
 			}
 			if mode == ModePool {
 				rt.out.SuspiciousIntervals = detectSuspiciousIntervals(rt, relHosts, nickByUser)
@@ -279,7 +301,7 @@ func Compute(in Input) Result {
 				if !rt.wc.unknownWindow && isEnded && rt.out.Complete && rt.wc.usedFraction >= KMinUsedFraction-1e-9 {
 					usedPct := rt.wc.usedFraction * 100.0
 					if usedPct > 0 {
-						samples = append(samples, rt.out.ReportedUSD/usedPct)
+						samples = append(samples, rt.quotaUSD/usedPct)
 					}
 				}
 			}
@@ -312,7 +334,7 @@ func Compute(in Input) Result {
 			for _, rt := range ep.cycles {
 				if mode == ModePersonal || rt.wc.unknownWindow {
 					rt.out.KStatus = KStatusUnavailable
-					rt.out.Members = finalizeMemberUsage(rt.memberUsage, nickByUser, 0, false)
+					rt.out.Members = finalizeMemberUsage(rt.memberUsage, nickByUser, 0, false, rt.quotaWeighted)
 					continue
 				}
 
@@ -322,7 +344,7 @@ func Compute(in Input) Result {
 					rt.out.K = kVal
 					expected := rt.out.UsedPercent * kVal
 					rt.out.ExpectedUSD = expected
-					rawGap := math.Max(0, expected-rt.out.ReportedUSD)
+					rawGap := math.Max(0, expected-rt.quotaUSD)
 					rt.out.RawGapUSD = rawGap
 					// cycles.md：G 小于应有用量的 10% 时视为噪声，显示为 0。
 					if expected > 0 && rawGap < GapNoiseRatio*expected-1e-12 {
@@ -337,8 +359,8 @@ func Compute(in Input) Result {
 					rt.out.GapUSD = 0
 				}
 
-				denom := rt.out.ReportedUSD + rt.out.GapUSD
-				rt.out.Members = finalizeMemberUsage(rt.memberUsage, nickByUser, denom, true)
+				denom := rt.quotaUSD + rt.out.GapUSD
+				rt.out.Members = finalizeMemberUsage(rt.memberUsage, nickByUser, denom, true, rt.quotaWeighted)
 				if denom > 0 {
 					rt.out.GapShare = rt.out.GapUSD / denom
 				}
@@ -356,7 +378,7 @@ func Compute(in Input) Result {
 				manualTier,
 				rt.out.PlanTier,
 				rt.out.UsedFraction,
-				rt.out.ReportedUSD,
+				rt.quotaUSD,
 			)
 			rt.out.QuotaTier = tid
 			rt.out.QuotaTierLabel = tlabel

@@ -99,7 +99,11 @@ export function QuotaValueSummary({ cycle, compact = false }: QuotaValueSummaryP
         <div className="quota-coverage-row">
           <span
             className={`status-pill ${covPillClass}`}
-            title={`统计覆盖率 = tokshare 统计计费成本 (${formatUSD(cycle.reported_usd, true)}) ÷ 参考已用 (${formatRefUSD(qv.used_usd)})`}
+            title={
+              cycle.quota_weighted && cycle.quota_usd !== undefined
+                ? `统计覆盖率 = 额度等值成本 (${formatUSD(cycle.quota_usd, true)}，列表价 ${formatUSD(cycle.reported_usd, true)}) ÷ 参考已用 (${formatRefUSD(qv.used_usd)})`
+                : `统计覆盖率 = tokshare 统计计费成本 (${formatUSD(cycle.reported_usd, true)}) ÷ 参考已用 (${formatRefUSD(qv.used_usd)})`
+            }
           >
             tokshare 统计到约 <strong className="mono">{formatCoveragePercent(qv.coverage_percent)}</strong> 的消耗
           </span>

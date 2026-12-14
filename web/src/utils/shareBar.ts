@@ -1,5 +1,15 @@
-import type { Cycle } from '../api/types';
+import type { AppliedQuotaWeight, Cycle } from '../api/types';
 import { getMemberColor } from './memberColors';
+
+export function formatAppliedWeights(weights?: AppliedQuotaWeight[]): string {
+  if (!weights || weights.length === 0) return '';
+  return weights
+    .map((w) => {
+      const wStr = Number.isInteger(w.weight) ? `${w.weight}×` : `${w.weight.toFixed(1)}×`;
+      return `${w.model} ${wStr}`;
+    })
+    .join('、');
+}
 
 export interface ShareBarSegment {
   key: string;
@@ -9,6 +19,7 @@ export interface ShareBarSegment {
   share: number; // 0..1
   widthPct: number; // 0..100
   usd: number;
+  quotaUsd?: number;
   color?: string;
 }
 
@@ -31,6 +42,9 @@ export function computeCycleShareBar(
     Cycle,
     | 'members'
     | 'reported_usd'
+    | 'quota_usd'
+    | 'quota_weighted'
+    | 'applied_weights'
     | 'gap_usd'
     | 'gap_share'
     | 'k_status'
@@ -55,17 +69,19 @@ export function computeCycleShareBar(
   const gapEstimated = cycle.k_status === 'calibrated';
   const rawGapShare = gapEstimated && cycle.gap_share > 0 ? Math.min(1, Math.max(0, cycle.gap_share)) : 0;
 
-  // 若 share 已由服务端提供则直接使用，否则按 reported_usd + gap_usd 回退计算
+  // 若 share 已由服务端提供则直接使用，否则按额度等值（未加权时为 reported_usd）+ gap_usd 回退计算
   const totalProvidedShare =
     members.reduce((sum, m) => sum + Math.max(0, m.share || 0), 0) + rawGapShare;
-  const fallbackDenom = (cycle.reported_usd || 0) + (gapEstimated ? Math.max(0, cycle.gap_usd || 0) : 0);
+  const reportedBase = cycle.quota_weighted && cycle.quota_usd !== undefined ? cycle.quota_usd : cycle.reported_usd || 0;
+  const fallbackDenom = reportedBase + (gapEstimated ? Math.max(0, cycle.gap_usd || 0) : 0);
 
   const segments: ShareBarSegment[] = [];
 
   for (const m of members) {
     let share = Math.max(0, m.share || 0);
+    const memberBase = cycle.quota_weighted && m.quota_usd !== undefined ? m.quota_usd : m.usd || 0;
     if (totalProvidedShare <= 0 && fallbackDenom > 0) {
-      share = Math.max(0, m.usd || 0) / fallbackDenom;
+      share = Math.max(0, memberBase) / fallbackDenom;
     }
     if (share <= 0) continue;
     segments.push({
@@ -76,6 +92,7 @@ export function computeCycleShareBar(
       share,
       widthPct: 0,
       usd: m.usd || 0,
+      quotaUsd: cycle.quota_weighted ? m.quota_usd : undefined,
       color: getMemberColor(m.user_id),
     });
   }

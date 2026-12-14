@@ -22,6 +22,7 @@ type normEvent struct {
 type usageBucket struct {
 	tokens        model.Tokens
 	usd           float64
+	quotaUSD      float64
 	eventCount    int64
 	unpricedCount int64
 	accounts      map[string]*AccountUsage
@@ -39,6 +40,9 @@ type modelBucket struct {
 type cycleRuntime struct {
 	wc                  *workCycle
 	out                 Cycle
+	quotaUSD            float64
+	quotaWeighted       bool
+	appliedWeights      map[string]float64
 	allEventTS          []int64
 	memberUsage         map[string]*usageBucket
 	postExhaustionUsers map[string]*usageBucket
@@ -98,14 +102,15 @@ func normalizeEvents(in Input, catalog *pricing.Catalog, hostByID map[string]Hos
 	return out
 }
 
-func addToUsageBucket(m map[string]*usageBucket, userID, accountKey string, tokens model.Tokens, usd float64, priced bool) {
+func addToUsageBucket(m map[string]*usageBucket, userID, accountKey string, tokens model.Tokens, listUSD, quotaUSD float64, priced bool) {
 	b := m[userID]
 	if b == nil {
 		b = &usageBucket{accounts: make(map[string]*AccountUsage)}
 		m[userID] = b
 	}
 	b.tokens = addTokens(b.tokens, tokens)
-	b.usd += usd
+	b.usd += listUSD
+	b.quotaUSD += quotaUSD
 	b.eventCount++
 	if !priced {
 		b.unpricedCount++
@@ -116,7 +121,8 @@ func addToUsageBucket(m map[string]*usageBucket, userID, accountKey string, toke
 		b.accounts[accountKey] = acc
 	}
 	acc.Tokens = addTokens(acc.Tokens, tokens)
-	acc.USD += usd
+	acc.USD += listUSD
+	acc.QuotaUSD += quotaUSD
 	acc.EventCount++
 	if !priced {
 		acc.UnpricedCount++
@@ -165,7 +171,21 @@ func finalizeModelBuckets(m map[string]*modelBucket) []ModelUsage {
 	return out
 }
 
-func finalizeMemberUsage(m map[string]*usageBucket, nickByUser map[string]string, denom float64, computeShare bool) []MemberUsage {
+func finalizeAppliedWeights(m map[string]float64) []AppliedQuotaWeight {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]AppliedQuotaWeight, 0, len(m))
+	for modelName, w := range m {
+		out = append(out, AppliedQuotaWeight{Model: modelName, Weight: w})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Model < out[j].Model
+	})
+	return out
+}
+
+func finalizeMemberUsage(m map[string]*usageBucket, nickByUser map[string]string, denom float64, computeShare, includeQuotaUSD bool) []MemberUsage {
 	if len(m) == 0 {
 		return nil
 	}
@@ -173,9 +193,20 @@ func finalizeMemberUsage(m map[string]*usageBucket, nickByUser map[string]string
 	for userID, b := range m {
 		accs := make([]AccountUsage, 0, len(b.accounts))
 		for _, a := range b.accounts {
-			accs = append(accs, *a)
+			cp := *a
+			if !includeQuotaUSD {
+				cp.QuotaUSD = 0
+			}
+			accs = append(accs, cp)
 		}
 		sort.SliceStable(accs, func(i, j int) bool {
+			ai, aj := accs[i].USD, accs[j].USD
+			if includeQuotaUSD {
+				ai, aj = accs[i].QuotaUSD, accs[j].QuotaUSD
+			}
+			if ai != aj {
+				return ai > aj
+			}
 			if accs[i].USD != accs[j].USD {
 				return accs[i].USD > accs[j].USD
 			}
@@ -186,17 +217,22 @@ func finalizeMemberUsage(m map[string]*usageBucket, nickByUser map[string]string
 		})
 		share := 0.0
 		if computeShare && denom > 0 {
-			share = b.usd / denom
+			share = b.quotaUSD / denom
 		}
 		nick := nickByUser[userID]
 		if nick == "" {
 			nick = userID
+		}
+		var quotaUSD float64
+		if includeQuotaUSD {
+			quotaUSD = b.quotaUSD
 		}
 		out = append(out, MemberUsage{
 			UserID:        userID,
 			Nickname:      nick,
 			Tokens:        b.tokens,
 			USD:           b.usd,
+			QuotaUSD:      quotaUSD,
 			Share:         share,
 			EventCount:    b.eventCount,
 			UnpricedCount: b.unpricedCount,
@@ -204,6 +240,13 @@ func finalizeMemberUsage(m map[string]*usageBucket, nickByUser map[string]string
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
+		ui, uj := out[i].USD, out[j].USD
+		if includeQuotaUSD {
+			ui, uj = out[i].QuotaUSD, out[j].QuotaUSD
+		}
+		if ui != uj {
+			return ui > uj
+		}
 		if out[i].USD != out[j].USD {
 			return out[i].USD > out[j].USD
 		}
@@ -548,7 +591,7 @@ func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]str
 			totalTokens = addTokens(totalTokens, ev.Tokens)
 			totalUSD += ev.price.USD
 			count++
-			addToUsageBucket(members, ev.userID, ev.AccountRef, ev.Tokens, ev.price.USD, ev.price.Priced)
+			addToUsageBucket(members, ev.userID, ev.AccountRef, ev.Tokens, ev.price.USD, ev.price.USD, ev.price.Priced)
 			if !ev.price.Priced {
 				addToModelBucket(unpriced, ev.groupID, ev.Model, ev.price.NormalizedModel, ev.Tokens, 0)
 			}
@@ -566,7 +609,7 @@ func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]str
 			ReportedUSD:     totalUSD,
 			Tokens:          totalTokens,
 			EventCount:      count,
-			Members:         finalizeMemberUsage(members, nickByUser, totalUSD, computeShare),
+			Members:         finalizeMemberUsage(members, nickByUser, totalUSD, computeShare, false),
 			UnpricedModels:  finalizeModelBuckets(unpriced),
 		})
 	}

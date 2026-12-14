@@ -543,7 +543,8 @@ function CycleDetailPanel({
                   <tr>
                     <th>成员</th>
                     <th className="right">份额</th>
-                    <th className="right">折算美元</th>
+                    {cycle.quota_weighted && <th className="right">额度等值</th>}
+                    <th className="right">{cycle.quota_weighted ? '列表价美元' : '折算美元'}</th>
                     <th className="right">总 Token</th>
                     <th className="right">事件</th>
                     <th className="right">未定价事件</th>
@@ -582,6 +583,9 @@ function CycleDetailPanel({
                             </div>
                           </td>
                           <td className="right text-strong">{formatShareRatio(m.share)}</td>
+                          {cycle.quota_weighted && (
+                            <td className="right">{formatUSD(m.quota_usd ?? m.usd, true)}</td>
+                          )}
                           <td className="right">{formatUSD(m.usd, true)}</td>
                           <td className="right">{formatTokens(tokensTotal(m.tokens))}</td>
                           <td className="right">{formatInt(m.event_count)}</td>
@@ -604,6 +608,9 @@ function CycleDetailPanel({
                                 />
                               </td>
                               <td className="right text-caption">账号明细</td>
+                              {cycle.quota_weighted && (
+                                <td className="right">{formatUSD(acc.quota_usd ?? acc.usd, true)}</td>
+                              )}
                               <td className="right">{formatUSD(acc.usd, true)}</td>
                               <td className="right">{formatTokens(tokensTotal(acc.tokens))}</td>
                               <td className="right">{formatInt(acc.event_count)}</td>
@@ -625,7 +632,10 @@ function CycleDetailPanel({
                         </div>
                       </td>
                       <td className="right text-strong">{formatShareRatio(cycle.gap_share)}</td>
-                      <td className="right">{formatUSD(cycle.gap_usd, true)}</td>
+                      {cycle.quota_weighted && (
+                        <td className="right">{formatUSD(cycle.gap_usd, true)}</td>
+                      )}
+                      <td className="right">{cycle.quota_weighted ? '—' : formatUSD(cycle.gap_usd, true)}</td>
                       <td className="right text-muted">—</td>
                       <td className="right text-muted">—</td>
                       <td className="right text-muted">—</td>
@@ -672,6 +682,12 @@ function CycleDetailPanel({
                         </div>
                       </div>
                       <div className="mobile-kv-grid">
+                        {cycle.quota_weighted && (
+                          <div>
+                            <span className="mobile-kv-label">额度等值:</span>
+                            <span className="mono">{formatUSD(m.quota_usd ?? m.usd, true)}</span>
+                          </div>
+                        )}
                         <div>
                           <span className="mobile-kv-label">Token:</span>
                           <span className="mono">{formatTokens(tokensTotal(m.tokens))}</span>

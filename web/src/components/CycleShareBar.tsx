@@ -1,6 +1,6 @@
 import type { Cycle } from '../api/types';
 import { formatPercent, formatShareRatio, formatUSD } from '../utils/format';
-import { computeCycleShareBar } from '../utils/shareBar';
+import { computeCycleShareBar, formatAppliedWeights } from '../utils/shareBar';
 
 interface CycleShareBarProps {
   cycle: Cycle;
@@ -22,6 +22,7 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
         : 'var(--official-bar-bg)';
 
   const shareBar = mode === 'pool' ? computeCycleShareBar(cycle) : null;
+  const weightedSummary = cycle.quota_weighted ? formatAppliedWeights(cycle.applied_weights) : '';
 
   return (
     <div className="cycle-bar-group">
@@ -74,7 +75,9 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
           <div className="cycle-bar-head">
             <span className="text-secondary text-strong">成员份额与未上报缺口</span>
             <span className="text-caption mono">
-              已上报 {formatUSD(cycle.reported_usd, true)}
+              {cycle.quota_weighted && cycle.quota_usd !== undefined
+                ? `列表价 ${formatUSD(cycle.reported_usd, true)} · 额度等值 ${formatUSD(cycle.quota_usd, true)}`
+                : `已上报 ${formatUSD(cycle.reported_usd, true)}`}
               {cycle.k_status === 'calibrated' && cycle.expected_usd !== undefined
                 ? ` · 应有约 ${formatUSD(cycle.expected_usd, true)}`
                 : ''}
@@ -89,7 +92,11 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
               shareBar.segments.map((seg) => (
                 <div
                   key={seg.key}
-                  title={`${seg.label}：${formatShareRatio(seg.share)}（${formatUSD(seg.usd, true)}）`}
+                  title={
+                    seg.kind === 'member' && seg.quotaUsd !== undefined
+                      ? `${seg.label}：${formatShareRatio(seg.share)}（额度等值 ${formatUSD(seg.quotaUsd, true)}，列表价 ${formatUSD(seg.usd, true)}）`
+                      : `${seg.label}：${formatShareRatio(seg.share)}（${formatUSD(seg.usd, true)}）`
+                  }
                   className={seg.kind === 'gap' ? 'gap-hatch' : undefined}
                   style={{
                     width: `${seg.widthPct}%`,
@@ -133,7 +140,7 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
           )}
 
           {/* Honest basis note */}
-          {shareBar.basisNote && (
+          {(shareBar.basisNote || cycle.quota_weighted) && (
             <div className="text-caption" style={{ marginTop: 8 }}>
               {shareBar.basisNote}
               {cycle.k_status === 'calibrated' && cycle.k ? (
@@ -142,6 +149,11 @@ export function CycleShareBar({ cycle, mode }: CycleShareBarProps) {
                   · K = ${cycle.k.toFixed(4)}/1%（近 {cycle.k_sample_count} 周期 P75）
                 </span>
               ) : null}
+              {cycle.quota_weighted && (
+                <div>
+                  本周期含高额度权重模型（{weightedSummary || '按内置额度倍率'}）：份额与 K 校准按额度等值计算，旁注金额仍为 API 列表价，两者可能不成比例。
+                </div>
+              )}
             </div>
           )}
         </div>

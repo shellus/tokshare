@@ -1352,6 +1352,7 @@
 字段枚举说明：
 - `status`：`active`、`ended`、`early_reset`、`conflict`（冲突时返回 `conflict_hint` 与 `conflict_observations`）。
 - `k_status`：`calibrated`、`insufficient_samples`、`unavailable`。
+- `quota_weighted` / `quota_usd` / `applied_weights`：仅当周期内实际命中了内置模型额度权重（如 `gemini-4-carbon` 3×）时返回。`reported_usd` 与成员 `usd` 始终保持 API 列表价口径；加权周期的 `quota_usd`（及成员/账号的 `quota_usd`）为按模型额度权重折算的额度等值美元，用于计算 `share`、`k`、`expected_usd`、`gap_usd` 与 `quota_value.coverage_ratio`。
 - `quota_value`：仅在账号具有确定档位且命中内置参考值表时返回，否则省略；`coverage_status` 取值为 `low`（`<80%`）、`normal`（`80%～100%`）、`over_100`（`>100%`）、`used_too_small`（官方已用 `<3%`，此时 `coverage_shown` 为 `false`）。
 - `incomplete_reasons`：`member_joined`、`share_started`、`share_stopped`、`quota_group_changed`、`rejected_events`、`unpriced_model`、`host_offline_unbackfilled`、`member_destroyed`、`conflict`。
 - 标注 `omitempty` 的可选字段在零值或为空时可能省略。
