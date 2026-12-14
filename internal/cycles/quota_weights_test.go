@@ -195,12 +195,12 @@ func TestGeminiQuotaWeightsKCalibrationAndGap(t *testing.T) {
 
 	now := ms(curStart.Add(2*time.Hour + 30*time.Minute))
 	res := Compute(Input{
-		Now:     now,
-		Mode:    ModePool,
-		Pricing: pricing.Default(),
-		Members: []Member{{UserID: "uA", Nickname: "Alice", JoinedAt: ms(base.Add(-24 * time.Hour))}},
-		Hosts:   []Host{{HostID: "hA", UserID: "uA", FirstSeen: ms(base.Add(-24 * time.Hour)), LastHeartbeat: now}},
-		Events:  evs,
+		Now:          now,
+		Mode:         ModePool,
+		Pricing:      pricing.Default(),
+		Members:      []Member{{UserID: "uA", Nickname: "Alice", JoinedAt: ms(base.Add(-24 * time.Hour))}},
+		Hosts:        []Host{{HostID: "hA", UserID: "uA", FirstSeen: ms(base.Add(-24 * time.Hour)), LastHeartbeat: now}},
+		Events:       evs,
 		Observations: obs,
 	})
 
