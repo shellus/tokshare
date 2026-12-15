@@ -118,7 +118,8 @@ func TestInferAndResolveQuotaTier(t *testing.T) {
 		wantOK   bool
 	}{
 		// Google / Antigravity
-		{model.ProviderGoogle, "Pro", "antigravity-pro", true},
+		{model.ProviderGoogle, "Pro", "", false}, // 裸 Pro 无法区分真实 Pro 与 Ultra 家庭组成员/App 上报
+		{model.ProviderGoogle, "pro", "", false},
 		{model.ProviderGoogle, "Google AI Pro", "antigravity-pro", true},
 		{model.ProviderGoogle, "google-ai-pro", "antigravity-pro", true},
 		{model.ProviderGoogle, "Google AI Ultra 5x", "antigravity-ultra-5x", true},

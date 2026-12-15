@@ -156,7 +156,8 @@ func LookupQuotaRef(tierID, quotaPool string) (QuotaRefEntry, bool) {
 }
 
 // InferQuotaTier 尝试从客户端观测到的 plan_tier 推断参考表中的档位 ID（含曾用名同义映射）。
-// 仅当观测值能唯一确定档位时才返回 true；例如 Google 的 "Google AI Ultra"、
+// 仅当观测值能唯一确定档位时才返回 true；例如 Google 的 "Google AI Ultra" 及裸 "Pro"
+// （Antigravity App 与家庭组成员账号均可能上报裸 "Pro"，无法区分真实 Pro 与 Ultra 家庭组）、
 // OpenAI 的 "pro"/"business"、Anthropic 的 "team" 无法区分具体子档位，绝不猜测。
 func InferQuotaTier(provider model.Provider, observedPlanTier string) (string, bool) {
 	norm := strings.ToLower(strings.TrimSpace(observedPlanTier))
@@ -170,7 +171,7 @@ func InferQuotaTier(provider model.Provider, observedPlanTier string) (string, b
 	switch provider {
 	case model.ProviderGoogle:
 		switch norm {
-		case "pro", "ai pro", "google ai pro", "google one ai pro", "antigravity pro":
+		case "ai pro", "google ai pro", "google one ai pro", "antigravity pro":
 			return "antigravity-pro", true
 		case "ultra 5x", "ai ultra 5x", "google ai ultra 5x", "google one ai ultra 5x", "antigravity ultra 5x":
 			return "antigravity-ultra-5x", true

@@ -18,6 +18,10 @@ func TestComputeQuotaValueBoundaries(t *testing.T) {
 		if tid != "" || qv != nil {
 			t.Fatalf("ambiguous Google AI Ultra should not guess tier, got tid=%q qv=%+v", tid, qv)
 		}
+		tid, _, _, qv = ComputeQuotaValue(model.ProviderGoogle, "gemini-weekly", "", "Pro", 0.50, 400)
+		if tid != "" || qv != nil {
+			t.Fatalf("ambiguous bare Google Pro (App/family member) should not guess tier, got tid=%q qv=%+v", tid, qv)
+		}
 		// 同理，OpenAI 仅观测到 "pro" / "business"、Anthropic 仅观测到 "team" 均不猜测
 		tid, _, _, qv = ComputeQuotaValue(model.ProviderOpenAI, "codex-weekly", "", "pro", 0.50, 100)
 		if tid != "" || qv != nil {
