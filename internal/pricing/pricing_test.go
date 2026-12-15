@@ -264,3 +264,22 @@ func TestSiteOverrideAndWildcardAndUnpriced(t *testing.T) {
 		t.Errorf("精确原始名应优先于归一名，got USD=%.4f want 6.0", exactRes.USD)
 	}
 }
+
+func TestCodexModelRates(t *testing.T) {
+	c := Default()
+	for _, tc := range []struct {
+		day, hour int
+		want      float64
+	}{{14, 0, .753}, {14, 1, 1.506}, {14, 4, .753}, {14, 6, 1.506}, {14, 10, .753}, {12, 6, .753}} {
+		at := time.Date(2026, 12, tc.day, tc.hour, 0, 0, 0, time.UTC).UnixMilli()
+		r := c.Calculate("deepseek-flash", at, model.Tokens{Input: 1000000, CacheRead: 1000000, Output: 1000000})
+		if !almostEqual(r.USD, tc.want, 1e-9) {
+			t.Errorf("%+v got %v", tc, r.USD)
+		}
+	}
+	for n, want := range map[int64]float64{272000: 2.176, 272001: 4.352016} {
+		if got := c.Calculate("gpt-6.3-astra", EffectiveDate(2026, 12, 15), model.Tokens{Input: n}).USD; !almostEqual(got, want, 1e-9) {
+			t.Errorf("%d got %v", n, got)
+		}
+	}
+}

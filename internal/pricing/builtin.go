@@ -12,7 +12,7 @@ const (
 	sourceGoogle    = "https://ai.google.dev/gemini-api/docs/pricing"
 )
 
-// BuiltinEntries 返回内置官方 API 列表价的拷贝（核实日期：2026-12-01）。
+// BuiltinEntries 返回内置官方 API 列表价的拷贝。
 func BuiltinEntries() []Entry {
 	out := make([]Entry, len(builtinEntries))
 	for i, e := range builtinEntries {
@@ -21,8 +21,15 @@ func BuiltinEntries() []Entry {
 	return out
 }
 
-// builtinEntries 均为 2026-12-01 从 Anthropic、OpenAI、Google 官方定价页核实的 Standard 列表价（USD / 1M tokens）。
+// builtinEntries 采用各厂商官方 Standard 列表价（USD / 1M tokens）。
 var builtinEntries = []Entry{
+	{
+		Model: "deepseek-flash", Provider: "deepseek", Scope: ScopeBuiltin,
+		EffectiveFrom: EffectiveDate(2026, time.December, 1),
+		Rates:         Rates{Input: 0.15, CacheRead: 0.003, Output: 0.60},
+		SourceURL:     "https://api-docs.deepseek.com/quick_start/pricing/",
+		Note:          "表列谷价。周一至周五 UTC 01–04、06–10 按双倍峰价估算，未扣除中国法定节假日。",
+	},
 	// =========================================================================
 	// Anthropic Claude API
 	// 来源: https://platform.claude.com/docs/en/about-claude/pricing
@@ -164,6 +171,16 @@ var builtinEntries = []Entry{
 	// 说明: GPT-5.6/6.x 的 30m/12h 缓存写对应 CacheWrite5m/CacheWrite1h；
 	//       长上下文阈值为 >272,000 input tokens。
 	// =========================================================================
+	{
+		Model: "gpt-6.3-astra", Provider: model.ProviderOpenAI, Scope: ScopeBuiltin,
+		EffectiveFrom: EffectiveDate(2026, time.December, 1),
+		Rates:         Rates{Input: 8.00, CacheRead: 0.40, CacheWrite5m: 10.00, CacheWrite1h: 20.00, Output: 40.00},
+		LongContext: &LongContextTier{
+			ThresholdTokens: 272_000,
+			Rates:           Rates{Input: 16.00, CacheRead: 0.80, CacheWrite5m: 20.00, CacheWrite1h: 40.00, Output: 60.00},
+		},
+		SourceURL: sourceOpenAI,
+	},
 	{
 		Model: "gpt-6.2-astra", Provider: model.ProviderOpenAI, Scope: ScopeBuiltin,
 		EffectiveFrom: EffectiveDate(2026, time.November, 1),

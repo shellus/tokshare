@@ -245,7 +245,7 @@ func (c *Catalog) Lookup(rawModel string, at int64) (entry *Entry, found bool, b
 		return nil, false, false
 	}
 	picked, before := pickCandidate(m.candidates, at)
-	cp := cloneEntry(picked)
+	cp := entryAt(picked, at)
 	return &cp, true, before
 }
 
@@ -268,7 +268,7 @@ func (c *Catalog) Calculate(rawModel string, at int64, tokens model.Tokens) Resu
 		}
 	}
 	picked, before := pickCandidate(m.candidates, at)
-	entry := cloneEntry(picked)
+	entry := entryAt(picked, at)
 
 	rates := entry.Rates
 	longCtx := false
@@ -343,6 +343,20 @@ func matchPattern(pattern, value string) bool {
 	}
 	ok, err := path.Match(pattern, value)
 	return err == nil && ok
+}
+
+func entryAt(picked Entry, at int64) Entry {
+	e := cloneEntry(picked)
+	if e.Scope == ScopeBuiltin && e.Model == "deepseek-flash" {
+		t := time.UnixMilli(at).UTC()
+		h := t.Hour()
+		if t.Weekday() >= time.Monday && t.Weekday() <= time.Friday && ((h >= 1 && h < 4) || (h >= 6 && h < 10)) {
+			e.Rates.Input *= 2
+			e.Rates.CacheRead *= 2
+			e.Rates.Output *= 2
+		}
+	}
+	return e
 }
 
 func cloneEntry(e Entry) Entry {
