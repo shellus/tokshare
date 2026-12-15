@@ -383,7 +383,7 @@ export const api = {
       { method: 'POST' },
     ),
   getSiteAdminPrices: () =>
-    request<{ prices: PriceRule[]; builtin: PricingEntry[] }>('/api/v1/site-admin/prices'),
+    request<{ prices: PriceRule[]; builtin: PricingEntry[]; unpriced: { model: string; events: number }[] }>('/api/v1/site-admin/prices'),
   createSiteAdminPrice: (payload: PriceRulePayload) =>
     request<PriceRule>('/api/v1/site-admin/prices', {
       method: 'POST',

@@ -534,6 +534,20 @@ func TestRework4And5RejectedEventsPerCycleIsolationAndHostFields(t *testing.T) {
 	if len(meRes.Cycles) != 2 || meRes.Cycles[0].KStatus != cycles.KStatusUnavailable || meRes.Cycles[0].GapUSD != 0 {
 		t.Fatalf("unexpected personal cycles result: %+v", meRes.Cycles)
 	}
+	if _, err := srv.db.Exec(`UPDATE events SET model='synthetic-missing' WHERE deleted=0`); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(t, srv, http.MethodGet, "/api/v1/site-admin/prices", nil, nil, adminCookies)
+	missing := mustDecode[struct {
+		Unpriced []struct {
+			Model  string
+			Events int
+		}
+	}](t, rec).Unpriced
+	if len(missing) != 1 || missing[0].Model != "synthetic-missing" || missing[0].Events < 1 {
+		t.Fatalf("missing prices: %+v", missing)
+	}
+
 }
 
 // TestRound3CycleCacheTimeExpiry 验证第三轮要求 2：

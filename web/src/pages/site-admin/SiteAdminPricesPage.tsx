@@ -56,6 +56,7 @@ export default function SiteAdminPricesPage() {
   );
 
   const [prices, setPrices] = useState<PriceRule[]>([]);
+  const [unpriced, setUnpriced] = useState<Awaited<ReturnType<typeof api.getSiteAdminPrices>>["unpriced"]>([]);
   const [builtin, setBuiltin] = useState<PricingEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -75,6 +76,7 @@ export default function SiteAdminPricesPage() {
       const res = await api.getSiteAdminPrices();
       setPrices(res.prices || []);
       setBuiltin(res.builtin || []);
+      setUnpriced(res.unpriced || []);
     } catch (err) {
       setError(err);
     } finally {
@@ -86,10 +88,10 @@ export default function SiteAdminPricesPage() {
     void load();
   }, [load]);
 
-  const openCreate = () => {
+  const openCreate = (model = '') => {
     setEditingId(null);
     const base = emptyPayload();
-    setForm(base);
+    setForm({ ...base, model_pattern: model });
     setEffectiveDateStr(toDateInputValue(base.effective_from));
     setModalOpen(true);
   };
@@ -223,7 +225,7 @@ export default function SiteAdminPricesPage() {
           </p>
         </div>
         <div className="action-row">
-          <Button leftSection={<Plus size={15} />} onClick={openCreate}>
+          <Button leftSection={<Plus size={15} />} onClick={() => openCreate()}>
             新增覆盖规则
           </Button>
           <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={() => void load()}>
@@ -231,6 +233,21 @@ export default function SiteAdminPricesPage() {
           </Button>
         </div>
       </div>
+
+      {unpriced.length > 0 && (
+        <div className="notice-bar info">
+          <strong>全站有 {unpriced.length} 种模型未定价</strong>
+          {unpriced.map(({ model, events }) => (
+            <div className="action-row" key={model}>
+              <span className="mono text-break">{model || '未知模型'}</span>
+              <span>{events.toLocaleString()} 条事件</span>
+              {model && !model.includes('*') && (
+                <Button size="xs" variant="light" onClick={() => openCreate(model)}>添加定价</Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {notice && (
         <div className={`notice-bar ${notice.kind === 'error' ? 'error' : 'info'}`}>
@@ -275,7 +292,7 @@ export default function SiteAdminPricesPage() {
             description="系统已内置全部官方列表价（可切换到「内置官方价」查看并一键创建覆盖）。"
             action={
               prices.length === 0 ? (
-                <Button leftSection={<Plus size={15} />} onClick={openCreate}>
+                <Button leftSection={<Plus size={15} />} onClick={() => openCreate()}>
                   新增覆盖规则
                 </Button>
               ) : undefined
@@ -446,6 +463,7 @@ export default function SiteAdminPricesPage() {
                 <div key={`${b.model}-${b.effective_from}-${idx}`} className="mobile-stack-item">
                   <div className="mobile-stack-head">
                     <span className="mono table-primary text-break">{b.model}</span>
+                    {b.note && <div className="table-meta">{b.note}</div>}
                     <Button variant="subtle" onClick={() => openOverrideFromBuiltin(b)}>覆盖</Button>
                   </div>
                   <div className="mobile-kv-grid">

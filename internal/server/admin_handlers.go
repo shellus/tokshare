@@ -401,14 +401,41 @@ func (s *Server) handleSiteAdminListPrices(w http.ResponseWriter, r *http.Reques
 	if !s.authSiteAdmin(w, r) {
 		return
 	}
-	_, overrides, err := s.pricingCatalog(r.Context())
+	cat, overrides, err := s.pricingCatalog(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "读取价格表失败")
 		return
 	}
+	rows, err := s.readDB.QueryContext(r.Context(), `SELECT model, COUNT(*), MAX(ts) FROM events WHERE deleted = 0 GROUP BY model ORDER BY COUNT(*) DESC, model`)
+	if err != nil {
+		writeError(w, 500, "internal_error", "读取未定价模型失败")
+		return
+	}
+	defer rows.Close()
+	type missingPrice struct {
+		Model  string `json:"model"`
+		Events int64  `json:"events"`
+	}
+	missing := []missingPrice{}
+	for rows.Next() {
+		var item missingPrice
+		var latest int64
+		if err := rows.Scan(&item.Model, &item.Events, &latest); err != nil {
+			writeError(w, 500, "internal_error", "读取未定价模型失败")
+			return
+		}
+		if _, found, _ := cat.Lookup(item.Model, latest); !found {
+			missing = append(missing, item)
+		}
+	}
+	if rows.Err() != nil {
+		writeError(w, 500, "internal_error", "读取未定价模型失败")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"prices":  overrides,
-		"builtin": pricing.Default().Entries(),
+		"prices":   overrides,
+		"builtin":  pricing.Default().Entries(),
+		"unpriced": missing,
 	})
 }
 

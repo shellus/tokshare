@@ -1479,7 +1479,7 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 
 ### `GET /api/v1/site-admin/prices`
 
-列出站点管理员自定义的覆盖价格规则列表（`prices`，含数据库 `id`，用于编辑/删除）以及内置官方列表价只读副本（`builtin`，结构同 `internal/pricing.Entry`）。
+列出站点管理员自定义的覆盖价格规则列表（`prices`，含数据库 `id`，用于编辑/删除）以及内置官方列表价只读副本（`builtin`，结构同 `internal/pricing.Entry`）。另返回 `unpriced` 数组，按全站未删除事件的原始模型名 `model` 汇总未匹配合并价格表的事件数 `events`，按数量降序排列。
 
 ### `POST /api/v1/site-admin/prices`
 
