@@ -897,7 +897,7 @@ func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, acco
 		}
 	}
 
-	// 若该 7d 观测本身已共享至拼车池（包含刚被上一步前移覆盖的池），继续前移同池同额度组内其他待定共享。
+	// 若该 7d 观测本身已共享至拼车池（包含刚被上一步前移覆盖的池），继续前移同池内其他待定共享。
 	pRows, err := tx.QueryContext(ctx, `
 		SELECT DISTINCT pool_id
 		FROM shares
@@ -930,23 +930,7 @@ func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, acco
 			WHERE s.pool_id = ?
 				AND s.start_resolved = 0
 				AND a.kind = 'login'
-				AND (
-					a.account_key = ?
-					OR EXISTS (
-						SELECT 1
-						FROM quota_group_accounts qga1
-						JOIN quota_groups qg ON qg.id = qga1.group_id
-						JOIN quota_group_accounts qga2 ON qga2.group_id = qga1.group_id
-						WHERE qg.pool_id = s.pool_id
-							AND qga1.account_key = ?
-							AND qga1.valid_from <= ?
-							AND (qga1.valid_to IS NULL OR ? < qga1.valid_to)
-							AND qga2.account_key = a.account_key
-							AND qga2.valid_from <= s.created_at
-							AND (qga2.valid_to IS NULL OR s.created_at < qga2.valid_to)
-					)
-				)
-		`, pid, accountKey, accountKey, effObsAt, effObsAt)
+		`, pid)
 		if err != nil {
 			return nil, err
 		}

@@ -51,8 +51,8 @@ function renderSummary(cycle: Cycle) {
 function makeCycle(partial: Partial<Cycle> = {}): Cycle {
   return {
     id: 'cyc-1',
-    quota_group_id: 'login|google|alice@example.invalid|',
-    quota_group_name: 'alice@example.invalid',
+    account_key: 'login|google|alice@example.invalid|',
+    account_label: 'alice@example.invalid',
     provider: 'google',
     quota_pool: 'gemini-weekly',
     starts_at: 1764000000000,

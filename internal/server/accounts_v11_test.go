@@ -365,7 +365,7 @@ func TestV11PoolMemberAndOwnerAuthAndLegacyPool(t *testing.T) {
 		t.Fatalf("create pool without nickname must return 400, got %d", rec.Code)
 	}
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{
-		"name": "TeamPool", "nickname": "OwnerNick",
+		"name": "TeamPool", "nickname": "OwnerNick", "provider": "google",
 	}, origin, ownerCookies)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create pool failed: %d %s", rec.Code, rec.Body.String())
@@ -421,7 +421,6 @@ func TestV11PoolMemberAndOwnerAuthAndLegacyPool(t *testing.T) {
 		"/api/v1/pools/" + created.ID + "/hosts",
 		"/api/v1/pools/" + created.ID + "/accounts",
 		"/api/v1/pools/" + created.ID + "/shares",
-		"/api/v1/pools/" + created.ID + "/quota-groups",
 		"/api/v1/pools/" + created.ID + "/cycles",
 		"/api/v1/stream?pool_id=" + created.ID,
 	}
@@ -443,8 +442,6 @@ func TestV11PoolMemberAndOwnerAuthAndLegacyPool(t *testing.T) {
 		{http.MethodPatch, "/api/v1/pools/" + created.ID + "/admin", map[string]string{"name": "Hack"}},
 		{http.MethodPost, "/api/v1/pools/" + created.ID + "/admin/rotate-key", nil},
 		{http.MethodDelete, "/api/v1/pools/" + created.ID + "/admin/members/" + bobSess.User.ID, nil},
-		{http.MethodPost, "/api/v1/pools/" + created.ID + "/admin/quota-groups/merge", map[string]any{"name": "g", "account_keys": []string{"a", "b"}}},
-		{http.MethodPost, "/api/v1/pools/" + created.ID + "/admin/quota-groups/qg_1/split", map[string]any{"account_key": "a"}},
 		{http.MethodDelete, "/api/v1/pools/" + created.ID + "/admin", map[string]bool{"confirm": true}},
 	}
 	for _, op := range adminOps {
@@ -525,7 +522,7 @@ func TestV11InviteLookupAndRateLimit(t *testing.T) {
 	_, bobCookies := registerHelper(t, srv, "inv_bob", "bob-pass-1234", "Bob", "198.51.100.2")
 
 	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{
-		"name": "InvitePool", "nickname": "Owner",
+		"name": "InvitePool", "nickname": "Owner", "provider": "google",
 	}, origin, ownerCookies)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create pool failed: %d", rec.Code)
@@ -544,8 +541,8 @@ func TestV11InviteLookupAndRateLimit(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
-	if len(raw) != 2 || raw["pool_name"] != "InvitePool" || raw["member_count"] != float64(1) {
-		t.Fatalf("unexpected invite payload (must only have pool_name & member_count): %v", raw)
+	if len(raw) != 5 || raw["pool_name"] != "InvitePool" || raw["provider"] != "google" || raw["member_count"] != float64(1) {
+		t.Fatalf("unexpected invite payload: %v", raw)
 	}
 
 	// Bob 加入后 member_count 变为 2。
@@ -756,7 +753,7 @@ func TestV11RegisterAndCreateCombinedRateLimit(t *testing.T) {
 	}
 	// 创建 1 个池（20/20）
 	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{
-		"name": "RLPool", "nickname": "U1",
+		"name": "RLPool", "nickname": "U1", "provider": "google",
 	}, map[string]string{
 		"RemoteAddr": "198.51.100.200:9000",
 		"Origin":     "http://tokshare.local",

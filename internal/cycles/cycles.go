@@ -31,13 +31,13 @@ func Compute(in Input) Result {
 	for _, h := range in.Hosts {
 		hostByID[h.HostID] = h
 	}
-	groupMeta := make(map[string]QuotaGroup, len(in.QuotaGroups))
-	for _, g := range in.QuotaGroups {
-		groupMeta[g.ID] = g
+	poolKeyID := in.PoolID
+	if poolKeyID == "" {
+		poolKeyID = "pool"
 	}
 
-	// 1. 归并观测 -> 各 (额度组, 额度池) 的周期。
-	merged := mergeObservations(in.Observations, in.GroupAssignments)
+	// 1. 归并观测 -> 拼车池模式按 (拼车池, 额度池)，个人模式按 (账号, 额度池)。
+	merged := mergeObservations(in.Observations, mode, poolKeyID)
 
 	runtimesByKey := make(map[poolKey][]*cycleRuntime, len(merged))
 	poolsByGroup := make(map[string][]string)
@@ -45,13 +45,11 @@ func Compute(in Input) Result {
 		poolsByGroup[key.groupID] = append(poolsByGroup[key.groupID], key.quotaPool)
 		rts := make([]*cycleRuntime, 0, len(wcs))
 		for _, wc := range wcs {
-			gName := wc.groupID
 			var gProv model.Provider
-			if gm, ok := groupMeta[wc.groupID]; ok {
-				if gm.Name != "" {
-					gName = gm.Name
-				}
-				gProv = gm.Provider
+			if mode != ModePersonal {
+				gProv = in.PoolProvider
+			} else if p := in.AccountProviders[wc.groupID]; p != "" {
+				gProv = model.Provider(p)
 			}
 			if gProv == "" && len(wc.obs) > 0 {
 				gProv = inferProviderFromAccountKey(wc.obs[0].AccountRef)
@@ -69,8 +67,6 @@ func Compute(in Input) Result {
 
 			out := Cycle{
 				ID:                   makeCycleID(wc),
-				QuotaGroupID:         wc.groupID,
-				QuotaGroupName:       gName,
 				Provider:             gProv,
 				QuotaPool:            wc.quotaPool,
 				PlanTier:             wc.planTier,
@@ -91,11 +87,19 @@ func Compute(in Input) Result {
 				LastObservedAt:       wc.lastObservedAt,
 				KStatus:              KStatusUnavailable,
 			}
+			if mode == ModePersonal {
+				out.AccountKey = wc.groupID
+				if lbl := in.AccountLabels[wc.groupID]; lbl != "" {
+					out.AccountLabel = lbl
+				} else {
+					out.AccountLabel = wc.groupID
+				}
+			}
 			if wc.unknownWindow {
 				out.UnknownWindowLabel = UnknownWindowLabel
 			}
 			if wc.conflict {
-				out.ConflictHint = "同一额度组内不同主机或账号持续超过 30 分钟给出不一致的重置时间，请检查额度组设置。"
+				out.ConflictHint = "拼车池内不同主机或账号持续超过 30 分钟给出不一致的重置时间，请检查共享账号是否共用同一份额度。"
 			}
 
 			rts = append(rts, &cycleRuntime{
@@ -116,7 +120,7 @@ func Compute(in Input) Result {
 	}
 
 	// 2. 校正并计价事件，按规则 7 归入周期（含额度耗尽后分离、未匹配模型汇总）。
-	events := normalizeEvents(in, catalog, hostByID, groupMeta)
+	events := normalizeEvents(in, catalog, hostByID, mode, poolKeyID)
 	globalUnmatched := make(map[string]*modelBucket)
 	eventGroups := make(map[string]bool)
 	type matchCacheKey struct {
@@ -237,16 +241,17 @@ func Compute(in Input) Result {
 	var allCycles []Cycle
 	var calibrations []KCalibration
 
+	isPersonal := mode == ModePersonal
 	for _, key := range keys {
 		rts := runtimesByKey[key]
 
 		for _, rt := range rts {
 			relHosts := relevantHostsForCycle(rt, in)
-			complete, reasons := evaluateCompleteness(rt, in, relHosts)
+			complete, reasons := evaluateCompleteness(rt, in, mode, relHosts)
 			rt.out.Complete = complete
 			rt.out.IncompleteReasons = reasons
-			rt.out.UnpricedModels = finalizeModelBuckets(rt.unpricedModels)
-			rt.out.UnmatchedModels = finalizeModelBuckets(rt.unmatchedModels)
+			rt.out.UnpricedModels = finalizeModelBuckets(rt.unpricedModels, isPersonal)
+			rt.out.UnmatchedModels = finalizeModelBuckets(rt.unmatchedModels, isPersonal)
 			if rt.postCount > 0 {
 				rt.out.PostExhaustion = &PostExhaustionUsage{
 					From:       rt.wc.exhaustedAt,
@@ -320,13 +325,12 @@ func Compute(in Input) Result {
 
 			if mode == ModePool {
 				cal := KCalibration{
-					QuotaGroupID: key.groupID,
-					QuotaPool:    key.quotaPool,
-					PlanTier:     ep.tier,
-					Status:       kStatus,
-					K:            kVal,
-					SampleCount:  totalSamples,
-					WindowSize:   len(windowSamples),
+					QuotaPool:   key.quotaPool,
+					PlanTier:    ep.tier,
+					Status:      kStatus,
+					K:           kVal,
+					SampleCount: totalSamples,
+					WindowSize:  len(windowSamples),
 				}
 				latestCal = &cal
 			}
@@ -371,11 +375,12 @@ func Compute(in Input) Result {
 			calibrations = append(calibrations, *latestCal)
 		}
 		for _, rt := range rts {
-			manualTier := resolveManualTierForCycle(rt, in)
-			tid, tlabel, tsrc, qv := ComputeQuotaValue(
+			manualTier, manualSrc := resolveManualTierForCycle(rt, in, mode)
+			tid, tlabel, tsrc, qv := computeQuotaValueWithSource(
 				rt.out.Provider,
 				rt.out.QuotaPool,
 				manualTier,
+				manualSrc,
 				rt.out.PlanTier,
 				rt.out.UsedFraction,
 				rt.quotaUSD,
@@ -399,21 +404,23 @@ func Compute(in Input) Result {
 		return allCycles[i].ID < allCycles[j].ID
 	})
 
-	// 4. 对没有任何观测/周期的额度组（或整个池无任何观测时）提供自然窗口。
+	// 4. 对没有任何观测/周期的账号（个人模式）或整个拼车池无任何观测时提供自然窗口。
 	var naturalWindows []NaturalWindow
-	noObsGroups := make([]string, 0)
-	for gid := range eventGroups {
-		if len(poolsByGroup[gid]) == 0 {
-			noObsGroups = append(noObsGroups, gid)
+	if isPersonal {
+		noObsGroups := make([]string, 0)
+		for gid := range eventGroups {
+			if len(poolsByGroup[gid]) == 0 {
+				noObsGroups = append(noObsGroups, gid)
+			}
 		}
-	}
-	sort.Strings(noObsGroups)
-	for _, gid := range noObsGroups {
-		gName := gid
-		if gm, ok := groupMeta[gid]; ok && gm.Name != "" {
-			gName = gm.Name
+		sort.Strings(noObsGroups)
+		for _, gid := range noObsGroups {
+			lbl := in.AccountLabels[gid]
+			if lbl == "" {
+				lbl = gid
+			}
+			naturalWindows = append(naturalWindows, buildNaturalWindows(in, events, nickByUser, gid, lbl)...)
 		}
-		naturalWindows = append(naturalWindows, buildNaturalWindows(in, events, nickByUser, gid, gName)...)
 	}
 	if len(allCycles) == 0 && len(naturalWindows) == 0 {
 		naturalWindows = buildNaturalWindows(in, events, nickByUser, "", "")
@@ -428,14 +435,22 @@ func Compute(in Input) Result {
 		GeneratedAt:     in.Now,
 		Cycles:          allCycles,
 		NaturalWindows:  naturalWindows,
-		UnmatchedModels: finalizeModelBuckets(globalUnmatched),
+		UnmatchedModels: finalizeModelBuckets(globalUnmatched, isPersonal),
 		Calibrations:    calibrations,
 		Caveats:         caveats,
 	}
 }
 
-// ComputeNaturalWindows 按需计算指定额度组（quotaGroupID 为空时计算全池）的自然窗口（今天、近 5 小时、近 7 天）。
-func ComputeNaturalWindows(in Input, quotaGroupID string) []NaturalWindow {
+// ComputeNaturalWindows 按需计算自然窗口（今天、近 5 小时、近 7 天）；个人模式可指定 accountKey 筛选。
+func ComputeNaturalWindows(in Input, accountKey string) []NaturalWindow {
+	mode := in.Mode
+	if mode == "" {
+		mode = ModePool
+	}
+	poolKeyID := in.PoolID
+	if poolKeyID == "" {
+		poolKeyID = "pool"
+	}
 	catalog := in.Pricing
 	if catalog == nil {
 		catalog = pricing.Default()
@@ -448,14 +463,15 @@ func ComputeNaturalWindows(in Input, quotaGroupID string) []NaturalWindow {
 	for _, h := range in.Hosts {
 		hostByID[h.HostID] = h
 	}
-	groupMeta := make(map[string]QuotaGroup, len(in.QuotaGroups))
-	for _, g := range in.QuotaGroups {
-		groupMeta[g.ID] = g
+	events := normalizeEvents(in, catalog, hostByID, mode, poolKeyID)
+	lbl := ""
+	if mode == ModePersonal && accountKey != "" {
+		lbl = in.AccountLabels[accountKey]
+		if lbl == "" {
+			lbl = accountKey
+		}
+	} else {
+		accountKey = ""
 	}
-	events := normalizeEvents(in, catalog, hostByID, groupMeta)
-	gName := quotaGroupID
-	if gm, ok := groupMeta[quotaGroupID]; ok && gm.Name != "" {
-		gName = gm.Name
-	}
-	return buildNaturalWindows(in, events, nickByUser, quotaGroupID, gName)
+	return buildNaturalWindows(in, events, nickByUser, accountKey, lbl)
 }

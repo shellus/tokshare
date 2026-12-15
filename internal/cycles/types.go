@@ -1,4 +1,4 @@
-// Package cycles 实现周期归并、额度组归属、份额、K 校准、缺口、可疑区间、覆盖完整性与自然窗口计算（纯函数）。
+// Package cycles 实现周期归并、份额、K 校准、缺口、可疑区间、覆盖完整性与自然窗口计算（纯函数）。
 // 不访问数据库，不读取系统时钟（当前时间由 Input.Now 传入）。
 package cycles
 
@@ -65,7 +65,7 @@ const (
 	FixedUnderreportCaveat = "若有人从始至终漏报固定比例，K 会被同比压低，未上报缺口 G 无法发现。"
 )
 
-// Mode 区分拼车池计算与个人空间计算。
+// Mode 区分拼车池计算与个人计算。
 type Mode string
 
 const (
@@ -105,15 +105,14 @@ const (
 type IncompleteReason string
 
 const (
-	IncompleteMemberJoined      IncompleteReason = "member_joined"
-	IncompleteShareStarted      IncompleteReason = "share_started"
-	IncompleteShareStopped      IncompleteReason = "share_stopped"
-	IncompleteQuotaGroupChanged IncompleteReason = "quota_group_changed"
-	IncompleteRejectedEvents    IncompleteReason = "rejected_events"
-	IncompleteUnpricedModel     IncompleteReason = "unpriced_model"
-	IncompleteHostOffline       IncompleteReason = "host_offline_unbackfilled"
-	IncompleteMemberDestroyed   IncompleteReason = "member_destroyed"
-	IncompleteConflict          IncompleteReason = "conflict"
+	IncompleteMemberJoined    IncompleteReason = "member_joined"
+	IncompleteShareStarted    IncompleteReason = "share_started"
+	IncompleteShareStopped    IncompleteReason = "share_stopped"
+	IncompleteRejectedEvents  IncompleteReason = "rejected_events"
+	IncompleteUnpricedModel   IncompleteReason = "unpriced_model"
+	IncompleteHostOffline     IncompleteReason = "host_offline_unbackfilled"
+	IncompleteMemberDestroyed IncompleteReason = "member_destroyed"
+	IncompleteConflict        IncompleteReason = "conflict"
 )
 
 // Member 表示池内成员。
@@ -141,7 +140,7 @@ type Host struct {
 	Backfilling   bool   `json:"backfilling,omitempty"`
 }
 
-// Share 表示个人空间将某账号在 [ValidFrom, ValidTo) 内共享给拼车池。ValidTo==0 表示仍在共享。
+// Share 表示用户将某账号在 [ValidFrom, ValidTo) 内共享给拼车池。ValidTo==0 表示仍在共享。
 type Share struct {
 	UserID     string `json:"user_id"`
 	AccountKey string `json:"account_key"`
@@ -149,30 +148,14 @@ type Share struct {
 	ValidTo    int64  `json:"valid_to,omitempty"`
 }
 
-// QuotaGroup 描述池管理员创建的额度组元数据。
-type QuotaGroup struct {
-	ID       string         `json:"id"`
-	Provider model.Provider `json:"provider,omitempty"`
-	Name     string         `json:"name"`
-}
-
-// GroupAssignment 描述账号在 [ValidFrom, ValidTo) 内归属的额度组。
-// ValidFrom==0 表示自最早历史生效；ValidTo==0 表示持续有效。
-type GroupAssignment struct {
-	GroupID    string `json:"group_id"`
-	AccountKey string `json:"account_key"`
-	ValidFrom  int64  `json:"valid_from"`
-	ValidTo    int64  `json:"valid_to,omitempty"`
-}
-
-// SharedEvent 是已通过 shares 过滤、附带归属主机与个人空间的统一事件。
+// SharedEvent 是已通过 shares 过滤、附带归属主机与用户的统一事件。
 type SharedEvent struct {
 	model.Event
 	UserID string `json:"user_id"`
 	HostID string `json:"host_id"`
 }
 
-// SharedObservation 是已通过 shares 过滤、附带归属主机与个人空间的配额观测。
+// SharedObservation 是已通过 shares 过滤、附带归属主机与用户的配额观测。
 type SharedObservation struct {
 	model.Observation
 	UserID string `json:"user_id"`
@@ -198,20 +181,25 @@ type PoolRule struct {
 
 // Input 是 Compute 的完整入参；所有时间均为 UTC 毫秒。
 type Input struct {
-	Now              int64               `json:"now"`
-	TodayStart       int64               `json:"today_start,omitempty"`
-	Mode             Mode                `json:"mode,omitempty"`
-	Pricing          *pricing.Catalog    `json:"-"`
-	PoolRules        []PoolRule          `json:"pool_rules,omitempty"`
-	Members          []Member            `json:"members,omitempty"`
-	Hosts            []Host              `json:"hosts,omitempty"`
-	Shares           []Share             `json:"shares,omitempty"`
-	QuotaGroups      []QuotaGroup        `json:"quota_groups,omitempty"`
-	GroupAssignments []GroupAssignment   `json:"group_assignments,omitempty"`
-	AccountTiers     map[string]string   `json:"account_tiers,omitempty"` // account_key -> 手动设置的参考档位 ID
-	Events           []SharedEvent       `json:"events,omitempty"`
-	Observations     []SharedObservation `json:"observations,omitempty"`
-	RejectedEvents   []RejectedEvent     `json:"rejected_events,omitempty"`
+	Now                int64               `json:"now"`
+	TodayStart         int64               `json:"today_start,omitempty"`
+	Mode               Mode                `json:"mode,omitempty"`
+	Pricing            *pricing.Catalog    `json:"-"`
+	PoolRules          []PoolRule          `json:"pool_rules,omitempty"`
+	PoolID             string              `json:"pool_id,omitempty"`
+	PoolName           string              `json:"pool_name,omitempty"`
+	PoolProvider       model.Provider      `json:"pool_provider,omitempty"`
+	PoolQuotaTier      string              `json:"pool_quota_tier,omitempty"`
+	Members            []Member            `json:"members,omitempty"`
+	Hosts              []Host              `json:"hosts,omitempty"`
+	Shares             []Share             `json:"shares,omitempty"`
+	AccountLabels      map[string]string   `json:"account_labels,omitempty"`       // ModePersonal: account_key -> label
+	AccountProviders   map[string]string   `json:"account_providers,omitempty"`    // ModePersonal: account_key -> provider
+	AccountTiers       map[string]string   `json:"account_tiers,omitempty"`        // ModePersonal: account_key -> 生效参考档位 ID（共享中取池档位，未共享取手动档位）
+	AccountTierSources map[string]string   `json:"account_tier_sources,omitempty"` // ModePersonal: account_key -> "pool" / "manual"
+	Events             []SharedEvent       `json:"events,omitempty"`
+	Observations       []SharedObservation `json:"observations,omitempty"`
+	RejectedEvents     []RejectedEvent     `json:"rejected_events,omitempty"`
 }
 
 // AccountUsage 表示某成员在单个账号上的用量明细（供周期页展开查看）。
@@ -249,7 +237,7 @@ type AppliedQuotaWeight struct {
 type ModelUsage struct {
 	Model           string       `json:"model"`
 	NormalizedModel string       `json:"normalized_model"`
-	QuotaGroupID    string       `json:"quota_group_id,omitempty"`
+	AccountKey      string       `json:"account_key,omitempty"`
 	Tokens          model.Tokens `json:"tokens"`
 	USD             float64      `json:"usd,omitempty"`
 	EventCount      int64        `json:"event_count"`
@@ -296,23 +284,22 @@ type SuspiciousInterval struct {
 	OfflineHosts []OfflineHostSummary `json:"offline_hosts,omitempty"`
 }
 
-// KCalibration 汇报每个 (额度组, 池) 当前档位的 K 校准结果。
+// KCalibration 汇报每个 (拼车池, 额度池) 当前档位的 K 校准结果。
 type KCalibration struct {
-	QuotaGroupID string  `json:"quota_group_id"`
-	QuotaPool    string  `json:"quota_pool"`
-	PlanTier     string  `json:"plan_tier,omitempty"`
-	Status       KStatus `json:"status"`
-	K            float64 `json:"k,omitempty"`
-	SampleCount  int     `json:"sample_count"`
-	WindowSize   int     `json:"window_size"`
+	QuotaPool   string  `json:"quota_pool"`
+	PlanTier    string  `json:"plan_tier,omitempty"`
+	Status      KStatus `json:"status"`
+	K           float64 `json:"k,omitempty"`
+	SampleCount int     `json:"sample_count"`
+	WindowSize  int     `json:"window_size"`
 }
 
 // QuotaValue 表示周期的社区实测 API 等值美元参考与 tokshare 统计覆盖率。
-// 仅在账号有确定档位且命中内置参考表时填充；无档位或无参考值时为 nil。
+// 仅在有确定档位且命中内置参考表时填充；无档位或无参考值时为 nil。
 type QuotaValue struct {
 	TierID          string                   `json:"tier_id"`
 	TierLabel       string                   `json:"tier_label"`
-	TierSource      string                   `json:"tier_source"` // "manual" / "auto"
+	TierSource      string                   `json:"tier_source"` // "pool" / "manual" / "auto"
 	TotalUSD        float64                  `json:"total_usd"`
 	UsedUSD         float64                  `json:"used_usd"`
 	RangeMinUSD     float64                  `json:"range_min_usd,omitempty"`
@@ -329,8 +316,8 @@ type QuotaValue struct {
 // Cycle 表示一个官方配额周期的完整计算结果。
 type Cycle struct {
 	ID                   string                `json:"id"`
-	QuotaGroupID         string                `json:"quota_group_id"`
-	QuotaGroupName       string                `json:"quota_group_name"`
+	AccountKey           string                `json:"account_key,omitempty"`
+	AccountLabel         string                `json:"account_label,omitempty"`
 	Provider             model.Provider        `json:"provider,omitempty"`
 	QuotaPool            string                `json:"quota_pool"`
 	PlanTier             string                `json:"plan_tier,omitempty"`
@@ -389,8 +376,8 @@ type NaturalWindow struct {
 	Label           string        `json:"label"`
 	Unofficial      bool          `json:"unofficial"`
 	UnofficialLabel string        `json:"unofficial_label"`
-	QuotaGroupID    string        `json:"quota_group_id,omitempty"`
-	QuotaGroupName  string        `json:"quota_group_name,omitempty"`
+	AccountKey      string        `json:"account_key,omitempty"`
+	AccountLabel    string        `json:"account_label,omitempty"`
 	StartsAt        int64         `json:"starts_at"`
 	EndsAt          int64         `json:"ends_at"`
 	ReportedUSD     float64       `json:"reported_usd"`
@@ -621,28 +608,4 @@ func clamp01(v float64) float64 {
 		return 1
 	}
 	return v
-}
-
-// ResolveQuotaGroup 按时刻查询账号所属额度组；未命中任何有效期记录时，账号自成一组（返回 accountKey）。
-func ResolveQuotaGroup(accountKey string, at int64, assignments []GroupAssignment) string {
-	var best *GroupAssignment
-	for i := range assignments {
-		a := &assignments[i]
-		if a.AccountKey != accountKey {
-			continue
-		}
-		if a.ValidFrom > 0 && at < a.ValidFrom {
-			continue
-		}
-		if a.ValidTo > 0 && at >= a.ValidTo {
-			continue
-		}
-		if best == nil || a.ValidFrom >= best.ValidFrom {
-			best = a
-		}
-	}
-	if best != nil && best.GroupID != "" {
-		return best.GroupID
-	}
-	return accountKey
 }

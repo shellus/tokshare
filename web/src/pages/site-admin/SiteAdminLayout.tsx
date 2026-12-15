@@ -120,7 +120,7 @@ export default function SiteAdminLayout() {
               <PasswordInput
                 size="md"
                 label="管理员密码"
-                description="与服务端 config.yaml 中的 admin.password 校验；站点管理与拼车池所有者是两个独立角色"
+                description="与服务端 config.yaml 中的 admin.password 校验；站点管理员与池管理员是两个独立角色"
                 placeholder="输入站点管理员密码"
                 value={password}
                 onChange={(e) => setPassword(e.currentTarget.value)}

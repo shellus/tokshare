@@ -3,7 +3,6 @@ import { ArrowRight } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { Cycle } from '../api/types';
 import type { AccountMetaMap } from '../utils/accountLabel';
-import { isAccountQuotaGroupId } from '../utils/accountLabel';
 import { formatPercent, formatRelativeTime } from '../utils/format';
 import { quotaPoolLabel } from '../utils/quotaPool';
 import { AccountDisplay, ProviderBadge } from './AccountDisplay';
@@ -13,6 +12,7 @@ interface ActiveCyclesQuotaStripProps {
   cycles: Cycle[];
   cyclesLink: string;
   accountMetaMap?: AccountMetaMap;
+  poolName?: string;
   mode: 'personal' | 'pool';
 }
 
@@ -23,6 +23,7 @@ export function ActiveCyclesQuotaStrip({
   cycles,
   cyclesLink,
   accountMetaMap,
+  poolName,
   mode,
 }: ActiveCyclesQuotaStripProps) {
   const now = Date.now();
@@ -44,7 +45,9 @@ export function ActiveCyclesQuotaStrip({
         <div>
           <h2 className="panel-title">当前活跃周期额度参考</h2>
           <span className="text-caption">
-            按账号套餐档位与社区实测 API 等值参考折算，悬停日期可查看来源
+            {mode === 'pool'
+              ? '按拼车池套餐档位与社区实测 API 等值参考折算，悬停日期可查看来源'
+              : '按账号套餐档位与社区实测 API 等值参考折算，悬停日期可查看来源'}
           </span>
         </div>
         <Button component={Link} to={cyclesLink} variant="default" rightSection={<ArrowRight size={14} />}>
@@ -61,18 +64,15 @@ export function ActiveCyclesQuotaStrip({
               : usedPct >= 80
                 ? 'var(--official-bar-warn)'
                 : 'var(--official-bar-bg)';
-          const isSingleAccount =
-            mode === 'personal' || isAccountQuotaGroupId(cyc.quota_group_id, accountMetaMap);
-
           return (
             <div key={cyc.id} className="active-cycle-card tabular-nums">
               <div className="active-cycle-card-head">
                 <div className="action-row" style={{ gap: 6 }}>
-                  {isSingleAccount ? (
+                  {mode === 'personal' && cyc.account_key ? (
                     <AccountDisplay
                       account={{
-                        account_key: cyc.quota_group_id,
-                        label: cyc.quota_group_name,
+                        account_key: cyc.account_key,
+                        label: cyc.account_label,
                         provider: cyc.provider,
                       }}
                       metaMap={accountMetaMap}
@@ -81,7 +81,7 @@ export function ActiveCyclesQuotaStrip({
                   ) : (
                     <>
                       {cyc.provider && <ProviderBadge provider={cyc.provider} />}
-                      <span className="table-primary">{cyc.quota_group_name}</span>
+                      <span className="table-primary">{poolName || quotaPoolLabel(cyc.quota_pool)}</span>
                     </>
                   )}
                 </div>

@@ -751,6 +751,7 @@ func apiCreatePool(t *testing.T, baseURL, ownerKey, name, nickname string) (id, 
 	apiDoJSON(t, http.MethodPost, baseURL+"/api/v1/pools", ownerKey, map[string]string{
 		"name":     name,
 		"nickname": nickname,
+		"provider": "google",
 	}, &resp)
 	return resp.ID, resp.Key
 }

@@ -14,6 +14,7 @@ import {
   formatRelativeTime,
   formatTokens,
   formatUsageCost,
+  providerLabel,
 } from '../../utils/format';
 import {
   buildAccountMetaMap,
@@ -110,12 +111,36 @@ export default function PersonalSharesPage() {
     return map;
   }, [accounts]);
 
-  const selectedAccount = shareAccountId ? accountById[shareAccountId] ?? null : null;
   const selectedPool = activePools.find((p) => p.pool_id === sharePoolId) ?? null;
+
+  const eligibleAccounts = useMemo(() => {
+    const poolProvider = selectedPool?.provider || '';
+    return accounts.filter((a) => {
+      if (a.kind !== 'login') return false;
+      if (poolProvider && a.provider !== poolProvider) return false;
+      return true;
+    });
+  }, [accounts, selectedPool]);
+
+  useEffect(() => {
+    setShareAccountId((prev) => {
+      if (prev && eligibleAccounts.some((a) => String(a.id) === prev)) {
+        return prev;
+      }
+      return eligibleAccounts[0] ? String(eligibleAccounts[0].id) : '';
+    });
+  }, [eligibleAccounts]);
+
+  const selectedAccount = shareAccountId ? accountById[shareAccountId] ?? null : null;
 
   const isAlreadySharedToSelectedPool = useMemo(() => {
     if (!selectedAccount || !sharePoolId) return false;
     return selectedAccount.active_shares.some((s) => s.pool_id === sharePoolId);
+  }, [selectedAccount, sharePoolId]);
+
+  const sharedToOtherPool = useMemo(() => {
+    if (!selectedAccount || !sharePoolId) return null;
+    return selectedAccount.active_shares.find((s) => s.pool_id !== sharePoolId) ?? null;
   }, [selectedAccount, sharePoolId]);
 
   const shareWarning = useMemo(
@@ -170,7 +195,7 @@ export default function PersonalSharesPage() {
         <div>
           <h1 className="page-title">账号共享</h1>
           <p className="page-subtitle">
-            按账号自主开关共享给指定拼车池；请核对厂商、账号类型、客户端与额度池后再共享。登录账号起点自动前移至当前 7 天周期起点，停止共享后历史保留。
+            按账号自主开关共享给指定拼车池；仅接受与拼车池同厂商的登录账号，一个账号同一时间最多共享给一个拼车池。起点自动前移至当前 7 天周期起点，停止共享后历史保留。
           </p>
         </div>
         <div className="action-row">
@@ -234,22 +259,33 @@ export default function PersonalSharesPage() {
                   <div className="form-row">
                     <Select
                       label="目标拼车池"
-                      data={activePools.map((p) => ({ value: p.pool_id, label: p.pool_name }))}
+                      data={activePools.map((p) => ({
+                        value: p.pool_id,
+                        label: p.provider
+                          ? `${p.pool_name}（${providerLabel(p.provider)}）`
+                          : p.pool_name,
+                      }))}
                       value={sharePoolId}
                       onChange={(v) => setSharePoolId(v ?? '')}
-                      style={{ width: 220, maxWidth: '100%' }}
+                      style={{ width: 240, maxWidth: '100%' }}
                       allowDeselect={false}
                     />
                     <Select
-                      label="要共享的账号"
-                      data={accounts.map((a) => ({
+                      label="要共享的登录账号"
+                      placeholder={
+                        selectedPool?.provider
+                          ? `暂无可用的 ${providerLabel(selectedPool.provider)} 登录账号`
+                          : '暂无可用登录账号'
+                      }
+                      data={eligibleAccounts.map((a) => ({
                         value: String(a.id),
                         label: formatAccountDisplay(a, accountMetaMap),
                       }))}
-                      value={shareAccountId}
+                      value={shareAccountId || null}
                       onChange={(v) => setShareAccountId(v ?? '')}
                       style={{ flex: 1, minWidth: 260, maxWidth: '100%' }}
                       allowDeselect={false}
+                      disabled={eligibleAccounts.length === 0}
                       searchable
                       renderOption={({ option }) => {
                         const acc = accountById[option.value];
@@ -270,16 +306,32 @@ export default function PersonalSharesPage() {
                     <Button
                       type="submit"
                       loading={shareBusy}
-                      disabled={isAlreadySharedToSelectedPool}
-                      color={selectedAccount?.kind === 'api' ? 'orange' : undefined}
+                      disabled={
+                        !selectedAccount ||
+                        isAlreadySharedToSelectedPool ||
+                        Boolean(sharedToOtherPool)
+                      }
                     >
                       {isAlreadySharedToSelectedPool
                         ? '已共享到此池'
-                        : selectedAccount?.kind === 'api'
-                          ? '仍要共享此 API 账号'
+                        : sharedToOtherPool
+                          ? '已共享到其他池'
                           : '开始共享'}
                     </Button>
                   </div>
+
+                  {eligibleAccounts.length === 0 && selectedPool && (
+                    <div className="notice-bar warn">
+                      当前没有可共享给「{selectedPool.pool_name}」的{' '}
+                      {selectedPool.provider ? providerLabel(selectedPool.provider) : ''} 登录账号（API KEY 账号和其他厂商账号不能共享进此拼车池）。
+                    </div>
+                  )}
+
+                  {sharedToOtherPool && (
+                    <div className="notice-bar warn">
+                      该账号当前已共享给「{sharedToOtherPool.pool_name}」。一个账号同一时间最多共享给一个拼车池，请先停止原共享后再共享到新池。
+                    </div>
+                  )}
 
                   {selectedAccount && (
                     <div

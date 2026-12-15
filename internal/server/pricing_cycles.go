@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -203,39 +202,6 @@ func (c builtinCycleCalculator) computePoolCyclesWithCatalog(in CycleInput, cat 
 		})
 	}
 
-	qGroups := make([]cycles.QuotaGroup, 0, len(in.QuotaGroups))
-	gAssigns := make([]cycles.GroupAssignment, 0)
-	for _, g := range in.QuotaGroups {
-		if g.IsDefault {
-			// 默认单账号额度组由 cycles.ResolveQuotaGroup 自动以 accountKey 作为组 ID。
-			if len(g.Accounts) == 1 {
-				qGroups = append(qGroups, cycles.QuotaGroup{
-					ID:       g.Accounts[0].AccountKey,
-					Provider: model.Provider(g.Provider),
-					Name:     g.Name,
-				})
-			}
-			continue
-		}
-		qGroups = append(qGroups, cycles.QuotaGroup{
-			ID:       g.ID,
-			Provider: model.Provider(g.Provider),
-			Name:     g.Name,
-		})
-		for _, a := range g.Accounts {
-			var vt int64
-			if a.ValidTo != nil {
-				vt = *a.ValidTo
-			}
-			gAssigns = append(gAssigns, cycles.GroupAssignment{
-				GroupID:    g.ID,
-				AccountKey: a.AccountKey,
-				ValidFrom:  a.ValidFrom,
-				ValidTo:    vt,
-			})
-		}
-	}
-
 	events := make([]cycles.SharedEvent, 0, len(in.Events))
 	for _, ev := range in.Events {
 		events = append(events, cycles.SharedEvent{
@@ -289,19 +255,20 @@ func (c builtinCycleCalculator) computePoolCyclesWithCatalog(in CycleInput, cat 
 	}
 
 	return cycles.Compute(cycles.Input{
-		Now:              now,
-		TodayStart:       todayStartForTZ(now, tzOffsetMin),
-		Mode:             cycles.ModePool,
-		Pricing:          cat,
-		Members:          members,
-		Hosts:            hosts,
-		Shares:           shares,
-		QuotaGroups:      qGroups,
-		GroupAssignments: gAssigns,
-		AccountTiers:     in.AccountTiers,
-		Events:           events,
-		Observations:     obs,
-		RejectedEvents:   rejEvents,
+		Now:            now,
+		TodayStart:     todayStartForTZ(now, tzOffsetMin),
+		Mode:           cycles.ModePool,
+		Pricing:        cat,
+		PoolID:         in.PoolID,
+		PoolName:       in.PoolName,
+		PoolProvider:   model.Provider(in.PoolProvider),
+		PoolQuotaTier:  in.PoolQuotaTier,
+		Members:        members,
+		Hosts:          hosts,
+		Shares:         shares,
+		Events:         events,
+		Observations:   obs,
+		RejectedEvents: rejEvents,
 	})
 }
 
@@ -333,16 +300,18 @@ func (c builtinCycleCalculator) computePersonalCyclesWithCatalog(in PersonalCycl
 		})
 	}
 
-	qGroups := make([]cycles.QuotaGroup, 0, len(in.Accounts))
+	accountLabels := make(map[string]string, len(in.Accounts))
+	accountProviders := make(map[string]string, len(in.Accounts))
 	accountTiers := make(map[string]string)
+	accountTierSources := make(map[string]string)
 	for _, a := range in.Accounts {
-		qGroups = append(qGroups, cycles.QuotaGroup{
-			ID:       a.Key,
-			Provider: model.Provider(a.Provider),
-			Name:     a.Label,
-		})
+		accountLabels[a.Key] = a.Label
+		accountProviders[a.Key] = a.Provider
 		if a.QuotaTier != "" {
 			accountTiers[a.Key] = a.QuotaTier
+			if a.QuotaTierSource != "" {
+				accountTierSources[a.Key] = a.QuotaTierSource
+			}
 		}
 	}
 
@@ -399,17 +368,19 @@ func (c builtinCycleCalculator) computePersonalCyclesWithCatalog(in PersonalCycl
 	}
 
 	return cycles.Compute(cycles.Input{
-		Now:            now,
-		TodayStart:     todayStartForTZ(now, tzOffsetMin),
-		Mode:           cycles.ModePersonal,
-		Pricing:        cat,
-		Members:        []cycles.Member{{UserID: in.UserID, Nickname: in.UserName}},
-		Hosts:          hosts,
-		QuotaGroups:    qGroups,
-		AccountTiers:   accountTiers,
-		Events:         events,
-		Observations:   obs,
-		RejectedEvents: rejEvents,
+		Now:                now,
+		TodayStart:         todayStartForTZ(now, tzOffsetMin),
+		Mode:               cycles.ModePersonal,
+		Pricing:            cat,
+		Members:            []cycles.Member{{UserID: in.UserID, Nickname: in.UserName}},
+		Hosts:              hosts,
+		AccountLabels:      accountLabels,
+		AccountProviders:   accountProviders,
+		AccountTiers:       accountTiers,
+		AccountTierSources: accountTierSources,
+		Events:             events,
+		Observations:       obs,
+		RejectedEvents:     rejEvents,
 	})
 }
 
@@ -418,11 +389,10 @@ func todayStartForTZ(nowMs int64, tzOffsetMin int) int64 {
 }
 
 // filterCyclesResult 在完整历史 K 校准计算后按接口参数筛选输出，不截断历史样本。
-func filterCyclesResult(res cycles.Result, from, to int64, groupID, quotaPool string) cycles.Result {
-	if from <= 0 && to <= 0 && groupID == "" && quotaPool == "" {
+func filterCyclesResult(res cycles.Result, from, to int64, accountKey, quotaPool string) cycles.Result {
+	if from <= 0 && to <= 0 && accountKey == "" && quotaPool == "" {
 		return res
 	}
-	normGroup := strings.TrimPrefix(groupID, "default:")
 
 	out := cycles.Result{
 		GeneratedAt:     res.GeneratedAt,
@@ -432,7 +402,7 @@ func filterCyclesResult(res cycles.Result, from, to int64, groupID, quotaPool st
 		Caveats:         res.Caveats,
 	}
 	for _, c := range res.Cycles {
-		if normGroup != "" && c.QuotaGroupID != normGroup && c.QuotaGroupID != groupID {
+		if accountKey != "" && c.AccountKey != accountKey {
 			continue
 		}
 		if quotaPool != "" && c.QuotaPool != quotaPool {
@@ -447,7 +417,7 @@ func filterCyclesResult(res cycles.Result, from, to int64, groupID, quotaPool st
 		out.Cycles = append(out.Cycles, c)
 	}
 	for _, nw := range res.NaturalWindows {
-		if normGroup != "" && nw.QuotaGroupID != "" && nw.QuotaGroupID != normGroup && nw.QuotaGroupID != groupID {
+		if accountKey != "" && nw.AccountKey != "" && nw.AccountKey != accountKey {
 			continue
 		}
 		if from > 0 && nw.EndsAt <= from {
@@ -459,9 +429,6 @@ func filterCyclesResult(res cycles.Result, from, to int64, groupID, quotaPool st
 		out.NaturalWindows = append(out.NaturalWindows, nw)
 	}
 	for _, cal := range res.Calibrations {
-		if normGroup != "" && cal.QuotaGroupID != normGroup && cal.QuotaGroupID != groupID {
-			continue
-		}
 		if quotaPool != "" && cal.QuotaPool != quotaPool {
 			continue
 		}

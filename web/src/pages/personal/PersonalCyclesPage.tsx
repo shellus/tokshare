@@ -98,7 +98,7 @@ export default function PersonalCyclesPage() {
         <div>
           <h1 className="page-title">个人配额周期</h1>
           <p className="page-subtitle">
-            个人空间周期展示官方已用百分比与本人用量，不计算多人份额与未上报缺口。
+            展示本人各账号的官方已用百分比与用量，不计算多人份额与未上报缺口。
           </p>
         </div>
         <div className="action-row">
@@ -146,8 +146,8 @@ export default function PersonalCyclesPage() {
                       <div className="action-row">
                         <AccountDisplay
                           account={{
-                            account_key: cyc.quota_group_id,
-                            label: cyc.quota_group_name,
+                            account_key: cyc.account_key,
+                            label: cyc.account_label,
                             provider: cyc.provider,
                           }}
                           metaMap={accountMetaMap}
@@ -311,18 +311,18 @@ export default function PersonalCyclesPage() {
                       </thead>
                       <tbody>
                         {cyclesData.natural_windows.map((w, idx) => (
-                          <tr key={`${w.quota_group_id || 'all'}-${w.kind}-${idx}`}>
+                          <tr key={`${w.account_key || 'all'}-${w.kind}-${idx}`}>
                             <td>
-                              {w.quota_group_id ? (
+                              {w.account_key ? (
                                 <AccountDisplay
                                   account={{
-                                    account_key: w.quota_group_id,
-                                    label: w.quota_group_name,
+                                    account_key: w.account_key,
+                                    label: w.account_label,
                                   }}
                                   metaMap={accountMetaMap}
                                 />
                               ) : (
-                                <span className="table-primary">{w.quota_group_name || '全部'}</span>
+                                <span className="table-primary">{w.account_label || '全部'}</span>
                               )}
                             </td>
                             <td>
@@ -346,18 +346,18 @@ export default function PersonalCyclesPage() {
                   <div className="mobile-only-cards" style={{ padding: 12 }}>
                     <div className="mobile-stack-list tabular-nums">
                       {cyclesData.natural_windows.map((w, idx) => (
-                        <div key={`${w.quota_group_id || 'all'}-${w.kind}-${idx}`} className="mobile-stack-item">
+                        <div key={`${w.account_key || 'all'}-${w.kind}-${idx}`} className="mobile-stack-item">
                           <div className="mobile-stack-head">
-                            {w.quota_group_id ? (
+                            {w.account_key ? (
                               <AccountDisplay
                                 account={{
-                                  account_key: w.quota_group_id,
-                                  label: w.quota_group_name,
+                                  account_key: w.account_key,
+                                  label: w.account_label,
                                 }}
                                 metaMap={accountMetaMap}
                               />
                             ) : (
-                              <span className="table-primary text-break">{w.quota_group_name || '全部'}</span>
+                              <span className="table-primary text-break">{w.account_label || '全部'}</span>
                             )}
                             <span className="status-pill neutral">{w.label} · 非官方周期</span>
                           </div>

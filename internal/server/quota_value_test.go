@@ -294,7 +294,14 @@ func TestAccountQuotaTierPermissionsValidationAndPoolIsolation(t *testing.T) {
 		},
 	})
 
-	// 7. 拼车池视角（Bob 读取 SharedPool）：能看到 sharedUltra 的档位与周期参考值，绝看不到 privateGoogle
+	// 7. 池管理员在 SharedPool 上设置 Ultra 20x 档位；拼车池视角（Bob）能看到池档位与周期参考值，绝看不到 privateGoogle
+	rec = doReq(t, srv, http.MethodPatch, "/api/v1/pools/"+poolSharedID+"/admin",
+		map[string]any{"quota_tier": "antigravity-ultra-20x"},
+		map[string]string{"Authorization": "Bearer " + aliceKey}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch pool quota_tier: %d %s", rec.Code, rec.Body.String())
+	}
+
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+poolSharedID+"/accounts", nil,
 		map[string]string{"Authorization": "Bearer " + bobKey}, nil)
 	if rec.Code != http.StatusOK {
@@ -315,7 +322,7 @@ func TestAccountQuotaTierPermissionsValidationAndPoolIsolation(t *testing.T) {
 		poolAccs.Accounts[0].AccountKey != sharedUltra.Key ||
 		poolAccs.Accounts[0].QuotaTier != "antigravity-ultra-20x" ||
 		poolAccs.Accounts[0].EffectiveQuotaTier != "antigravity-ultra-20x" ||
-		poolAccs.Accounts[0].QuotaTierSource != "manual" {
+		poolAccs.Accounts[0].QuotaTierSource != "pool" {
 		t.Fatalf("unexpected pool accounts: %+v", poolAccs.Accounts)
 	}
 
@@ -330,8 +337,8 @@ func TestAccountQuotaTierPermissionsValidationAndPoolIsolation(t *testing.T) {
 		t.Fatalf("expected 1 pool cycle, got %d", len(afterCycles.Cycles))
 	}
 	c := afterCycles.Cycles[0]
-	if c.QuotaTier != "antigravity-ultra-20x" || c.QuotaValue == nil {
-		t.Fatalf("expected Ultra 20x QuotaValue in pool cycle, got %+v", c)
+	if c.QuotaTier != "antigravity-ultra-20x" || c.QuotaTierSource != "pool" || c.QuotaValue == nil {
+		t.Fatalf("expected Ultra 20x pool QuotaValue in pool cycle, got %+v", c)
 	}
 	if math.Abs(c.QuotaValue.TotalUSD-2400) > 1e-6 || math.Abs(c.QuotaValue.UsedUSD-600) > 1e-6 {
 		t.Fatalf("expected $600/$2400, got $%.2f/$%.2f", c.QuotaValue.UsedUSD, c.QuotaValue.TotalUSD)
@@ -340,27 +347,27 @@ func TestAccountQuotaTierPermissionsValidationAndPoolIsolation(t *testing.T) {
 		t.Fatalf("expected ~20%% low coverage, got %+v", c.QuotaValue)
 	}
 
-	// OtherPool 未共享任何账号：AccountTiers 必须为空
-	otherIn, err := srv.PoolReader().LoadCycleInput(context.Background(), poolOtherID, 0, 0, "", "", now, nil, nil)
+	// OtherPool 未设置档位：PoolQuotaTier 必须为空
+	otherIn, err := srv.PoolReader().LoadCycleInput(context.Background(), poolOtherID, 0, 0, "", now, nil, nil)
 	if err != nil {
 		t.Fatalf("LoadCycleInput OtherPool: %v", err)
 	}
-	if len(otherIn.AccountTiers) != 0 {
-		t.Fatalf("OtherPool should have 0 AccountTiers, got %+v", otherIn.AccountTiers)
+	if otherIn.PoolQuotaTier != "" {
+		t.Fatalf("OtherPool should have empty PoolQuotaTier, got %q", otherIn.PoolQuotaTier)
 	}
 
-	// 9. Alice 可清空档位回到未设置，池周期随之不显示美元参考值
-	rec = doReq(t, srv, http.MethodPatch, "/api/v1/me/accounts/"+ultraIDStr,
+	// 9. 池管理员可清空池档位回到未设置，池周期随之不显示美元参考值
+	rec = doReq(t, srv, http.MethodPatch, "/api/v1/pools/"+poolSharedID+"/admin",
 		map[string]any{"quota_tier": ""},
 		map[string]string{"Authorization": "Bearer " + aliceKey}, nil)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("clear quota_tier failed: %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("clear pool quota_tier failed: %d %s", rec.Code, rec.Body.String())
 	}
 	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+poolSharedID+"/cycles", nil,
 		map[string]string{"Authorization": "Bearer " + bobKey}, nil)
 	cleared := mustDecode[cycles.Result](t, rec)
 	if len(cleared.Cycles) != 1 || cleared.Cycles[0].QuotaValue != nil {
-		t.Fatalf("expected nil QuotaValue after clearing tier, got %+v", cleared.Cycles)
+		t.Fatalf("expected nil QuotaValue after clearing pool tier, got %+v", cleared.Cycles)
 	}
 }
 

@@ -416,23 +416,7 @@ export function formatAccountDisplay(
 }
 
 /**
- * 判断一个额度组 ID 是否对应单账号默认额度组（而非管理员手动合并的命名额度组）。
- */
-export function isAccountQuotaGroupId(
-  quotaGroupId: string | undefined | null,
-  metaMap?: AccountMetaMap,
-): boolean {
-  const raw = (quotaGroupId || '').trim();
-  if (!raw) return false;
-  if (raw.startsWith('default:') || raw.startsWith('login|') || raw.startsWith('api|')) {
-    return true;
-  }
-  return Boolean(metaMap && metaMap[raw]);
-}
-
-/**
- * 共享账号前的风险提示：API 类账号或无官方额度池的账号不参与官方周期份额，只计入用量。
- * 仅提示、不禁止共享，防止车友误将 API 账号当作官方订阅账号共享进拼车池。
+ * 共享账号前的提示：无官方额度池的登录账号暂未采集到额度观测。
  */
 export function getAccountShareWarning(
   account: Pick<AccountDisplaySource, 'kind' | 'quota_pools'> | null | undefined,
@@ -443,9 +427,8 @@ export function getAccountShareWarning(
   if (kind === 'api') {
     return {
       reason: 'api',
-      title: '这是一个 API 账号，没有官方额度池',
-      message:
-        '它不参与官方周期份额计算，共享到拼车池后只计入总览用量与非官方自然窗口统计。请确认你确实要共享此 API 账号。',
+      title: 'API KEY 账号不能共享进拼车池',
+      message: '拼车池仅接受同厂商的登录账号共享，API KEY 账号无法共享进拼车池。',
     };
   }
   if (pools.length === 0) {
@@ -453,7 +436,7 @@ export function getAccountShareWarning(
       reason: 'no_quota_pool',
       title: '该账号暂未采集到官方额度池',
       message:
-        '没有任何官方额度池的账号不参与官方周期份额，只计入用量；若这是刚接入的登录账号，在 24 小时内收到 7 天限额观测后会自动前移共享起点。',
+        '该登录账号目前尚未上报官方额度池观测；若这是刚接入的登录账号，在 24 小时内收到 7 天限额观测（或同池其他成员有 7 天观测）后会自动前移共享起点。',
     };
   }
   return null;

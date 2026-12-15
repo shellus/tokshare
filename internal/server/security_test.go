@@ -140,16 +140,26 @@ func createUserHelper(t *testing.T, srv *Server, name string, ip string) (id, ke
 
 func createPoolHelper(t *testing.T, srv *Server, ownerKey, name, nickname, ip string) (id, key string) {
 	t.Helper()
+	return createPoolWithProviderHelper(t, srv, ownerKey, name, nickname, "google", "", ip)
+}
+
+func createPoolWithProviderHelper(t *testing.T, srv *Server, ownerKey, name, nickname, provider, quotaTier, ip string) (id, key string) {
+	t.Helper()
 	headers := map[string]string{
 		"Authorization": "Bearer " + ownerKey,
 	}
 	if ip != "" {
 		headers["RemoteAddr"] = ip + ":10000"
 	}
-	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{
+	body := map[string]string{
 		"name":     name,
 		"nickname": nickname,
-	}, headers, nil)
+		"provider": provider,
+	}
+	if quotaTier != "" {
+		body["quota_tier"] = quotaTier
+	}
+	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools", body, headers, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create pool failed: %d %s", rec.Code, rec.Body.String())
 	}
@@ -249,13 +259,13 @@ func TestSecurityRateLimitsAndTrustedProxies(t *testing.T) {
 		}](t, rec).Key
 	}
 	// 第 20 次创建池仍在配额内。
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p", "nickname": "owner"},
+	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p", "nickname": "owner", "provider": "google"},
 		map[string]string{"RemoteAddr": "198.51.100.55:1111", "Authorization": "Bearer " + lastKey}, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 20th create (pool) to succeed, got %d %s", rec.Code, rec.Body.String())
 	}
 	// 第 21 次触发按 IP 20/天限流。
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p2", "nickname": "owner"},
+	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools", map[string]string{"name": "p2", "nickname": "owner", "provider": "google"},
 		map[string]string{"RemoteAddr": "198.51.100.55:1111", "Authorization": "Bearer " + lastKey}, nil)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected 21st create from same IP to hit 429, got %d", rec.Code)

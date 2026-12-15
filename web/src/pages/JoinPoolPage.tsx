@@ -119,7 +119,7 @@ export default function JoinPoolPage() {
         ) : inviteError || !invite ? (
           <EmptyState
             title="邀请链接无效或已失效"
-            description={inviteError || '该拼车 KEY 不存在或已被所有者轮换，请联系车友获取新的邀请链接。'}
+            description={inviteError || '该拼车 KEY 不存在或已被池管理员轮换，请联系车友获取新的邀请链接。'}
             action={
               <Button component={Link} to={isLoggedIn ? '/me' : '/'} size="md">
                 {isLoggedIn ? '返回面板' : '返回首页'}

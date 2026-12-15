@@ -260,4 +260,75 @@ ALTER TABLE accounts ADD COLUMN quota_tier TEXT NOT NULL DEFAULT '';
 ALTER TABLE hosts ADD COLUMN diagnostics_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE hosts ADD COLUMN diagnostics_at INTEGER NOT NULL DEFAULT 0;
 `,
+	`
+ALTER TABLE pools ADD COLUMN provider TEXT NOT NULL DEFAULT '';
+ALTER TABLE pools ADD COLUMN quota_tier TEXT NOT NULL DEFAULT '';
+
+-- 1. 回填存量拼车池厂商：优先取原合并额度组的 provider，其次取池内登录账号共享（活跃优先）的 provider。
+UPDATE pools
+SET provider = COALESCE(
+	NULLIF((
+		SELECT qg.provider
+		FROM quota_groups qg
+		WHERE qg.pool_id = pools.id AND qg.provider != ''
+		ORDER BY qg.created_at ASC, qg.id ASC
+		LIMIT 1
+	), ''),
+	NULLIF((
+		SELECT a.provider
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		WHERE s.pool_id = pools.id AND a.kind = 'login' AND a.provider != ''
+		ORDER BY (s.valid_to IS NULL) DESC, s.id ASC
+		LIMIT 1
+	), ''),
+	''
+)
+WHERE provider = '';
+
+-- 2. 回填存量拼车池套餐档位：优先取原合并额度组内仍在组账号的手动档位，其次取池内登录账号共享（活跃优先）的手动档位。
+UPDATE pools
+SET quota_tier = COALESCE(
+	NULLIF((
+		SELECT a.quota_tier
+		FROM quota_groups qg
+		JOIN quota_group_accounts qga ON qga.group_id = qg.id
+		JOIN accounts a ON a.account_key = qga.account_key
+		WHERE qg.pool_id = pools.id
+			AND qga.valid_to IS NULL
+			AND a.quota_tier != ''
+			AND (pools.provider = '' OR a.provider = pools.provider)
+		ORDER BY qga.id DESC, a.id DESC
+		LIMIT 1
+	), ''),
+	NULLIF((
+		SELECT a.quota_tier
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		WHERE s.pool_id = pools.id
+			AND a.kind = 'login'
+			AND a.quota_tier != ''
+			AND (pools.provider = '' OR a.provider = pools.provider)
+		ORDER BY (s.valid_to IS NULL) DESC, s.id DESC
+		LIMIT 1
+	), ''),
+	''
+)
+WHERE quota_tier = '';
+
+-- 3. 兜底清理极端存量中同一 account_id 的重复活跃共享（保留最新一条），再建立唯一约束。
+UPDATE shares
+SET valid_to = created_at
+WHERE valid_to IS NULL
+	AND id NOT IN (
+		SELECT MAX(id) FROM shares WHERE valid_to IS NULL GROUP BY account_id
+	);
+
+CREATE UNIQUE INDEX idx_shares_active_account ON shares(account_id) WHERE valid_to IS NULL;
+
+-- 4. 移除已废弃的额度组表与未使用的 cycles 缓存表。
+DROP TABLE IF EXISTS quota_group_accounts;
+DROP TABLE IF EXISTS quota_groups;
+DROP TABLE IF EXISTS cycles;
+`,
 }

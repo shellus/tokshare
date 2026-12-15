@@ -1,13 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Modal, TextInput } from '@mantine/core';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Modal, Select, TextInput } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Link2, Plus, RefreshCw, Users, X } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
-import type { CreatePoolResponse, MePoolMembership } from '../../api/types';
+import type { CreatePoolResponse, MePoolMembership, QuotaRefCatalog } from '../../api/types';
+import { ProviderBadge } from '../../components/AccountDisplay';
 import { CopyButton, EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useSession } from '../../context/SessionContext';
 import { formatDateTime, formatKeyDisplay } from '../../utils/format';
+import { tiersForProvider } from '../../utils/quotaValue';
 import { usePersonalOutlet } from './PersonalLayout';
+
+const PROVIDER_OPTIONS = [
+  { value: 'google', label: 'Google（Antigravity）' },
+  { value: 'anthropic', label: 'Anthropic（Claude Code）' },
+  { value: 'openai', label: 'OpenAI（Codex）' },
+];
 
 export default function PersonalPoolsPage() {
   const { session, health, meProfile, refreshPersonalMeta } = useSession();
@@ -24,6 +32,9 @@ export default function PersonalPoolsPage() {
   // Create pool form
   const [createName, setCreateName] = useState('');
   const [createNick, setCreateNick] = useState(defaultNick);
+  const [createProvider, setCreateProvider] = useState('google');
+  const [createTier, setCreateTier] = useState('');
+  const [quotaRefs, setQuotaRefs] = useState<QuotaRefCatalog | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const [createdPool, setCreatedPool] = useState<CreatePoolResponse | null>(null);
 
@@ -48,8 +59,12 @@ export default function PersonalPoolsPage() {
     else setLoading(true);
     setError(null);
     try {
-      const res = await api.getMePools();
+      const [res, refs] = await Promise.all([
+        api.getMePools(),
+        api.getQuotaRefs().catch(() => null),
+      ]);
       setPools(res.pools || []);
+      if (refs) setQuotaRefs(refs);
     } catch (err) {
       setError(err);
     } finally {
@@ -66,6 +81,11 @@ export default function PersonalPoolsPage() {
     if (refreshTick > 0) void fetchPools(true);
   }, [refreshTick, fetchPools]);
 
+  const providerTiers = useMemo(
+    () => tiersForProvider(quotaRefs, createProvider),
+    [quotaRefs, createProvider],
+  );
+
   const handleCreatePool = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
@@ -77,11 +97,21 @@ export default function PersonalPoolsPage() {
       setNotice({ kind: 'error', text: '请填写你在池内的昵称（1～64 字符）' });
       return;
     }
+    if (!createProvider) {
+      setNotice({ kind: 'error', text: '请选择拼车池对应的厂商' });
+      return;
+    }
     setCreateBusy(true);
     try {
-      const res = await api.createPool(createName.trim(), createNick.trim());
+      const res = await api.createPool(
+        createName.trim(),
+        createNick.trim(),
+        createProvider,
+        createTier || undefined,
+      );
       setCreatedPool(res);
       setCreateName('');
+      setCreateTier('');
       await Promise.all([fetchPools(true), refreshPersonalMeta()]);
     } catch (err) {
       setNotice({ kind: 'error', text: err instanceof ApiError ? err.message : '创建拼车池失败' });
@@ -149,7 +179,7 @@ export default function PersonalPoolsPage() {
         <div>
           <h1 className="page-title">拼车池</h1>
           <p className="page-subtitle">
-            在面板内直接创建拼车池或用拼车 KEY 加入车队，无需离开当前空间或修改各机器客户端配置。
+            一个拼车池对应一家厂商的一份官方订阅额度。创建拼车池或用拼车 KEY 加入即可与车友按用量分摊。
           </p>
         </div>
         <Button
@@ -196,7 +226,7 @@ export default function PersonalPoolsPage() {
           </div>
           <div className="panel-body-stack">
             <div className="text-secondary">
-              你已成为本池所有者并自动加入，不再需要管理码。邀请链接与拼车 KEY 随时可在池内的「邀请」页查看。
+              你已成为本池池管理员并自动加入。邀请链接与拼车 KEY 随时可在池内的「邀请」页查看。
             </div>
             <div className="form-grid">
               <div>
@@ -233,7 +263,7 @@ export default function PersonalPoolsPage() {
               <Plus size={18} style={{ color: 'var(--accent-text)' }} />
               <h2 className="panel-title">创建拼车池</h2>
             </div>
-            <span className="text-caption">创建者即为所有者</span>
+            <span className="text-caption">创建者即为池管理员</span>
           </div>
           <div className="panel-body">
             {!selfRegisterAllowed ? (
@@ -248,6 +278,28 @@ export default function PersonalPoolsPage() {
                   value={createName}
                   onChange={(e) => setCreateName(e.currentTarget.value)}
                   maxLength={64}
+                />
+                <Select
+                  label="厂商"
+                  description="创建后不可更改；仅接受该厂商的登录账号共享进池"
+                  data={PROVIDER_OPTIONS}
+                  value={createProvider}
+                  allowDeselect={false}
+                  onChange={(v) => {
+                    setCreateProvider(v || 'google');
+                    setCreateTier('');
+                  }}
+                />
+                <Select
+                  label="套餐档位（可选）"
+                  description="决定这份额度的参考总额与覆盖率，也可稍后在池管理页设置"
+                  value={createTier}
+                  allowDeselect={false}
+                  data={[
+                    { value: '', label: '暂不设置（稍后设置）' },
+                    ...providerTiers.map((t) => ({ value: t.id, label: t.label })),
+                  ]}
+                  onChange={(v) => setCreateTier(v ?? '')}
                 />
                 <TextInput
                   label="我在池内的昵称"
@@ -337,9 +389,13 @@ export default function PersonalPoolsPage() {
                 {pools.map((p) => (
                   <tr key={p.pool_id}>
                     <td>
-                      <div className="action-row">
+                      <div className="action-row" style={{ gap: 6 }}>
                         <span className="table-primary">{p.pool_name}</span>
-                        {p.is_owner && <span className="status-pill accent">所有者</span>}
+                        {p.provider && <ProviderBadge provider={p.provider} />}
+                        {p.quota_tier_label && (
+                          <span className="status-pill neutral">{p.quota_tier_label}</span>
+                        )}
+                        {p.is_owner && <span className="status-pill accent">池管理员</span>}
                       </div>
                     </td>
                     <td>{p.nickname}</td>
@@ -404,9 +460,13 @@ export default function PersonalPoolsPage() {
               {pools.map((p) => (
                 <div key={p.pool_id} className="mobile-stack-item">
                   <div className="mobile-stack-head">
-                    <div className="action-row">
+                    <div className="action-row" style={{ gap: 6 }}>
                       <span className="table-primary">{p.pool_name}</span>
-                      {p.is_owner && <span className="status-pill accent">所有者</span>}
+                      {p.provider && <ProviderBadge provider={p.provider} />}
+                      {p.quota_tier_label && (
+                        <span className="status-pill neutral">{p.quota_tier_label}</span>
+                      )}
+                      {p.is_owner && <span className="status-pill accent">池管理员</span>}
                     </div>
                     <span className={`status-pill ${p.active ? 'online' : 'neutral'}`}>
                       {p.active ? '活跃成员' : '已退出'}

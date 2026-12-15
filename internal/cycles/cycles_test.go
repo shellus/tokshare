@@ -235,16 +235,11 @@ func TestRule5_DelayedAccountDoesNotLowerUsedOrTriggerEarlyReset(t *testing.T) {
 	now := ms(base.Add(2 * time.Hour))
 
 	in := Input{
-		Now:       now,
-		Pricing:   syntheticPricing(),
-		PoolRules: syntheticRules(),
-		QuotaGroups: []QuotaGroup{
-			{ID: "fam", Provider: model.ProviderGoogle, Name: "家庭组"},
-		},
-		GroupAssignments: []GroupAssignment{
-			{GroupID: "fam", AccountKey: "accA", ValidFrom: 0},
-			{GroupID: "fam", AccountKey: "accB", ValidFrom: 0},
-		},
+		Now:          now,
+		Pricing:      syntheticPricing(),
+		PoolRules:    syntheticRules(),
+		PoolID:       "pol_1",
+		PoolProvider: model.ProviderGoogle,
 		Observations: []SharedObservation{
 			// 账号 A 观测到 60%
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.60, ResetAt: resetAt, ObservedAt: ms(base.Add(10 * time.Minute))}, UserID: "u1", HostID: "h1"},
@@ -277,16 +272,11 @@ func TestRule5_ConfirmedEarlyResetAndDelayedAccountRouting(t *testing.T) {
 	now := ms(base.Add(2 * time.Hour))
 
 	in := Input{
-		Now:       now,
-		Pricing:   syntheticPricing(),
-		PoolRules: syntheticRules(),
-		QuotaGroups: []QuotaGroup{
-			{ID: "fam", Provider: model.ProviderGoogle, Name: "家庭组"},
-		},
-		GroupAssignments: []GroupAssignment{
-			{GroupID: "fam", AccountKey: "accA", ValidFrom: 0},
-			{GroupID: "fam", AccountKey: "accB", ValidFrom: 0},
-		},
+		Now:          now,
+		Pricing:      syntheticPricing(),
+		PoolRules:    syntheticRules(),
+		PoolID:       "pol_1",
+		PoolProvider: model.ProviderGoogle,
 		Observations: []SharedObservation{
 			// 提前重置前
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.60, ResetAt: resetAt, ObservedAt: ms(base.Add(20 * time.Minute))}, UserID: "u1", HostID: "h1"},
@@ -456,16 +446,11 @@ func TestRule5_ConflictCyclesNotClosedAsEarlyReset(t *testing.T) {
 	resetB := ms(base.Add(6 * time.Hour))
 
 	in := Input{
-		Now:       now,
-		Pricing:   syntheticPricing(),
-		PoolRules: syntheticRules(),
-		QuotaGroups: []QuotaGroup{
-			{ID: "bad-grp", Provider: model.ProviderGoogle, Name: "误合并组"},
-		},
-		GroupAssignments: []GroupAssignment{
-			{GroupID: "bad-grp", AccountKey: "accA", ValidFrom: 0},
-			{GroupID: "bad-grp", AccountKey: "accB", ValidFrom: 0},
-		},
+		Now:          now,
+		Pricing:      syntheticPricing(),
+		PoolRules:    syntheticRules(),
+		PoolID:       "pol_1",
+		PoolProvider: model.ProviderGoogle,
 		Observations: []SharedObservation{
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.20, ResetAt: resetA, ObservedAt: ms(base)}, UserID: "u1", HostID: "h1"},
 			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.30, ResetAt: resetB, ObservedAt: ms(base.Add(2 * time.Minute))}, UserID: "u2", HostID: "h2"},
@@ -496,16 +481,11 @@ func TestRule6_ConflictDetection(t *testing.T) {
 
 	// 情况 1：持续 35 分钟 -> 标记 conflict
 	inConflict := Input{
-		Now:       now,
-		Pricing:   syntheticPricing(),
-		PoolRules: syntheticRules(),
-		QuotaGroups: []QuotaGroup{
-			{ID: "bad-merge", Provider: model.ProviderGoogle, Name: "误合并组"},
-		},
-		GroupAssignments: []GroupAssignment{
-			{GroupID: "bad-merge", AccountKey: "accA", ValidFrom: 0},
-			{GroupID: "bad-merge", AccountKey: "accB", ValidFrom: 0},
-		},
+		Now:          now,
+		Pricing:      syntheticPricing(),
+		PoolRules:    syntheticRules(),
+		PoolID:       "pol_1",
+		PoolProvider: model.ProviderGoogle,
 		Observations: []SharedObservation{
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.20, ResetAt: resetA, ObservedAt: ms(base)}, UserID: "u1", HostID: "h1"},
 			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.30, ResetAt: resetB, ObservedAt: ms(base.Add(2 * time.Minute))}, UserID: "u2", HostID: "h2"},
@@ -760,16 +740,15 @@ func TestFourCarpoolTopologies(t *testing.T) {
 		)
 		res := Compute(Input{
 			Now: now, Pricing: syntheticPricing(), PoolRules: syntheticRules(),
-			Members:          []Member{{UserID: "u1", Nickname: "甲", JoinedAt: joinedBefore}, {UserID: "u2", Nickname: "乙", JoinedAt: joinedBefore}},
-			Hosts:            []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}, {HostID: "h2", UserID: "u2", LastHeartbeat: now}},
-			Shares:           []Share{{UserID: "u1", AccountKey: "acc-a", ValidFrom: joinedBefore}, {UserID: "u2", AccountKey: "acc-b", ValidFrom: joinedBefore}},
-			QuotaGroups:      []QuotaGroup{{ID: "fam-1", Provider: model.ProviderGoogle, Name: "家庭组"}},
-			GroupAssignments: []GroupAssignment{{GroupID: "fam-1", AccountKey: "acc-a"}, {GroupID: "fam-1", AccountKey: "acc-b"}},
-			Observations:     obs, Events: evs,
+			PoolID: "pol_fam", PoolProvider: model.ProviderGoogle,
+			Members:      []Member{{UserID: "u1", Nickname: "甲", JoinedAt: joinedBefore}, {UserID: "u2", Nickname: "乙", JoinedAt: joinedBefore}},
+			Hosts:        []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}, {HostID: "h2", UserID: "u2", LastHeartbeat: now}},
+			Shares:       []Share{{UserID: "u1", AccountKey: "acc-a", ValidFrom: joinedBefore}, {UserID: "u2", AccountKey: "acc-b", ValidFrom: joinedBefore}},
+			Observations: obs, Events: evs,
 		})
 		c := findCycleByReset(res.Cycles, ms(curReset))
-		if c == nil || c.QuotaGroupID != "fam-1" || len(c.Members) != 2 {
-			t.Fatalf("形态 2 应归入同一家庭组周期且有 2 位成员，got %+v", c)
+		if c == nil || len(c.Members) != 2 {
+			t.Fatalf("形态 2 应归入同一拼车池周期且有 2 位成员，got %+v", c)
 		}
 		if !almostEqual(c.GapUSD, 10.0, 1e-6) || !almostEqual(sumMemberShares(*c), 1.0, 1e-9) {
 			t.Errorf("形态 2 缺口与份额不符：gap=%.4f sum=%.6f", c.GapUSD, sumMemberShares(*c))
@@ -809,12 +788,7 @@ func TestFourCarpoolTopologies(t *testing.T) {
 				{UserID: "u3", AccountKey: "acc-c", ValidFrom: joinedBefore},
 				{UserID: "u4", AccountKey: "acc-c", ValidFrom: joinedBefore},
 			},
-			QuotaGroups: []QuotaGroup{{ID: "hybrid", Provider: model.ProviderGoogle, Name: "混合家庭组"}},
-			GroupAssignments: []GroupAssignment{
-				{GroupID: "hybrid", AccountKey: "acc-a"},
-				{GroupID: "hybrid", AccountKey: "acc-b"},
-				{GroupID: "hybrid", AccountKey: "acc-c"},
-			},
+			PoolID: "pol_hybrid", PoolProvider: model.ProviderGoogle,
 			Observations: obs, Events: evs,
 		})
 		c := findCycleByReset(res.Cycles, ms(curReset))
@@ -843,12 +817,11 @@ func TestFourCarpoolTopologies(t *testing.T) {
 		)
 		res := Compute(Input{
 			Now: now, Pricing: syntheticPricing(), PoolRules: syntheticRules(),
-			Members:          []Member{{UserID: "u1", Nickname: "甲", JoinedAt: joinedBefore}},
-			Hosts:            []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}},
-			Shares:           []Share{{UserID: "u1", AccountKey: "acc-1", ValidFrom: joinedBefore}, {UserID: "u1", AccountKey: "acc-2", ValidFrom: joinedBefore}},
-			QuotaGroups:      []QuotaGroup{{ID: "multi", Provider: model.ProviderGoogle, Name: "一人多号"}},
-			GroupAssignments: []GroupAssignment{{GroupID: "multi", AccountKey: "acc-1"}, {GroupID: "multi", AccountKey: "acc-2"}},
-			Observations:     obs, Events: evs,
+			PoolID: "pol_multi", PoolProvider: model.ProviderGoogle,
+			Members:      []Member{{UserID: "u1", Nickname: "甲", JoinedAt: joinedBefore}},
+			Hosts:        []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}},
+			Shares:       []Share{{UserID: "u1", AccountKey: "acc-1", ValidFrom: joinedBefore}, {UserID: "u1", AccountKey: "acc-2", ValidFrom: joinedBefore}},
+			Observations: obs, Events: evs,
 		})
 		c := findCycleByReset(res.Cycles, ms(curReset))
 		if c == nil || len(c.Members) != 1 {
@@ -934,19 +907,7 @@ func TestCoverageCompletenessAllCases(t *testing.T) {
 		}
 	})
 
-	// 4. 周期内额度组归属变化（拆分或合并生效点落在周期内）
-	t.Run("quota_group_changed", func(t *testing.T) {
-		in := baseInput()
-		in.GroupAssignments = []GroupAssignment{
-			{GroupID: "g1", AccountKey: "acc1", ValidFrom: 0, ValidTo: mid},
-		}
-		c := Compute(in).Cycles[0]
-		if c.Complete || !hasReason(c, IncompleteQuotaGroupChanged) {
-			t.Errorf("预期 quota_group_changed，got complete=%v reasons=%v", c.Complete, c.IncompleteReasons)
-		}
-	})
-
-	// 5a. 周期内有主机的事件被拒（带时间戳）
+	// 4a. 周期内有主机的事件被拒（带时间戳）
 	t.Run("rejected_events_timestamped", func(t *testing.T) {
 		in := baseInput()
 		in.RejectedEvents = []RejectedEvent{{HostID: "h1", UserID: "u1", AccountKey: "acc1", At: mid}}
@@ -1155,93 +1116,21 @@ func TestKCalibrationWindowNoiseAndPlanTierReset(t *testing.T) {
 
 		res := Compute(Input{
 			Now: now, Pricing: syntheticPricing(), PoolRules: syntheticRules(),
-			Members:     []Member{{UserID: "u1", Nickname: "甲"}, {UserID: "u2", Nickname: "乙"}},
-			Hosts:       []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}, {HostID: "h2", UserID: "u2", LastHeartbeat: now}},
-			QuotaGroups: []QuotaGroup{{ID: "g1", Name: "组1"}},
-			GroupAssignments: []GroupAssignment{
-				{GroupID: "g1", AccountKey: "accA", ValidFrom: 0},
-				{GroupID: "g1", AccountKey: "accB", ValidFrom: ms(base.Add(55 * time.Hour))},
-			},
+			PoolID:       "pol_k",
+			Members:      []Member{{UserID: "u1", Nickname: "甲"}, {UserID: "u2", Nickname: "乙"}},
+			Hosts:        []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}, {HostID: "h2", UserID: "u2", LastHeartbeat: now}},
 			Observations: obs, Events: evs,
 		})
 
 		c6 := findCycleByReset(res.Cycles, ms(c6R))
 		c7 := findCycleByReset(res.Cycles, ms(c7R))
 		if c6.KStatus != KStatusCalibrated || !almostEqual(c6.K, 1.0, 1e-6) {
-			t.Errorf("组内新增账号不应清空 K 样本，got %+v", c6)
+			t.Errorf("池内新增账号不应清空 K 样本，got %+v", c6)
 		}
 		if c7.KStatus != KStatusInsufficientSamples {
 			t.Errorf("plan_tier 变为 ultra 后应重新积累样本，got %+v", c7)
 		}
 	})
-}
-
-// -----------------------------------------------------------------------------
-// 额度组带有效期拆分重算
-// -----------------------------------------------------------------------------
-func TestQuotaGroupValiditySplitRecompute(t *testing.T) {
-	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	splitAt := ms(base.Add(10 * time.Hour))
-	now := ms(base.Add(14 * time.Hour))
-
-	c1Reset := ms(base.Add(5 * time.Hour))
-	c2Reset := ms(base.Add(15 * time.Hour))
-
-	in := Input{
-		Now:       now,
-		Pricing:   syntheticPricing(),
-		PoolRules: syntheticRules(),
-		Members:   []Member{{UserID: "u1", Nickname: "甲"}, {UserID: "u2", Nickname: "乙"}},
-		Hosts:     []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}, {HostID: "h2", UserID: "u2", LastHeartbeat: now}},
-		QuotaGroups: []QuotaGroup{
-			{ID: "g-fam", Name: "家庭组"},
-		},
-		GroupAssignments: []GroupAssignment{
-			{GroupID: "g-fam", AccountKey: "accA", ValidFrom: 0},
-			// accB 在 splitAt 之前属于 g-fam，之后拆出（回归独立组 accB）
-			{GroupID: "g-fam", AccountKey: "accB", ValidFrom: 0, ValidTo: splitAt},
-		},
-		Observations: []SharedObservation{
-			// 拆分前：accA 与 accB 同属 g-fam
-			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.40, ResetAt: c1Reset, ObservedAt: ms(base.Add(2 * time.Hour))}, UserID: "u1", HostID: "h1"},
-			// 拆分后：accA 在 g-fam，accB 自成独立组 accB
-			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.30, ResetAt: c2Reset, ObservedAt: ms(base.Add(12 * time.Hour))}, UserID: "u1", HostID: "h1"},
-			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.25, ResetAt: c2Reset, ObservedAt: ms(base.Add(12 * time.Hour))}, UserID: "u2", HostID: "h2"},
-		},
-		Events: []SharedEvent{
-			// 拆分前 accB 的用量计入 g-fam 周期 1
-			usdEvent("e1", ms(base.Add(2*time.Hour)), "u2", "h2", "accB", "test-gemini", 12.0),
-			// 拆分后 accB 的用量计入 accB 独立周期
-			usdEvent("e2", ms(base.Add(12*time.Hour)), "u2", "h2", "accB", "test-gemini", 9.0),
-			usdEvent("e3", ms(base.Add(12*time.Hour)), "u1", "h1", "accA", "test-gemini", 6.0),
-		},
-	}
-
-	res := Compute(in)
-	if len(res.Cycles) != 3 {
-		t.Fatalf("应有 3 个周期（拆分前 g-fam、拆分后 g-fam、拆分后 accB），got %d", len(res.Cycles))
-	}
-	var gotBefore, gotAfterFam, gotAfterB *Cycle
-	for i := range res.Cycles {
-		c := &res.Cycles[i]
-		switch {
-		case c.QuotaGroupID == "g-fam" && c.ResetAt == c1Reset:
-			gotBefore = c
-		case c.QuotaGroupID == "g-fam" && c.ResetAt == c2Reset:
-			gotAfterFam = c
-		case c.QuotaGroupID == "accB" && c.ResetAt == c2Reset:
-			gotAfterB = c
-		}
-	}
-	if gotBefore == nil || !almostEqual(gotBefore.ReportedUSD, 12.0, 1e-6) {
-		t.Errorf("拆分前 g-fam 应包含 accB 的 $12，got %+v", gotBefore)
-	}
-	if gotAfterFam == nil || !almostEqual(gotAfterFam.ReportedUSD, 6.0, 1e-6) {
-		t.Errorf("拆分后 g-fam 应只含 accA 的 $6，got %+v", gotAfterFam)
-	}
-	if gotAfterB == nil || !almostEqual(gotAfterB.ReportedUSD, 9.0, 1e-6) {
-		t.Errorf("拆分后 accB 独立组应含 $9，got %+v", gotAfterB)
-	}
 }
 
 // -----------------------------------------------------------------------------
@@ -1337,8 +1226,6 @@ func TestPostExhaustionUnknownWindowUnmatchedAndNaturalWindows(t *testing.T) {
 			usdEvent("unmatched", ms(base.Add(40*time.Minute)), "u1", "h1", "acc1", "alien-model-v1", 5.0),
 			// Codex 事件
 			usdEvent("codex-ev", ms(base.Add(45*time.Minute)), "u1", "h1", "acc-codex", "test-gpt", 8.0),
-			// 无观测账号（如 API 账号）-> 提供自然窗口
-			usdEvent("api-ev", ms(base.Add(2*time.Hour)), "u2", "h2", "api|https://api.example.com|sk-a-12345678", "test-claude", 7.0),
 		},
 	}
 
@@ -1387,11 +1274,17 @@ func TestPostExhaustionUnknownWindowUnmatchedAndNaturalWindows(t *testing.T) {
 		t.Errorf("周期未匹配模型列表应包含 alien-model-v1，got %+v", gemCycle.UnmatchedModels)
 	}
 
-	// 5. 无观测的 API 账号自动提供 3 个非官方自然窗口
-	if len(res.NaturalWindows) != 3 {
-		t.Fatalf("无观测账号应提供 3 个自然窗口，got %d", len(res.NaturalWindows))
+	// 5. 无观测的拼车池自动提供 3 个非官方自然窗口
+	noObsPoolIn := in
+	noObsPoolIn.Observations = nil
+	noObsPoolIn.Events = []SharedEvent{
+		usdEvent("no-obs-ev", ms(base.Add(2*time.Hour)), "u2", "h2", "acc1", "test-gemini", 7.0),
 	}
-	for _, nw := range res.NaturalWindows {
+	noObsRes := Compute(noObsPoolIn)
+	if len(noObsRes.NaturalWindows) != 3 {
+		t.Fatalf("无观测拼车池应提供 3 个自然窗口，got %d", len(noObsRes.NaturalWindows))
+	}
+	for _, nw := range noObsRes.NaturalWindows {
 		if !nw.Unofficial || nw.UnofficialLabel != UnofficialLabel {
 			t.Errorf("自然窗口必须标注非官方周期，got %+v", nw)
 		}
@@ -1400,17 +1293,23 @@ func TestPostExhaustionUnknownWindowUnmatchedAndNaturalWindows(t *testing.T) {
 		}
 	}
 
-	// 6. 个人空间模式不算份额与缺口
+	// 6. 个人模式不算份额与缺口，且无观测账号自动提供 3 个自然窗口
 	personalIn := in
 	personalIn.Mode = ModePersonal
+	personalIn.Events = append(append([]SharedEvent(nil), in.Events...),
+		usdEvent("api-ev", ms(base.Add(2*time.Hour)), "u2", "h2", "api|https://api.example.com|sk-a-12345678", "test-claude", 7.0),
+	)
 	pRes := Compute(personalIn)
+	if len(pRes.NaturalWindows) != 3 {
+		t.Fatalf("个人模式下无观测账号应提供 3 个自然窗口，got %d", len(pRes.NaturalWindows))
+	}
 	for _, c := range pRes.Cycles {
 		if c.KStatus != KStatusUnavailable || c.GapUSD != 0 || c.GapShare != 0 || len(c.SuspiciousIntervals) != 0 {
-			t.Errorf("个人空间模式不应计算 K/G/可疑区间，got %+v", c)
+			t.Errorf("个人模式不应计算 K/G/可疑区间，got %+v", c)
 		}
 		for _, m := range c.Members {
 			if m.Share != 0 {
-				t.Errorf("个人空间模式不应计算成员份额，got %+v", m)
+				t.Errorf("个人模式不应计算成员份额，got %+v", m)
 			}
 		}
 	}

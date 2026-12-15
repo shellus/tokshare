@@ -131,12 +131,12 @@ describe('accountLabel & model display helpers', () => {
     const apiWarn = getAccountShareWarning({ kind: 'api', quota_pools: [] });
     expect(apiWarn).not.toBeNull();
     expect(apiWarn?.reason).toBe('api');
-    expect(apiWarn?.message).toContain('不参与官方周期份额');
+    expect(apiWarn?.message).toContain('无法共享进拼车池');
 
     const noPoolLoginWarn = getAccountShareWarning({ kind: 'login', quota_pools: [] });
     expect(noPoolLoginWarn).not.toBeNull();
     expect(noPoolLoginWarn?.reason).toBe('no_quota_pool');
-    expect(noPoolLoginWarn?.message).toContain('不参与官方周期份额');
+    expect(noPoolLoginWarn?.message).toContain('尚未上报官方额度池观测');
 
     const normalLoginWarn = getAccountShareWarning({
       kind: 'login',

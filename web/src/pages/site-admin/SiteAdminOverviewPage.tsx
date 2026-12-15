@@ -58,7 +58,7 @@ export default function SiteAdminOverviewPage() {
         <div>
           <h1 className="page-title">站点概览与运行开关</h1>
           <p className="page-subtitle">
-            仅展示全站计数统计，不暴露任何个人空间明细或对话内容。
+            仅展示全站计数统计，不暴露任何用户明细或对话内容。
           </p>
         </div>
         <Button variant="default" leftSection={<RefreshCw size={15} />} onClick={() => void load()}>
@@ -92,7 +92,7 @@ export default function SiteAdminOverviewPage() {
             <div className="kpi-cell">
               <div className="kpi-label">已注册主机</div>
               <div className="kpi-value">{formatInt(overview.hosts_total)}</div>
-              <div className="kpi-sub">全部个人空间累计</div>
+              <div className="kpi-sub">全部用户累计</div>
             </div>
             <div className="kpi-cell">
               <div className="kpi-label">有效用量事件</div>

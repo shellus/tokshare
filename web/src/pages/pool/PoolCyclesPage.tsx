@@ -2,18 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, SegmentedControl, Select } from '@mantine/core';
 import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import { api } from '../../api/client';
-import type { Cycle, CyclesResult, QuotaGroup } from '../../api/types';
+import type { Cycle, CyclesResult } from '../../api/types';
 import { AccountDisplay, ProviderBadge } from '../../components/AccountDisplay';
 import { CycleShareBar } from '../../components/CycleShareBar';
 import { QuotaValueSummary } from '../../components/QuotaValueSummary';
 import { EmptyState, ErrorState, PanelSkeleton } from '../../components/States';
 import { useUrlFilterState } from '../../hooks/useUrlFilterState';
-import {
-  type AccountMetaMap,
-  formatAccountDisplay,
-  formatModelName,
-  isAccountQuotaGroupId,
-} from '../../utils/accountLabel';
+import { type AccountMetaMap, formatModelName } from '../../utils/accountLabel';
 import {
   cycleStatusLabel,
   formatDateTime,
@@ -26,7 +21,6 @@ import {
   getTzOffsetMinutes,
   incompleteReasonLabel,
   kStatusLabel,
-  providerLabel,
   resolveTimeRange,
   tokensTotal,
 } from '../../utils/format';
@@ -39,7 +33,6 @@ const DEFAULT_CAVEAT = '若有人从始至终漏报固定比例，K 会被同比
 const POOL_CYCLES_SCHEMA = {
   defaults: {
     range: '7d',
-    quota_group_id: '',
     quota_pool: '',
     status: '',
   },
@@ -57,7 +50,6 @@ export default function PoolCyclesPage() {
   );
 
   const [cyclesData, setCyclesData] = useState<CyclesResult | null>(null);
-  const [groups, setGroups] = useState<QuotaGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -70,32 +62,23 @@ export default function PoolCyclesPage() {
       setError(null);
 
       const { from, to } = resolveTimeRange(filters.range);
-      const [grpRes, cycRes] = await Promise.allSettled([
-        api.getPoolQuotaGroups(poolId),
-        api.getPoolCycles(poolId, {
+      try {
+        const cycRes = await api.getPoolCycles(poolId, {
           from,
           to,
-          quota_group_id: filters.quota_group_id || undefined,
           quota_pool: filters.quota_pool || undefined,
           tz_offset: getTzOffsetMinutes(),
-        }),
-      ]);
-
-      if (grpRes.status === 'fulfilled') {
-        setGroups(grpRes.value.quota_groups || []);
-      }
-
-      if (cycRes.status === 'fulfilled') {
-        setCyclesData(cycRes.value);
-      } else {
+        });
+        setCyclesData(cycRes);
+      } catch (err) {
         setCyclesData(null);
-        setError(cycRes.reason);
+        setError(err);
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
       }
-
-      setLoading(false);
-      setRefreshing(false);
     },
-    [poolId, filters.range, filters.quota_group_id, filters.quota_pool],
+    [poolId, filters.range, filters.quota_pool],
   );
 
   useEffect(() => {
@@ -134,7 +117,7 @@ export default function PoolCyclesPage() {
         <div>
           <h1 className="page-title">{poolInfo.name} · 周期与份额</h1>
           <p className="page-subtitle">
-            按官方重置窗口归并额度组观测，区分「官方已用 %」「成员份额（纯色）」与「未上报缺口估算（斜纹）」。
+            按官方重置窗口归并本拼车池观测，区分「官方已用 %」「成员份额（纯色）」与「未上报缺口估算（斜纹）」。
           </p>
         </div>
         <Button
@@ -170,23 +153,6 @@ export default function PoolCyclesPage() {
             ]}
           />
         </div>
-
-        <Select
-          label="额度组"
-          data={[
-            { value: '', label: '全部额度组' },
-            ...groups.map((g) => ({
-              value: g.id,
-              label: g.is_default
-                ? formatAccountDisplay(g.id, accountMetaMap, g.name)
-                : `${g.name}${g.provider ? ` (${providerLabel(g.provider)})` : ''}`,
-            })),
-          ]}
-          value={filters.quota_group_id}
-          onChange={(v) => setFilters({ quota_group_id: v ?? '' })}
-          style={{ width: 220, maxWidth: '100%' }}
-          allowDeselect={false}
-        />
 
         <Select
           label="额度池"
@@ -232,13 +198,14 @@ export default function PoolCyclesPage() {
           {visibleCycles.length === 0 ? (
             <EmptyState
               title="当前筛选条件下暂无官方周期"
-              description="当池内共享账号上报官方配额观测且已用大于 0% 时，服务端将按额度组自动归并周期。"
+              description="当池内共享账号上报官方配额观测且已用大于 0% 时，服务端将按额度池自动归并周期。"
             />
           ) : (
             visibleCycles.map((cyc) => (
               <CycleDetailPanel
                 key={cyc.id}
                 cycle={cyc}
+                poolName={poolInfo.name}
                 accountMetaMap={accountMetaMap}
                 expandedRows={expandedRows}
                 onToggleExpand={toggleExpand}
@@ -309,7 +276,7 @@ export default function PoolCyclesPage() {
             <section className="panel">
               <div className="panel-header">
                 <div className="action-row">
-                  <h2 className="panel-title">无官方观测的额度组 / 账号</h2>
+                  <h2 className="panel-title">自然窗口统计（暂无官方观测）</h2>
                   <span className="status-pill delayed">非官方周期</span>
                 </div>
                 <span className="text-caption">按自然窗口汇总已上报用量，不代表官方重置窗口</span>
@@ -319,7 +286,6 @@ export default function PoolCyclesPage() {
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>额度组 / 账号</th>
                       <th>窗口</th>
                       <th>时间范围（本地）</th>
                       <th>成员分布</th>
@@ -328,94 +294,63 @@ export default function PoolCyclesPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {cyclesData.natural_windows.map((w, idx) => {
-                      const isAccGroup = isAccountQuotaGroupId(w.quota_group_id, accountMetaMap);
-                      return (
-                        <tr key={`${w.quota_group_id || 'pool'}-${w.kind}-${idx}`}>
-                          <td>
-                            {isAccGroup && w.quota_group_id ? (
-                              <AccountDisplay
-                                account={{
-                                  account_key: w.quota_group_id,
-                                  label: w.quota_group_name,
-                                }}
-                                metaMap={accountMetaMap}
-                              />
-                            ) : (
-                              <span className="table-primary">{w.quota_group_name || '全池'}</span>
-                            )}
-                          </td>
-                          <td>
-                            {w.label}{' '}
-                            <span className="status-pill neutral">
-                              {w.unofficial_label || '非官方周期'}
-                            </span>
-                          </td>
-                          <td className="mono text-caption nowrap">
-                            {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
-                          </td>
-                          <td>
-                            {(w.members || []).length > 0
-                              ? (w.members || [])
-                                  .map((m) => `${m.nickname} ${formatShareRatio(m.share)}`)
-                                  .join(' · ')
-                              : '—'}
-                          </td>
-                          <td className="right">{formatTokens(tokensTotal(w.tokens))}</td>
-                          <td className="right text-strong">{formatUSD(w.reported_usd, true)}</td>
-                        </tr>
-                      );
-                    })}
+                    {cyclesData.natural_windows.map((w, idx) => (
+                      <tr key={`${w.kind}-${idx}`}>
+                        <td>
+                          {w.label}{' '}
+                          <span className="status-pill neutral">
+                            {w.unofficial_label || '非官方周期'}
+                          </span>
+                        </td>
+                        <td className="mono text-caption nowrap">
+                          {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
+                        </td>
+                        <td>
+                          {(w.members || []).length > 0
+                            ? (w.members || [])
+                                .map((m) => `${m.nickname} ${formatShareRatio(m.share)}`)
+                                .join(' · ')
+                            : '—'}
+                        </td>
+                        <td className="right">{formatTokens(tokensTotal(w.tokens))}</td>
+                        <td className="right text-strong">{formatUSD(w.reported_usd, true)}</td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
 
               <div className="mobile-only-cards" style={{ padding: 12 }}>
                 <div className="mobile-stack-list tabular-nums">
-                  {cyclesData.natural_windows.map((w, idx) => {
-                    const isAccGroup = isAccountQuotaGroupId(w.quota_group_id, accountMetaMap);
-                    return (
-                      <div key={`${w.quota_group_id || 'pool'}-${w.kind}-${idx}`} className="mobile-stack-item">
-                        <div className="mobile-stack-head">
-                          {isAccGroup && w.quota_group_id ? (
-                            <AccountDisplay
-                              account={{
-                                account_key: w.quota_group_id,
-                                label: w.quota_group_name,
-                              }}
-                              metaMap={accountMetaMap}
-                            />
-                          ) : (
-                            <span className="table-primary text-break">
-                              {w.quota_group_name || '全池'}
-                            </span>
-                          )}
-                          <span className="status-pill neutral">{w.label} · 非官方周期</span>
+                  {cyclesData.natural_windows.map((w, idx) => (
+                    <div key={`${w.kind}-${idx}`} className="mobile-stack-item">
+                      <div className="mobile-stack-head">
+                        <span className="table-primary">{w.label}</span>
+                        <span className="status-pill neutral">{w.unofficial_label || '非官方周期'}</span>
+                      </div>
+                      <div className="mobile-kv-grid">
+                        <div>
+                          <span className="mobile-kv-label">折算费用:</span>
+                          <strong className="mono">{formatUSD(w.reported_usd, true)}</strong>
                         </div>
-                        <div className="mobile-kv-grid">
-                          <div>
-                            <span className="mobile-kv-label">折算费用:</span>
-                            <strong className="mono">{formatUSD(w.reported_usd, true)}</strong>
-                          </div>
-                          <div>
-                            <span className="mobile-kv-label">总 Token:</span>
-                            <span className="mono">{formatTokens(tokensTotal(w.tokens))}</span>
-                          </div>
-                        </div>
-                        {(w.members || []).length > 0 && (
-                          <div className="text-caption">
-                            成员：
-                            {(w.members || [])
-                              .map((m) => `${m.nickname} ${formatShareRatio(m.share)}`)
-                              .join(' · ')}
-                          </div>
-                        )}
-                        <div className="text-caption mono">
-                          {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
+                        <div>
+                          <span className="mobile-kv-label">总 Token:</span>
+                          <span className="mono">{formatTokens(tokensTotal(w.tokens))}</span>
                         </div>
                       </div>
-                    );
-                  })}
+                      {(w.members || []).length > 0 && (
+                        <div className="text-caption">
+                          成员：
+                          {(w.members || [])
+                            .map((m) => `${m.nickname} ${formatShareRatio(m.share)}`)
+                            .join(' · ')}
+                        </div>
+                      )}
+                      <div className="text-caption mono">
+                        {formatDateTime(w.starts_at)} ~ {formatDateTime(w.ends_at)}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             </section>
@@ -428,11 +363,13 @@ export default function PoolCyclesPage() {
 
 function CycleDetailPanel({
   cycle,
+  poolName,
   accountMetaMap,
   expandedRows,
   onToggleExpand,
 }: {
   cycle: Cycle;
+  poolName: string;
   accountMetaMap: AccountMetaMap;
   expandedRows: Record<string, boolean>;
   onToggleExpand: (key: string) => void;
@@ -444,30 +381,16 @@ function CycleDetailPanel({
   const unmatched = cycle.unmatched_models || [];
   const incompleteReasons = cycle.incomplete_reasons || [];
 
-  const isSingleAccountGroup = isAccountQuotaGroupId(cycle.quota_group_id, accountMetaMap);
-
   return (
     <section className="panel">
       {/* Cycle Header */}
       <div className="panel-header">
         <div className="action-row">
-          {isSingleAccountGroup ? (
-            <AccountDisplay
-              account={{
-                account_key: cycle.quota_group_id,
-                label: cycle.quota_group_name,
-                provider: cycle.provider,
-              }}
-              metaMap={accountMetaMap}
-              layout="inline"
-            />
-          ) : (
-            <>
-              {cycle.provider && <ProviderBadge provider={cycle.provider} />}
-              <h2 className="panel-title">{cycle.quota_group_name}</h2>
-            </>
-          )}
-          <span className="status-pill neutral" title={cycle.quota_pool}>{quotaPoolLabel(cycle.quota_pool)}</span>
+          {cycle.provider && <ProviderBadge provider={cycle.provider} />}
+          <h2 className="panel-title" title={cycle.quota_pool}>
+            {quotaPoolLabel(cycle.quota_pool)}
+          </h2>
+          <span className="text-caption">{poolName}</span>
           {(cycle.quota_tier_label || cycle.plan_tier) && (
             <span
               className="status-pill accent"
@@ -833,7 +756,7 @@ function CycleDetailPanel({
             <div className="section-label text-danger">观测冲突明细</div>
             {cycle.conflict_hint && (
               <div className="text-secondary" style={{ marginBottom: 8 }}>
-                {cycle.conflict_hint}（仅提示，系统不自动改动额度组）
+                {cycle.conflict_hint}（仅提示，系统不自动调整）
               </div>
             )}
 

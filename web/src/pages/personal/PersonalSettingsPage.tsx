@@ -199,7 +199,7 @@ export default function PersonalSettingsPage() {
       await refreshSession();
       navigate('/');
     } catch (err) {
-      setNotice({ kind: 'error', text: err instanceof ApiError ? err.message : '销毁个人空间失败' });
+      setNotice({ kind: 'error', text: err instanceof ApiError ? err.message : '销毁用户数据失败' });
       setDestroyBusy(false);
     }
   };
@@ -377,7 +377,7 @@ export default function PersonalSettingsPage() {
       {/* 4. Danger: Destroy */}
       <section className="panel panel-danger">
         <div className="panel-header">
-          <h2 className="panel-title panel-title-danger">销毁个人空间</h2>
+          <h2 className="panel-title panel-title-danger">销毁用户数据</h2>
         </div>
         <div className="panel-body setting-row">
           <div className="setting-desc">
@@ -391,7 +391,7 @@ export default function PersonalSettingsPage() {
               setDestroyOpen(true);
             }}
           >
-            销毁个人空间
+            销毁用户数据
           </Button>
         </div>
       </section>
@@ -425,7 +425,7 @@ export default function PersonalSettingsPage() {
       <Modal
         opened={destroyOpen}
         onClose={() => setDestroyOpen(false)}
-        title="永久销毁个人空间"
+        title="永久销毁用户数据"
         size="md"
       >
         <div className="form-stack">

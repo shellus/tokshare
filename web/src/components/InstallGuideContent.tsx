@@ -318,15 +318,15 @@ export function InstallGuideContent({
             <tbody>
               <tr>
                 <td className="nowrap table-primary">自用、已有个人 KEY</td>
-                <td>直接写入目标并全量补录本机历史日志到个人空间，不加入任何拼车池。</td>
+                <td>直接写入目标并全量补录本机历史日志到用户名下，不加入任何拼车池。</td>
               </tr>
               <tr>
                 <td className="nowrap table-primary">被车友邀请、无个人 KEY</td>
-                <td>自动创建个人空间并输出个人 KEY，加入目标池，交互列出检测到的账号供勾选共享（之后可用该 KEY 登录网页设置用户名和密码）。</td>
+                <td>自动创建用户并输出个人 KEY，加入目标拼车池，交互列出检测到的账号供勾选共享（之后可用该 KEY 登录网页设置用户名和密码）。</td>
               </tr>
               <tr>
                 <td className="nowrap table-primary">被邀请、已有个人 KEY</td>
-                <td>使用已有个人空间加入池并保持多机器归属一致，随后勾选要共享给该池的账号。</td>
+                <td>使用已有用户加入拼车池并保持多主机归属一致，随后勾选要共享给该池的账号。</td>
               </tr>
             </tbody>
           </table>

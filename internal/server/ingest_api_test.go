@@ -284,9 +284,14 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 	idByKey := map[string]int64{}
 	for _, a := range accs {
 		idByKey[a.Key] = a.ID
-		// 全部共享到池。
 		r := doReq(t, srv, http.MethodPost, "/api/v1/me/shares",
 			map[string]any{"pool_id": pid, "account_id": a.ID}, auth, nil)
+		if a.Key == accAPI.Key {
+			if r.Code != http.StatusBadRequest {
+				t.Fatalf("sharing API account must fail with 400, got %d %s", r.Code, r.Body.String())
+			}
+			continue
+		}
 		if r.Code != http.StatusCreated {
 			t.Fatalf("share failed for %s: %d %s", a.Key, r.Code, r.Body.String())
 		}
@@ -340,35 +345,13 @@ func TestManualAssignmentQuotaGroupsAndAssemblyPoints(t *testing.T) {
 		t.Fatalf("expected only ev-acc2 after deleting assignment, got %+v", ov.Summary)
 	}
 
-	// 额度组合并：拒绝 API 账号，允许同提供方登录账号合并并拆分。
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/quota-groups/merge", map[string]any{
-		"name":         "BadGroup",
-		"account_keys": []string{acc1.Key, accAPI.Key},
-	}, auth, nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("expected 409 merging API account, got %d", rec.Code)
-	}
+	// 废弃的额度组接口应返回 404。
 	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/quota-groups/merge", map[string]any{
 		"name":         "GoogleFamily",
 		"account_keys": []string{acc1.Key, acc2.Key},
 	}, auth, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("merge login accounts failed: %d %s", rec.Code, rec.Body.String())
-	}
-	qg := mustDecode[poolread.QuotaGroup](t, rec)
-
-	// 按额度组筛选总览。
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pid+"/overview?quota_group_id="+qg.ID, nil, nil, poolCookies)
-	ov = mustDecode[poolread.PoolOverview](t, rec)
-	if ov.Summary.Events != 1 {
-		t.Fatalf("expected 1 event in merged quota group, got %+v", ov.Summary)
-	}
-
-	// 拆分 acc2。
-	rec = doReq(t, srv, http.MethodPost, "/api/v1/pools/"+pid+"/admin/quota-groups/"+qg.ID+"/split",
-		map[string]any{"account_key": acc2.Key}, auth, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("split quota group failed: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed quota-groups/merge endpoint, got %d", rec.Code)
 	}
 
 	// 周期装配点：调用 /api/v1/pools/{id}/cycles 应把经 PoolReader 过滤的数据交给 CycleCalculator。

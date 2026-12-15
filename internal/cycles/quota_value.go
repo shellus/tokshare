@@ -1,111 +1,46 @@
 package cycles
 
 import (
-	"sort"
-
 	"tokshare/internal/model"
 	"tokshare/internal/pricing"
 )
 
-// resolveManualTierForCycle 按周期关联的账号查找手动配置的参考档位 ID。
-// 合并额度组只认目前仍在组内（valid_to == 0）的账号，避免已拆出并改订其他套餐的账号污染旧组周期；
-// 默认单账号组优先级：周期观测中出现过的账号（按最近观测倒序）> 默认单账号组 ID。
-func resolveManualTierForCycle(rt *cycleRuntime, in Input) string {
-	if len(in.AccountTiers) == 0 {
-		return ""
-	}
+// resolveManualTierForCycle 返回周期的显式配置档位及来源：
+// - 拼车池模式：取池管理员在拼车池上设置的 PoolQuotaTier（来源 "pool"）；
+// - 个人模式：取账号对应的 AccountTiers[account_key]（正在共享时由服务端传入池档位，来源 "pool"，未共享时为手动档位，来源 "manual"）。
+func resolveManualTierForCycle(rt *cycleRuntime, in Input, mode Mode) (string, string) {
 	prov := rt.out.Provider
 	isValid := func(tierID string) bool {
 		return tierID != "" && pricing.ValidQuotaTierForProvider(prov, tierID)
 	}
-
-	isCustomGroup := false
-	activeInGroup := make(map[string]bool)
-	overlapActiveSet := make(map[string]bool)
-	for _, a := range in.GroupAssignments {
-		if a.GroupID != rt.wc.groupID || a.AccountKey == "" {
-			continue
+	if mode != ModePersonal {
+		if isValid(in.PoolQuotaTier) {
+			return in.PoolQuotaTier, "pool"
 		}
-		isCustomGroup = true
-		if a.ValidTo != 0 {
-			continue
-		}
-		activeInGroup[a.AccountKey] = true
-		if rt.wc.unknownWindow || a.ValidFrom == 0 || a.ValidFrom < rt.wc.endsAt {
-			overlapActiveSet[a.AccountKey] = true
-		}
+		return "", ""
 	}
-
-	// 1. 观测中出现过的账号，按最近观测时间降序（同时间按 account_key 升序）。
-	//    若为合并额度组，只采信目前仍在组内的账号。
-	if len(rt.wc.obs) > 0 {
-		latestByAcc := make(map[string]int64, len(rt.wc.obs))
-		for _, o := range rt.wc.obs {
-			if o.AccountRef == "" {
-				continue
-			}
-			if isCustomGroup && !activeInGroup[o.AccountRef] {
-				continue
-			}
-			if prev, ok := latestByAcc[o.AccountRef]; !ok || o.obsTS > prev {
-				latestByAcc[o.AccountRef] = o.obsTS
-			}
-		}
-		accs := make([]string, 0, len(latestByAcc))
-		for acc := range latestByAcc {
-			accs = append(accs, acc)
-		}
-		sort.Slice(accs, func(i, j int) bool {
-			if latestByAcc[accs[i]] != latestByAcc[accs[j]] {
-				return latestByAcc[accs[i]] > latestByAcc[accs[j]]
-			}
-			return accs[i] < accs[j]
-		})
-		for _, acc := range accs {
-			if t := in.AccountTiers[acc]; isValid(t) {
-				return t
-			}
-		}
-	}
-
-	// 2. 合并额度组当前仍在组内的账号（优先与本周期重叠者，其次组内其他活跃成员；按 account_key 升序）。
-	if isCustomGroup {
-		overlapAccs := make([]string, 0, len(overlapActiveSet))
-		otherAccs := make([]string, 0, len(activeInGroup))
-		for acc := range activeInGroup {
-			if overlapActiveSet[acc] {
-				overlapAccs = append(overlapAccs, acc)
-			} else {
-				otherAccs = append(otherAccs, acc)
-			}
-		}
-		sort.Strings(overlapAccs)
-		for _, acc := range overlapAccs {
-			if t := in.AccountTiers[acc]; isValid(t) {
-				return t
-			}
-		}
-		sort.Strings(otherAccs)
-		for _, acc := range otherAccs {
-			if t := in.AccountTiers[acc]; isValid(t) {
-				return t
-			}
-		}
-		return ""
-	}
-
-	// 3. 默认单账号额度组直接以 account_key 作为 groupID。
 	if t := in.AccountTiers[rt.wc.groupID]; isValid(t) {
-		return t
+		src := in.AccountTierSources[rt.wc.groupID]
+		if src == "" {
+			src = "manual"
+		}
+		return t, src
 	}
-	return ""
+	return "", ""
 }
 
-// ComputeQuotaValue 按周期提供方、额度池、手动/观测档位、官方已用比例与 tokshare 计费成本计算参考美元与统计覆盖率。
+// ComputeQuotaValue 按周期提供方、额度池、显式档位/观测档位、官方已用比例与 tokshare 计费成本计算参考美元与统计覆盖率。
 func ComputeQuotaValue(provider model.Provider, quotaPool, manualTier, observedPlanTier string, usedFraction, reportedUSD float64) (tierID, tierLabel, tierSource string, qv *QuotaValue) {
+	return computeQuotaValueWithSource(provider, quotaPool, manualTier, "", observedPlanTier, usedFraction, reportedUSD)
+}
+
+func computeQuotaValueWithSource(provider model.Provider, quotaPool, manualTier, manualSource, observedPlanTier string, usedFraction, reportedUSD float64) (tierID, tierLabel, tierSource string, qv *QuotaValue) {
 	tierID, tierSource = pricing.ResolveQuotaTier(provider, manualTier, observedPlanTier)
 	if tierID == "" {
 		return "", "", "", nil
+	}
+	if tierSource == "manual" && manualSource != "" {
+		tierSource = manualSource
 	}
 	if spec, ok := pricing.LookupQuotaTier(tierID); ok {
 		tierLabel = spec.Label

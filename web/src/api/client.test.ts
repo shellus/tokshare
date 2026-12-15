@@ -97,16 +97,23 @@ describe('v1.1 API client contract', () => {
     const fetchPool = mockFetchOnce(201, {
       id: 'pol_1',
       name: '研发组',
+      provider: 'google',
+      quota_tier: 'antigravity-ultra-20x',
       key: 'WXYZ5678MNPR',
       key_formatted: 'WXYZ-5678-MNPR',
       created_at: 2000,
     });
-    await api.createPool('研发组', 'Alice');
+    await api.createPool('研发组', 'Alice', 'google', 'antigravity-ultra-20x');
     expect(fetchPool).toHaveBeenCalledWith(
       '/api/v1/pools',
       expect.objectContaining({
         method: 'POST',
-        body: JSON.stringify({ name: '研发组', nickname: 'Alice' }),
+        body: JSON.stringify({
+          name: '研发组',
+          nickname: 'Alice',
+          provider: 'google',
+          quota_tier: 'antigravity-ultra-20x',
+        }),
       }),
     );
 

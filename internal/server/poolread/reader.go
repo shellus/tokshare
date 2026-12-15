@@ -47,20 +47,25 @@ const shareObsFilterSQL = `
 	)
 `
 
-// PoolInfo 返回拼车池基本信息、邀请信息、所有者标识与成员销毁导致的不完整周期标记。
+// PoolInfo 返回拼车池基本信息、厂商与套餐档位、邀请信息、池管理员标识与成员销毁导致的不完整周期标记。
 func (r *Reader) PoolInfo(ctx context.Context, poolID, viewerUserID string) (*PoolInfo, error) {
 	var info PoolInfo
 	var ownerID sql.NullString
 	var keyPlain string
 	err := r.db.QueryRowContext(ctx, `
-		SELECT p.id, p.name, p.owner_user_id, p.key_plain, p.created_at,
+		SELECT p.id, p.name, p.provider, p.quota_tier, p.owner_user_id, p.key_plain, p.created_at,
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL),
 			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = p.id AND s.valid_to IS NULL)
 		FROM pools p
 		WHERE p.id = ? AND p.disabled_at IS NULL
-	`, poolID).Scan(&info.ID, &info.Name, &ownerID, &keyPlain, &info.CreatedAt, &info.MemberCount, &info.ActiveShareCount)
+	`, poolID).Scan(&info.ID, &info.Name, &info.Provider, &info.QuotaTier, &ownerID, &keyPlain, &info.CreatedAt, &info.MemberCount, &info.ActiveShareCount)
 	if err != nil {
 		return nil, err
+	}
+	if info.QuotaTier != "" {
+		if spec, ok := pricing.LookupQuotaTier(info.QuotaTier); ok {
+			info.QuotaTierLabel = spec.Label
+		}
 	}
 	if ownerID.Valid {
 		v := ownerID.String
@@ -133,31 +138,6 @@ func buildEventWhere(poolID string, f PoolFilter) (string, []any) {
 	if f.Model != "" {
 		conds = append(conds, "e.model = ?")
 		args = append(args, f.Model)
-	}
-	if f.QuotaGroupID != "" {
-		if strings.HasPrefix(f.QuotaGroupID, "default:") {
-			accKey := strings.TrimPrefix(f.QuotaGroupID, "default:")
-			conds = append(conds, `a.account_key = ? AND NOT EXISTS (
-				SELECT 1 FROM quota_group_accounts qga
-				JOIN quota_groups qg ON qg.id = qga.group_id
-				WHERE qg.pool_id = ?
-					AND qga.account_key = a.account_key
-					AND e.effective_ts >= qga.valid_from
-					AND (qga.valid_to IS NULL OR e.effective_ts < qga.valid_to)
-			)`)
-			args = append(args, accKey, poolID)
-		} else {
-			conds = append(conds, `EXISTS (
-				SELECT 1 FROM quota_group_accounts qga
-				JOIN quota_groups qg ON qg.id = qga.group_id
-				WHERE qg.pool_id = ?
-					AND qg.id = ?
-					AND qga.account_key = a.account_key
-					AND e.effective_ts >= qga.valid_from
-					AND (qga.valid_to IS NULL OR e.effective_ts < qga.valid_to)
-			)`)
-			args = append(args, poolID, f.QuotaGroupID)
-		}
 	}
 	return strings.Join(conds, " AND "), args
 }
@@ -689,8 +669,11 @@ func (r *Reader) Shares(ctx context.Context, poolID string) ([]PoolShare, error)
 
 // Accounts 返回池中已共享过的账号（按 account_key 归并）及其共享用量。
 func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pricer Pricer, prices []PriceRule) ([]PoolAccount, error) {
+	var poolProvider, poolQuotaTier string
+	_ = r.db.QueryRowContext(ctx, `SELECT provider, quota_tier FROM pools WHERE id = ?`, poolID).Scan(&poolProvider, &poolQuotaTier)
+
 	rows, err := r.db.QueryContext(ctx, `
-		SELECT a.account_key, a.provider, a.kind, a.label, a.plan_tier, a.quota_tier,
+		SELECT a.account_key, a.provider, a.kind, a.label, a.plan_tier,
 			s.user_id, COALESCE(pm.nickname, ''), s.valid_to IS NULL AS is_active
 		FROM shares s
 		JOIN accounts a ON a.id = s.account_id
@@ -705,45 +688,29 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 
 	accMap := map[string]*PoolAccount{}
 	sharerSeen := map[string]map[string]bool{}
-	hasActiveQuotaTier := map[string]bool{}
 	for rows.Next() {
-		var key, provider, kind, label, planTier, quotaTier, userID, nickname string
+		var key, provider, kind, label, planTier, userID, nickname string
 		var active int
-		if err := rows.Scan(&key, &provider, &kind, &label, &planTier, &quotaTier, &userID, &nickname, &active); err != nil {
+		if err := rows.Scan(&key, &provider, &kind, &label, &planTier, &userID, &nickname, &active); err != nil {
 			return nil, err
 		}
 		pa, ok := accMap[key]
 		if !ok {
 			pa = &PoolAccount{
-				AccountKey:     key,
-				Provider:       provider,
-				Kind:           kind,
-				Label:          label,
-				PlanTier:       planTier,
-				QuotaTier:      quotaTier,
-				Clients:        make([]string, 0),
-				QuotaPools:     make([]string, 0),
-				QuotaGroupID:   "default:" + key,
-				QuotaGroupName: label,
-				ActiveSharers:  make([]SharerRef, 0),
+				AccountKey:    key,
+				Provider:      provider,
+				Kind:          kind,
+				Label:         label,
+				PlanTier:      planTier,
+				QuotaTier:     poolQuotaTier,
+				Clients:       make([]string, 0),
+				QuotaPools:    make([]string, 0),
+				ActiveSharers: make([]SharerRef, 0),
 			}
 			accMap[key] = pa
 			sharerSeen[key] = map[string]bool{}
-			if active != 0 && quotaTier != "" {
-				hasActiveQuotaTier[key] = true
-			}
-		} else {
-			if pa.PlanTier == "" && planTier != "" {
-				pa.PlanTier = planTier
-			}
-			if quotaTier != "" {
-				if active != 0 && !hasActiveQuotaTier[key] {
-					pa.QuotaTier = quotaTier
-					hasActiveQuotaTier[key] = true
-				} else if pa.QuotaTier == "" {
-					pa.QuotaTier = quotaTier
-				}
-			}
+		} else if pa.PlanTier == "" && planTier != "" {
+			pa.PlanTier = planTier
 		}
 		if active != 0 && !sharerSeen[key][userID] {
 			sharerSeen[key][userID] = true
@@ -754,34 +721,14 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 		return nil, err
 	}
 	for _, pa := range accMap {
-		eff, src := pricing.ResolveQuotaTier(model.Provider(pa.Provider), pa.QuotaTier, pa.PlanTier)
-		pa.EffectiveQuotaTier = eff
-		pa.QuotaTierSource = src
-	}
-
-	// 关联当前有效的手动合并额度组。
-	qgRows, err := r.db.QueryContext(ctx, `
-		SELECT qg.id, qg.name, qga.account_key
-		FROM quota_groups qg
-		JOIN quota_group_accounts qga ON qga.group_id = qg.id
-		WHERE qg.pool_id = ? AND qga.valid_to IS NULL
-	`, poolID)
-	if err != nil {
-		return nil, err
-	}
-	defer qgRows.Close()
-	for qgRows.Next() {
-		var qgID, qgName, accKey string
-		if err := qgRows.Scan(&qgID, &qgName, &accKey); err != nil {
-			return nil, err
+		if poolQuotaTier != "" && pricing.ValidQuotaTierForProvider(model.Provider(pa.Provider), poolQuotaTier) {
+			pa.EffectiveQuotaTier = poolQuotaTier
+			pa.QuotaTierSource = "pool"
+		} else {
+			eff, src := pricing.ResolveQuotaTier(model.Provider(pa.Provider), "", pa.PlanTier)
+			pa.EffectiveQuotaTier = eff
+			pa.QuotaTierSource = src
 		}
-		if pa, ok := accMap[accKey]; ok {
-			pa.QuotaGroupID = qgID
-			pa.QuotaGroupName = qgName
-		}
-	}
-	if err := qgRows.Err(); err != nil {
-		return nil, err
 	}
 
 	// 经 shares 过滤累加账号用量、客户端与最近使用时间。
@@ -856,129 +803,6 @@ func (r *Reader) Accounts(ctx context.Context, poolID string, from, to int64, pr
 	return out, nil
 }
 
-// QuotaGroups 返回池内的全部额度组（手动合并组 + 未合并账号的默认单账号组）。
-func (r *Reader) QuotaGroups(ctx context.Context, poolID string) ([]QuotaGroup, error) {
-	// 先取出池内已共享过的账号元数据（严格来自 shares）。
-	accMeta := map[string]struct {
-		provider string
-		kind     string
-		label    string
-	}{}
-	sRows, err := r.db.QueryContext(ctx, `
-		SELECT DISTINCT a.account_key, a.provider, a.kind, a.label
-		FROM shares s
-		JOIN accounts a ON a.id = s.account_id
-		WHERE s.pool_id = ?
-	`, poolID)
-	if err != nil {
-		return nil, err
-	}
-	defer sRows.Close()
-	for sRows.Next() {
-		var key, prov, kind, label string
-		if err := sRows.Scan(&key, &prov, &kind, &label); err != nil {
-			return nil, err
-		}
-		accMeta[key] = struct{ provider, kind, label string }{prov, kind, label}
-	}
-	if err := sRows.Err(); err != nil {
-		return nil, err
-	}
-
-	groups := make([]QuotaGroup, 0)
-	groupMap := map[string]*QuotaGroup{}
-	qgRows, err := r.db.QueryContext(ctx, `
-		SELECT id, provider, name
-		FROM quota_groups
-		WHERE pool_id = ?
-		ORDER BY created_at ASC, id ASC
-	`, poolID)
-	if err != nil {
-		return nil, err
-	}
-	defer qgRows.Close()
-	for qgRows.Next() {
-		var g QuotaGroup
-		if err := qgRows.Scan(&g.ID, &g.Provider, &g.Name); err != nil {
-			return nil, err
-		}
-		g.Accounts = make([]QuotaGroupAccount, 0)
-		groups = append(groups, g)
-		groupMap[g.ID] = &groups[len(groups)-1]
-	}
-	if err := qgRows.Err(); err != nil {
-		return nil, err
-	}
-
-	activeInCustom := map[string]bool{}
-	qgaRows, err := r.db.QueryContext(ctx, `
-		SELECT qga.group_id, qga.account_key, qga.valid_from, qga.valid_to
-		FROM quota_group_accounts qga
-		JOIN quota_groups qg ON qg.id = qga.group_id
-		WHERE qg.pool_id = ?
-		ORDER BY qga.id ASC
-	`, poolID)
-	if err != nil {
-		return nil, err
-	}
-	defer qgaRows.Close()
-	for qgaRows.Next() {
-		var gid, accKey string
-		var vf int64
-		var vt sql.NullInt64
-		if err := qgaRows.Scan(&gid, &accKey, &vf, &vt); err != nil {
-			return nil, err
-		}
-		g := groupMap[gid]
-		if g == nil {
-			continue
-		}
-		qga := QuotaGroupAccount{
-			AccountKey: accKey,
-			Label:      accMeta[accKey].label,
-			Provider:   accMeta[accKey].provider,
-			Kind:       accMeta[accKey].kind,
-			ValidFrom:  vf,
-		}
-		if vt.Valid {
-			v := vt.Int64
-			qga.ValidTo = &v
-		} else {
-			activeInCustom[accKey] = true
-		}
-		g.Accounts = append(g.Accounts, qga)
-	}
-	if err := qgaRows.Err(); err != nil {
-		return nil, err
-	}
-
-	// 为未归入任何活跃合并组的已共享账号补充默认单账号额度组。
-	keys := make([]string, 0, len(accMeta))
-	for k := range accMeta {
-		if !activeInCustom[k] {
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		m := accMeta[k]
-		groups = append(groups, QuotaGroup{
-			ID:        "default:" + k,
-			Provider:  m.provider,
-			Name:      m.label,
-			IsDefault: true,
-			Accounts: []QuotaGroupAccount{{
-				AccountKey: k,
-				Label:      m.label,
-				Provider:   m.provider,
-				Kind:       m.kind,
-				ValidFrom:  0,
-			}},
-		})
-	}
-	return groups, nil
-}
-
 // SharedObservations 返回经 shares 过滤的拼车池配额观测（供 cycles 模块使用）。
 func (r *Reader) SharedObservations(ctx context.Context, poolID string, from, to int64) ([]PoolObservation, error) {
 	conds := []string{shareObsFilterSQL}
@@ -1024,19 +848,9 @@ func (r *Reader) SharedObservations(ctx context.Context, poolID string, from, to
 	return out, rows.Err()
 }
 
-// SharedObservationsForAccounts 返回经 shares 过滤、指定 account_key 且 reset_at > minResetAt 的有效观测，
-// 供登录账号在缺乏自身 7d 观测时复用同额度组的 7d 周期起点。
-func (r *Reader) SharedObservationsForAccounts(ctx context.Context, poolID string, accountKeys []string, minResetAt int64) ([]PoolObservation, error) {
-	if len(accountKeys) == 0 {
-		return nil, nil
-	}
-	placeholders := make([]string, len(accountKeys))
-	args := make([]any, 0, len(accountKeys)+2)
-	args = append(args, poolID, minResetAt)
-	for i, k := range accountKeys {
-		placeholders[i] = "?"
-		args = append(args, k)
-	}
+// SharedObservationsForPool 返回本池经 shares 过滤且 reset_at > minResetAt 的有效观测，
+// 供登录账号在缺乏自身 7d 观测时复用同池当前 7d 周期起点。
+func (r *Reader) SharedObservationsForPool(ctx context.Context, poolID string, minResetAt int64) ([]PoolObservation, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT o.id, o.user_id, o.host_id, a.account_key,
 			o.quota_pool, o.used_fraction, o.reset_at, o.window_minutes,
@@ -1048,8 +862,7 @@ func (r *Reader) SharedObservationsForAccounts(ctx context.Context, poolID strin
 			AND o.disabled = 0
 			AND o.used_fraction > 0
 			AND o.reset_at > ?
-			AND a.account_key IN (`+strings.Join(placeholders, ",")+`)
-	`, args...)
+	`, poolID, minResetAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1180,7 +993,11 @@ func (r *Reader) membersMeta(ctx context.Context, poolID string) ([]PoolMember, 
 
 // LoadCycleInput 经由本只读入口一次性装载周期与份额计算所需的全部已过滤数据。
 // 为保证 10 万事件下的查询性能，只扫描一次 events 表，并直接由此次扫描结果推导产生过共享用量的主机。
-func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int64, quotaGroupID, quotaPool string, now int64, pricer Pricer, prices []PriceRule) (*CycleInput, error) {
+func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int64, quotaPool string, now int64, pricer Pricer, prices []PriceRule) (*CycleInput, error) {
+	var poolName, poolProvider, poolQuotaTier string
+	if err := r.db.QueryRowContext(ctx, `SELECT name, provider, quota_tier FROM pools WHERE id = ?`, poolID).Scan(&poolName, &poolProvider, &poolQuotaTier); err != nil {
+		return nil, err
+	}
 	members, err := r.membersMeta(ctx, poolID)
 	if err != nil {
 		return nil, err
@@ -1190,10 +1007,6 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		nickByUser[m.UserID] = m.Nickname
 	}
 	shares, err := r.Shares(ctx, poolID)
-	if err != nil {
-		return nil, err
-	}
-	groups, err := r.QuotaGroups(ctx, poolID)
 	if err != nil {
 		return nil, err
 	}
@@ -1210,35 +1023,7 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		return nil, err
 	}
 
-	// 严格经 shares 过滤读取池内已共享账号的手动套餐档位（活跃共享优先）。
-	accountTiers := make(map[string]string)
-	tRows, err := r.db.QueryContext(ctx, `
-		SELECT a.account_key, a.quota_tier
-		FROM shares s
-		JOIN accounts a ON a.id = s.account_id
-		WHERE s.pool_id = ? AND a.quota_tier != ''
-		ORDER BY a.account_key ASC, (s.valid_to IS NULL) DESC, s.id DESC
-	`, poolID)
-	if err != nil {
-		return nil, err
-	}
-	for tRows.Next() {
-		var accKey, qTier string
-		if err := tRows.Scan(&accKey, &qTier); err != nil {
-			tRows.Close()
-			return nil, err
-		}
-		if _, exists := accountTiers[accKey]; !exists {
-			accountTiers[accKey] = qTier
-		}
-	}
-	if err := tRows.Err(); err != nil {
-		tRows.Close()
-		return nil, err
-	}
-	tRows.Close()
-
-	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to, QuotaGroupID: quotaGroupID})
+	where, whereArgs := buildEventWhere(poolID, PoolFilter{From: from, To: to})
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT e.event_id, e.ts, e.effective_ts, e.clock_offset,
 			e.user_id, e.host_id,
@@ -1329,11 +1114,12 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 
 	return &CycleInput{
 		PoolID:            poolID,
+		PoolName:          poolName,
+		PoolProvider:      poolProvider,
+		PoolQuotaTier:     poolQuotaTier,
 		Members:           members,
 		Hosts:             hosts,
-		AccountTiers:      accountTiers,
 		Shares:            shares,
-		QuotaGroups:       groups,
 		Events:            events,
 		Observations:      obs,
 		RejectedEvents:    rejected,
@@ -1341,7 +1127,6 @@ func (r *Reader) LoadCycleInput(ctx context.Context, poolID string, from, to int
 		Prices:            prices,
 		From:              from,
 		To:                to,
-		QuotaGroupID:      quotaGroupID,
 		QuotaPool:         quotaPool,
 	}, nil
 }

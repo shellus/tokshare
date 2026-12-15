@@ -99,7 +99,15 @@ async function main() {
   const bob = (await req('POST', '/api/v1/users', { body: { name: 'Bob' } })).json;
   const carol = (await req('POST', '/api/v1/users', { body: { name: 'Carol' } })).json;
   const pool = (
-    await req('POST', '/api/v1/pools', { bearer: alice.key, body: { name: '核心研发拼车组', nickname: 'Alice' } })
+    await req('POST', '/api/v1/pools', {
+      bearer: alice.key,
+      body: {
+        name: '核心研发拼车组',
+        nickname: 'Alice',
+        provider: 'google',
+        quota_tier: 'antigravity-ultra-20x',
+      },
+    })
   ).json;
 
   // 2. 合成账号定义（全部使用 RFC 2606 example.invalid 域名与合成指纹）
@@ -941,22 +949,10 @@ async function main() {
     body: { pool_key: pool.key, nickname: 'Carol' },
   });
 
-  // 5. 各自共享拼车账号（Alice 共享 Google/OpenAI 同邮箱双厂商账号、共登 Claude 与共享 API；保留私有 API 与双工作空间账号不共享）
-  const aliceShareKeys = new Set([
-    accAliceGoogle.key,
-    accAliceOpenAISameEmail.key,
-    accSharedClaude.key,
-    accSharedApi.key,
-  ]);
+  // 5. 各自共享同厂商（Google）登录账号进池（保留私有账号、其他厂商和 API 账号不共享）
+  const aliceShareKeys = new Set([accAliceGoogle.key]);
   const aliceAccs = (await req('GET', '/api/v1/me/accounts', { bearer: alice.key })).json.accounts;
   for (const acc of aliceAccs) {
-    if (acc.key === accAliceGoogle.key) {
-      // Alice 手动将 Google AI Ultra 账号设置为 Ultra 20x（观测无法区分 5x/20x）
-      await req('PATCH', `/api/v1/me/accounts/${acc.id}`, {
-        bearer: alice.key,
-        body: { quota_tier: 'antigravity-ultra-20x' },
-      });
-    }
     if (aliceShareKeys.has(acc.key)) {
       await req('POST', '/api/v1/me/shares', {
         bearer: alice.key,
@@ -967,101 +963,25 @@ async function main() {
 
   const bobAccs = (await req('GET', '/api/v1/me/accounts', { bearer: bob.key })).json.accounts;
   for (const acc of bobAccs) {
-    await req('POST', '/api/v1/me/shares', {
-      bearer: bob.key,
-      body: { pool_id: pool.id, account_id: acc.id },
-    });
+    if (acc.provider === 'google' && acc.kind === 'login') {
+      await req('POST', '/api/v1/me/shares', {
+        bearer: bob.key,
+        body: { pool_id: pool.id, account_id: acc.id },
+      });
+    }
   }
 
   const carolAccs = (await req('GET', '/api/v1/me/accounts', { bearer: carol.key })).json.accounts;
   for (const acc of carolAccs) {
-    await req('POST', '/api/v1/me/shares', {
-      bearer: carol.key,
-      body: { pool_id: pool.id, account_id: acc.id },
-    });
+    if (acc.provider === 'google' && acc.kind === 'login') {
+      await req('POST', '/api/v1/me/shares', {
+        bearer: carol.key,
+        body: { pool_id: pool.id, account_id: acc.id },
+      });
+    }
   }
 
-  // 6. API 账号的共享起点为创建时刻，短暂等待后补报两条共享 API 事件，用于展示「自然窗口 / 非官方周期」
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  const afterShareTs = Date.now();
-  await req('POST', '/api/v1/ingest', {
-    bearer: alice.key,
-    body: {
-      protocol: 1,
-      sent_at: afterShareTs,
-      heartbeat: {
-        host_id: 'host-alice-ws',
-        hostname: 'alice-workstation',
-        os: 'linux',
-        arch: 'amd64',
-        agent_version: '0.2.1',
-        channel: 'stable',
-        update_status: 'ok',
-        pending: 0,
-        backfilling: false,
-      },
-      accounts: [accSharedApi],
-      events: [
-        makeEvent({
-          id: 'evt-alice-shared-api-1',
-          ts: afterShareTs,
-          client: 'codex',
-          accountRef: accSharedApi.key,
-          confidence: 'exact',
-          model: 'gpt-5.2-codex',
-          input: 120_000,
-          cacheRead: 260_000,
-          output: 46_000,
-          reasoning: 11_000,
-        }),
-      ],
-    },
-  });
-  await req('POST', '/api/v1/ingest', {
-    bearer: bob.key,
-    body: {
-      protocol: 1,
-      sent_at: afterShareTs,
-      heartbeat: {
-        host_id: 'host-bob-win',
-        hostname: 'bob-desktop',
-        os: 'windows',
-        arch: 'amd64',
-        agent_version: '0.2.1',
-        channel: 'stable',
-        update_status: 'ok',
-        pending: 0,
-        backfilling: false,
-      },
-      accounts: [accSharedApi],
-      events: [
-        makeEvent({
-          id: 'evt-bob-shared-api-1',
-          ts: afterShareTs,
-          client: 'codex',
-          accountRef: accSharedApi.key,
-          confidence: 'exact',
-          model: 'gpt-5.2-codex',
-          input: 85_000,
-          cacheRead: 190_000,
-          output: 31_000,
-          reasoning: 7_500,
-        }),
-      ],
-    },
-  });
-
-  // 7. 池管理员将 3 个 Google 登录账号合并为“Google 家庭组（混合）”
-  await req('POST', `/api/v1/pools/${encodeURIComponent(pool.id)}/admin/quota-groups/merge`, {
-    bearer: alice.key,
-    body: {
-      name: 'Google 家庭组',
-      account_keys: [accAliceGoogle.key, accBobGoogle.key, accSharedGoogle.key],
-      effective_at: 0,
-    },
-  });
-
-  // 8. 若提供了站点管理员密码，则写入合成站点价格覆盖规则（用于展示「站点覆盖」与「内置官方价」对照）
+  // 6. 若提供了站点管理员密码，则写入合成站点价格覆盖规则（用于展示「站点覆盖」与「内置官方价」对照）
   let sitePricesSeeded = 0;
   if (adminPassword) {
     const loginRes = await req('POST', '/api/v1/site-admin/session', {

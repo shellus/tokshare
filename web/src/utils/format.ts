@@ -249,16 +249,14 @@ export function incompleteReasonLabel(reason: IncompleteReason | string): string
       return '周期开始后才开始共享';
     case 'share_stopped':
       return '周期内停止共享';
-    case 'quota_group_changed':
-      return '周期内额度组归属变化';
     case 'rejected_events':
       return '周期内存在被拒事件';
     case 'unpriced_model':
       return '存在未定价模型用量';
     case 'host_offline_unbackfilled':
-      return '有客户端离线尚未补报';
+      return '有采集器离线尚未补报';
     case 'member_destroyed':
-      return '有成员销毁了个人空间';
+      return '有成员销毁了用户数据';
     case 'conflict':
       return '重置时间观测存在冲突';
     default:

@@ -242,7 +242,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.db.ExecContext(r.Context(), `
 		INSERT INTO users (id, key_hash, key_plain, name, created_at) VALUES (?, ?, ?, ?, ?)
 	`, id, keyHash, rawKey, name, now); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "创建个人空间失败")
+		writeError(w, http.StatusInternalServerError, "internal_error", "创建用户失败")
 		return
 	}
 
@@ -262,8 +262,10 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name     string `json:"name"`
-		Nickname string `json:"nickname"`
+		Name      string `json:"name"`
+		Nickname  string `json:"nickname"`
+		Provider  string `json:"provider"`
+		QuotaTier string `json:"quota_tier"`
 	}
 	if err := decodeJSON(r, &req, 16<<10); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "JSON 格式无效")
@@ -278,6 +280,22 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
 	if !validNick || nick == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "昵称必填且不得超过 64 个字符")
 		return
+	}
+	provider := model.Provider(strings.ToLower(strings.TrimSpace(req.Provider)))
+	if !isValidProvider(provider) {
+		writeError(w, http.StatusBadRequest, "bad_request", "请选择有效的厂商（google / anthropic / openai）")
+		return
+	}
+	quotaTier := strings.ToLower(strings.TrimSpace(req.QuotaTier))
+	quotaTierLabel := ""
+	if quotaTier != "" {
+		if !pricing.ValidQuotaTierForProvider(provider, quotaTier) {
+			writeError(w, http.StatusBadRequest, "bad_request", "套餐档位无效或与所选厂商不匹配")
+			return
+		}
+		if spec, ok := pricing.LookupQuotaTier(quotaTier); ok {
+			quotaTierLabel = spec.Label
+		}
 	}
 
 	ip := s.clientIP(r)
@@ -307,9 +325,9 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO pools (id, key_hash, key_plain, owner_user_id, name, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)
-	`, id, keyHash, rawKey, userID, name, now); err != nil {
+		INSERT INTO pools (id, key_hash, key_plain, owner_user_id, name, provider, quota_tier, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`, id, keyHash, rawKey, userID, name, string(provider), quotaTier, now); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "创建拼车池失败")
 		return
 	}
@@ -329,15 +347,18 @@ func (s *Server) handleCreatePool(w http.ResponseWriter, r *http.Request) {
 	formatted := model.FormatKey(rawKey)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"id":            id,
-		"name":          name,
-		"nickname":      nick,
-		"owner_user_id": userID,
-		"is_owner":      true,
-		"key":           rawKey,
-		"key_formatted": formatted,
-		"invite_path":   "/join/" + formatted,
-		"created_at":    now,
+		"id":               id,
+		"name":             name,
+		"provider":         string(provider),
+		"quota_tier":       quotaTier,
+		"quota_tier_label": quotaTierLabel,
+		"nickname":         nick,
+		"owner_user_id":    userID,
+		"is_owner":         true,
+		"key":              rawKey,
+		"key_formatted":    formatted,
+		"invite_path":      "/join/" + formatted,
+		"created_at":       now,
 	})
 }
 
@@ -391,7 +412,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		`, kh).Scan(&uid, &uname, &username, &pwHash, &keyPlain, &uCreated, &uDisabled)
 		if err == nil {
 			if uDisabled.Valid {
-				writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
+				writeError(w, http.StatusForbidden, "disabled", "该用户已被站点管理员停用")
 				return
 			}
 			// 旧数据没有保存 KEY 原文时，登录成功即回填。
@@ -519,7 +540,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		FROM users u WHERE u.id = ?
 	`, userID).Scan(&id, &name, &username, &pwHash, &createdAt, &hostCount, &poolCount, &unsharedCount, &unknownCount, &invalidAssignCount, &invalidManualEventsCount)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "读取个人空间信息失败")
+		writeError(w, http.StatusInternalServerError, "internal_error", "读取用户信息失败")
 		return
 	}
 	resp := userProfilePayload(id, name, username, pwHash != "", createdAt)
@@ -763,7 +784,7 @@ func (s *Server) handleDeleteMe(w http.ResponseWriter, r *http.Request) {
 		Confirm bool `json:"confirm"`
 	}
 	if err := decodeJSON(r, &req, 4<<10); err != nil || !req.Confirm {
-		writeError(w, http.StatusBadRequest, "bad_request", "销毁空间需提供 confirm: true")
+		writeError(w, http.StatusBadRequest, "bad_request", "销毁用户数据需提供 confirm: true")
 		return
 	}
 	ctx := r.Context()
@@ -836,7 +857,7 @@ func (s *Server) handleDeleteMe(w http.ResponseWriter, r *http.Request) {
 	}
 	// ON DELETE CASCADE 会一并移除该用户的 hosts、accounts、shares、pool_members、events、quota_observations 等全部数据。
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, userID); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "销毁个人空间失败")
+		writeError(w, http.StatusInternalServerError, "internal_error", "销毁用户失败")
 		return
 	}
 	if err := tx.Commit(); err != nil {
@@ -1261,11 +1282,14 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	type activeShareRef struct {
-		ShareID       int64  `json:"share_id"`
-		PoolID        string `json:"pool_id"`
-		PoolName      string `json:"pool_name"`
-		ValidFrom     int64  `json:"valid_from"`
-		StartResolved bool   `json:"start_resolved"`
+		ShareID            int64  `json:"share_id"`
+		PoolID             string `json:"pool_id"`
+		PoolName           string `json:"pool_name"`
+		PoolProvider       string `json:"pool_provider"`
+		PoolQuotaTier      string `json:"pool_quota_tier"`
+		PoolQuotaTierLabel string `json:"pool_quota_tier_label"`
+		ValidFrom          int64  `json:"valid_from"`
+		StartResolved      bool   `json:"start_resolved"`
 	}
 	type accResp struct {
 		ID                 int64                 `json:"id"`
@@ -1462,7 +1486,7 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sRows, err := s.readDB.QueryContext(ctx, `
-		SELECT s.id, s.account_id, s.pool_id, p.name, s.valid_from, s.start_resolved
+		SELECT s.id, s.account_id, s.pool_id, p.name, p.provider, p.quota_tier, s.valid_from, s.start_resolved
 		FROM shares s
 		JOIN pools p ON p.id = s.pool_id
 		WHERE s.user_id = ? AND s.valid_to IS NULL AND p.disabled_at IS NULL
@@ -1475,19 +1499,31 @@ func (s *Server) handleMeAccounts(w http.ResponseWriter, r *http.Request) {
 	defer sRows.Close()
 	for sRows.Next() {
 		var sid, aid, vf int64
-		var pid, pname string
+		var pid, pname, pprov, ptier string
 		var resolved int
-		if err := sRows.Scan(&sid, &aid, &pid, &pname, &vf, &resolved); err != nil {
+		if err := sRows.Scan(&sid, &aid, &pid, &pname, &pprov, &ptier, &vf, &resolved); err != nil {
 			continue
+		}
+		ptierLabel := ""
+		if ptier != "" {
+			if spec, ok := pricing.LookupQuotaTier(ptier); ok {
+				ptierLabel = spec.Label
+			}
 		}
 		if idx, ok := byID[aid]; ok {
 			accounts[idx].ActiveShares = append(accounts[idx].ActiveShares, activeShareRef{
-				ShareID:       sid,
-				PoolID:        pid,
-				PoolName:      pname,
-				ValidFrom:     vf,
-				StartResolved: resolved != 0,
+				ShareID:            sid,
+				PoolID:             pid,
+				PoolName:           pname,
+				PoolProvider:       pprov,
+				PoolQuotaTier:      ptier,
+				PoolQuotaTierLabel: ptierLabel,
+				ValidFrom:          vf,
+				StartResolved:      resolved != 0,
 			})
+			// 正在共享的账号档位随拼车池决定。
+			accounts[idx].EffectiveQuotaTier = ptier
+			accounts[idx].QuotaTierSource = "pool"
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
@@ -1665,8 +1701,17 @@ func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from
 		return nil, err
 	}
 
-	// 2. 账号元数据。
-	aRows, err := s.readDB.QueryContext(ctx, `SELECT account_key, provider, label, quota_tier FROM accounts WHERE user_id = ?`, userID)
+	// 2. 账号元数据（正在共享的账号以所在拼车池档位为准，未共享的账号以手动档位为准）。
+	aRows, err := s.readDB.QueryContext(ctx, `
+		SELECT a.account_key, a.provider, a.label, a.quota_tier,
+			(SELECT p.quota_tier FROM shares s JOIN pools p ON p.id = s.pool_id
+			 WHERE s.account_id = a.id AND s.valid_to IS NULL AND p.disabled_at IS NULL
+			 ORDER BY s.id DESC LIMIT 1) AS active_pool_tier,
+			EXISTS(SELECT 1 FROM shares s JOIN pools p ON p.id = s.pool_id
+			 WHERE s.account_id = a.id AND s.valid_to IS NULL AND p.disabled_at IS NULL) AS is_shared
+		FROM accounts a
+		WHERE a.user_id = ?
+	`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1674,8 +1719,18 @@ func (s *Server) loadPersonalCycleInput(ctx context.Context, userID string, from
 	accounts := make([]PersonalAccountMeta, 0)
 	for aRows.Next() {
 		var a PersonalAccountMeta
-		if err := aRows.Scan(&a.Key, &a.Provider, &a.Label, &a.QuotaTier); err != nil {
+		var poolTier sql.NullString
+		var isShared int
+		if err := aRows.Scan(&a.Key, &a.Provider, &a.Label, &a.QuotaTier, &poolTier, &isShared); err != nil {
 			return nil, err
+		}
+		if isShared != 0 {
+			a.QuotaTier = poolTier.String
+			if a.QuotaTier != "" {
+				a.QuotaTierSource = "pool"
+			}
+		} else if a.QuotaTier != "" {
+			a.QuotaTierSource = "manual"
 		}
 		accounts = append(accounts, a)
 	}
@@ -2139,7 +2194,7 @@ func (s *Server) handleListMePools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := s.readDB.QueryContext(r.Context(), `
-		SELECT pm.pool_id, p.name, p.owner_user_id, pm.nickname, pm.joined_at, pm.left_at,
+		SELECT pm.pool_id, p.name, p.provider, p.quota_tier, p.owner_user_id, pm.nickname, pm.joined_at, pm.left_at,
 			(SELECT COUNT(*) FROM shares s WHERE s.pool_id = pm.pool_id AND s.user_id = pm.user_id AND s.valid_to IS NULL)
 		FROM pool_members pm
 		JOIN pools p ON p.id = pm.pool_id
@@ -2155,6 +2210,9 @@ func (s *Server) handleListMePools(w http.ResponseWriter, r *http.Request) {
 	type item struct {
 		PoolID           string  `json:"pool_id"`
 		PoolName         string  `json:"pool_name"`
+		Provider         string  `json:"provider"`
+		QuotaTier        string  `json:"quota_tier"`
+		QuotaTierLabel   string  `json:"quota_tier_label"`
 		OwnerUserID      *string `json:"owner_user_id"`
 		IsOwner          bool    `json:"is_owner"`
 		Nickname         string  `json:"nickname"`
@@ -2168,9 +2226,14 @@ func (s *Server) handleListMePools(w http.ResponseWriter, r *http.Request) {
 		var it item
 		var ownerID sql.NullString
 		var left sql.NullInt64
-		if err := rows.Scan(&it.PoolID, &it.PoolName, &ownerID, &it.Nickname, &it.JoinedAt, &left, &it.ActiveShareCount); err != nil {
+		if err := rows.Scan(&it.PoolID, &it.PoolName, &it.Provider, &it.QuotaTier, &ownerID, &it.Nickname, &it.JoinedAt, &left, &it.ActiveShareCount); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描拼车池列表失败")
 			return
+		}
+		if it.QuotaTier != "" {
+			if spec, ok := pricing.LookupQuotaTier(it.QuotaTier); ok {
+				it.QuotaTierLabel = spec.Label
+			}
 		}
 		if ownerID.Valid {
 			v := ownerID.String
@@ -2331,6 +2394,7 @@ func (s *Server) leaveOrRemoveMember(ctx context.Context, poolID, userID string)
 		return false, err
 	}
 	s.cycleCache.Invalidate("pool", poolID)
+	s.cycleCache.Invalidate("user", userID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "member", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "member", TS: now})
 	return true, nil
@@ -2345,7 +2409,7 @@ func (s *Server) handleLeavePool(w http.ResponseWriter, r *http.Request) {
 	var ownerID sql.NullString
 	err := s.readDB.QueryRowContext(r.Context(), `SELECT owner_user_id FROM pools WHERE id = ?`, poolID).Scan(&ownerID)
 	if err == nil && ownerID.Valid && ownerID.String == userID {
-		writeError(w, http.StatusConflict, "conflict", "拼车池所有者不能退出，如需解散请销毁拼车池")
+		writeError(w, http.StatusConflict, "conflict", "池管理员不能退出，如需解散请销毁拼车池")
 		return
 	}
 	removed, err := s.leaveOrRemoveMember(r.Context(), poolID, userID)
@@ -2453,14 +2517,14 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	now := s.now().UnixMilli()
 
 	// 1. 必须是该池的活跃成员且池未停用。
-	var poolName string
+	var poolName, poolProvider string
 	var poolDisabled sql.NullInt64
 	err := s.db.QueryRowContext(ctx, `
-		SELECT p.name, p.disabled_at
+		SELECT p.name, p.provider, p.disabled_at
 		FROM pool_members pm
 		JOIN pools p ON p.id = pm.pool_id
 		WHERE pm.pool_id = ? AND pm.user_id = ? AND pm.left_at IS NULL
-	`, req.PoolID, userID).Scan(&poolName, &poolDisabled)
+	`, req.PoolID, userID).Scan(&poolName, &poolProvider, &poolDisabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusForbidden, "forbidden", "尚未加入该拼车池")
 		return
@@ -2474,7 +2538,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 2. 账号必须属于本人。
+	// 2. 账号必须属于本人，且必须为与池同厂商的登录账号。
 	var accKey, accProvider, accKind, accLabel string
 	err = s.db.QueryRowContext(ctx, `
 		SELECT account_key, provider, kind, label FROM accounts WHERE id = ? AND user_id = ?
@@ -2487,6 +2551,16 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "查询账号失败")
 		return
 	}
+	if model.AccountKind(accKind) != model.AccountLogin {
+		writeError(w, http.StatusBadRequest, "bad_request", "只允许共享登录账号，API KEY 账号不能共享进拼车池")
+		return
+	}
+	if poolProvider == "" || accProvider != poolProvider {
+		writeError(w, http.StatusBadRequest, "provider_mismatch",
+			fmt.Sprintf("该拼车池仅接受 %s 登录账号，当前账号为 %s",
+				providerDisplayName(model.Provider(poolProvider)), providerDisplayName(model.Provider(accProvider))))
+		return
+	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2495,43 +2569,60 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// 3. 同一账号在同一池不能同时存在两段活跃共享。
-	var activeExists int
+	// 3. 一个账号同一时间最多共享给一个拼车池（共登时，多人把同一账号共享给同一个池不受影响）。
+	var existingPoolID string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT 1 FROM shares WHERE pool_id = ? AND user_id = ? AND account_id = ? AND valid_to IS NULL
-	`, req.PoolID, userID, req.AccountID).Scan(&activeExists); err == nil {
-		writeError(w, http.StatusConflict, "conflict", "该账号已共享到此拼车池")
+		SELECT s.pool_id
+		FROM shares s
+		JOIN pools p ON p.id = s.pool_id
+		WHERE s.user_id = ? AND s.account_id = ? AND s.valid_to IS NULL AND p.disabled_at IS NULL
+		LIMIT 1
+	`, userID, req.AccountID).Scan(&existingPoolID); err == nil {
+		if existingPoolID == req.PoolID {
+			writeError(w, http.StatusConflict, "conflict", "该账号已共享到此拼车池")
+		} else {
+			writeError(w, http.StatusConflict, "conflict", "该账号已共享到其他拼车池，同一时间最多共享给一个拼车池")
+		}
+		return
+	}
+	var otherPoolID string
+	if err := tx.QueryRowContext(ctx, `
+		SELECT s.pool_id
+		FROM shares s
+		JOIN accounts a ON a.id = s.account_id
+		JOIN pools p ON p.id = s.pool_id
+		WHERE a.account_key = ? AND s.pool_id != ? AND s.valid_to IS NULL AND p.disabled_at IS NULL
+		LIMIT 1
+	`, accKey, req.PoolID).Scan(&otherPoolID); err == nil {
+		writeError(w, http.StatusConflict, "conflict", "该账号已在其他拼车池中共享，同一时间最多共享给一个拼车池")
 		return
 	}
 
 	// 4. 计算共享起点：
-	//    - API 账号：valid_from = now, start_resolved = 1。
-	//    - 登录账号：取该账号自身及同池同额度组（经 shares 过滤）各 7d 池包含 now 的当前周期的最早起点；
-	//      尚无 7d 观测时取 now 且 start_resolved = 0（24h 内收到自身或同组 7d 观测、或并入有 7d 观测的额度组时前移）。
+	//    取该账号自身及本拼车池（经 shares 过滤）各 7d 池包含 now 的当前周期的最早起点；
+	//    尚无 7d 观测时取 now 且 start_resolved = 0（24h 内收到自身或同池 7d 观测时前移）。
 	validFrom := now
 	startResolved := 1
-	if model.AccountKind(accKind) == model.AccountLogin {
-		earliest, found, err := findCurrent7dStartTx(ctx, tx, userID, req.AccountID, now)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "计算 7d 周期起点失败")
-			return
-		}
-		groupEarliest, groupFound, err := s.findGroup7dStart(ctx, tx, req.PoolID, accKey, now)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "计算额度组 7d 周期起点失败")
-			return
-		}
-		if groupFound && (!found || groupEarliest < earliest) {
-			earliest = groupEarliest
-			found = true
-		}
-		if found {
-			validFrom = earliest
-			startResolved = 1
-		} else {
-			validFrom = now
-			startResolved = 0
-		}
+	earliest, found, err := findCurrent7dStartTx(ctx, tx, userID, req.AccountID, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "计算 7d 周期起点失败")
+		return
+	}
+	poolEarliest, poolFound, err := s.findPool7dStart(ctx, req.PoolID, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "计算拼车池 7d 周期起点失败")
+		return
+	}
+	if poolFound && (!found || poolEarliest < earliest) {
+		earliest = poolEarliest
+		found = true
+	}
+	if found {
+		validFrom = earliest
+		startResolved = 1
+	} else {
+		validFrom = now
+		startResolved = 0
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -2539,6 +2630,10 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		VALUES (?, ?, ?, ?, ?, NULL, ?)
 	`, req.PoolID, userID, req.AccountID, now, validFrom, startResolved)
 	if err != nil {
+		if isSQLiteUniqueErr(err) {
+			writeError(w, http.StatusConflict, "conflict", "该账号已共享到其他拼车池，同一时间最多共享给一个拼车池")
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "创建共享记录失败")
 		return
 	}
@@ -2550,6 +2645,7 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cycleCache.Invalidate("pool", req.PoolID)
+	s.cycleCache.Invalidate("user", userID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "share", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: req.PoolID, Reason: "share", TS: now})
 
@@ -2652,6 +2748,7 @@ func (s *Server) handleStopShare(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cycleCache.Invalidate("pool", poolID)
+	s.cycleCache.Invalidate("user", userID)
 	s.sse.Publish(SSEEvent{Scope: "user", ID: userID, Reason: "share", TS: now})
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "share", TS: now})
 

@@ -62,7 +62,11 @@ export function QuotaValueSummary({ cycle, compact = false }: QuotaValueSummaryP
                   {qv.tier_label} · {quotaPoolLabel(cycle.quota_pool)}
                 </strong>
                 <span className="status-pill neutral">
-                  {qv.tier_source === 'auto' ? '自动识别' : '手动设置'}
+                  {qv.tier_source === 'pool'
+                    ? '随拼车池'
+                    : qv.tier_source === 'auto'
+                      ? '自动识别'
+                      : '手动设置'}
                 </span>
               </div>
               <div className="quota-ref-popover-row mono">

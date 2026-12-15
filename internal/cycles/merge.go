@@ -170,8 +170,9 @@ func newWorkCycle(seq int, o normObs) *workCycle {
 	return c
 }
 
-// mergeObservations 按 cycles.md 规则 1-6 将合法观测归并为各 (额度组, 额度池) 的周期列表。
-func mergeObservations(raw []SharedObservation, assignments []GroupAssignment) map[poolKey][]*workCycle {
+// mergeObservations 按 cycles.md 规则 1-6 将合法观测归并为周期列表：
+// 拼车池模式按 (拼车池, 额度池) 归并，个人模式按 (账号, 额度池) 归并。
+func mergeObservations(raw []SharedObservation, mode Mode, poolKeyID string) map[poolKey][]*workCycle {
 	buckets := make(map[poolKey][]normObs)
 	for _, o := range raw {
 		if o.Disabled || o.AccountRef == "" || o.QuotaPool == "" {
@@ -185,7 +186,10 @@ func mergeObservations(raw []SharedObservation, assignments []GroupAssignment) m
 		if o.ResetAt <= obsTS {
 			continue
 		}
-		groupID := ResolveQuotaGroup(o.AccountRef, obsTS, assignments)
+		groupID := o.AccountRef
+		if mode != ModePersonal {
+			groupID = poolKeyID
+		}
 		key := poolKey{groupID: groupID, quotaPool: o.QuotaPool}
 		buckets[key] = append(buckets[key], normObs{
 			SharedObservation: o,

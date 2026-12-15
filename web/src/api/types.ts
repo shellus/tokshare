@@ -65,6 +65,9 @@ export interface UpdateCredentialsPayload {
 export interface CreatePoolResponse {
   id: string;
   name: string;
+  provider: ProviderType;
+  quota_tier?: string;
+  quota_tier_label?: string;
   key: string;
   key_formatted: string;
   invite_path?: string;
@@ -75,6 +78,9 @@ export interface CreatePoolResponse {
 
 export interface InviteInfoResponse {
   pool_name: string;
+  provider?: ProviderType;
+  quota_tier?: string;
+  quota_tier_label?: string;
   member_count: number;
 }
 
@@ -278,6 +284,9 @@ export interface ActiveShareRef {
   share_id: number;
   pool_id: string;
   pool_name: string;
+  pool_provider?: string;
+  pool_quota_tier?: string;
+  pool_quota_tier_label?: string;
   valid_from: number;
   start_resolved: boolean;
 }
@@ -291,7 +300,7 @@ export interface PersonalAccount {
   plan_tier: string;
   quota_tier?: string;
   effective_quota_tier?: string;
-  quota_tier_source?: 'manual' | 'auto' | '';
+  quota_tier_source?: 'pool' | 'manual' | 'auto' | '';
   first_seen: number;
   last_seen: number;
   last_used_at?: number;
@@ -354,6 +363,9 @@ export interface CreateAssignmentResponse {
 export interface MePoolMembership {
   pool_id: string;
   pool_name: string;
+  provider?: ProviderType;
+  quota_tier?: string;
+  quota_tier_label?: string;
   nickname: string;
   joined_at: number;
   left_at: number | null;
@@ -398,6 +410,9 @@ export interface IncompleteMarker {
 export interface PoolInfo {
   id: string;
   name: string;
+  provider: ProviderType;
+  quota_tier?: string;
+  quota_tier_label?: string;
   created_at: number;
   member_count: number;
   active_share_count: number;
@@ -524,12 +539,10 @@ export interface PoolAccount {
   plan_tier: string;
   quota_tier?: string;
   effective_quota_tier?: string;
-  quota_tier_source?: 'manual' | 'auto' | '';
+  quota_tier_source?: 'pool' | 'manual' | 'auto' | '';
   clients?: string[];
   quota_pools?: string[];
   last_used_at?: number;
-  quota_group_id: string;
-  quota_group_name: string;
   active_sharers: SharerRef[];
   usage: UsageSummary;
 }
@@ -551,23 +564,6 @@ export interface PoolShare {
   start_resolved: boolean;
 }
 
-export interface QuotaGroupAccount {
-  account_key: string;
-  label: string;
-  provider?: string;
-  kind?: string;
-  valid_from: number;
-  valid_to: number | null;
-}
-
-export interface QuotaGroup {
-  id: string;
-  provider: string;
-  name: string;
-  is_default: boolean;
-  accounts: QuotaGroupAccount[];
-}
-
 // --- Cycles Types (exact match to internal/cycles/types.go JSON tags) ---
 
 export type CycleStatus = 'active' | 'ended' | 'early_reset' | 'conflict';
@@ -576,7 +572,6 @@ export type IncompleteReason =
   | 'member_joined'
   | 'share_started'
   | 'share_stopped'
-  | 'quota_group_changed'
   | 'rejected_events'
   | 'unpriced_model'
   | 'host_offline_unbackfilled'
@@ -621,7 +616,7 @@ export interface AppliedQuotaWeight {
 export interface CycleModelUsage {
   model: string;
   normalized_model: string;
-  quota_group_id?: string;
+  account_key?: string;
   tokens: TokensBreakdown;
   usd?: number;
   event_count: number;
@@ -665,7 +660,6 @@ export interface SuspiciousInterval {
 }
 
 export interface KCalibration {
-  quota_group_id: string;
   quota_pool: string;
   plan_tier?: string;
   status: KStatus;
@@ -713,7 +707,7 @@ export type CoverageStatus = 'low' | 'normal' | 'over_100' | 'used_too_small';
 export interface CycleQuotaValue {
   tier_id: string;
   tier_label: string;
-  tier_source: 'manual' | 'auto' | string;
+  tier_source: 'pool' | 'manual' | 'auto' | string;
   total_usd: number;
   used_usd: number;
   range_min_usd?: number;
@@ -729,14 +723,14 @@ export interface CycleQuotaValue {
 
 export interface Cycle {
   id: string;
-  quota_group_id: string;
-  quota_group_name: string;
+  account_key?: string;
+  account_label?: string;
   provider?: string;
   quota_pool: string;
   plan_tier?: string;
   quota_tier?: string;
   quota_tier_label?: string;
-  quota_tier_source?: 'manual' | 'auto' | '';
+  quota_tier_source?: 'pool' | 'manual' | 'auto' | '';
   quota_value?: CycleQuotaValue;
   window_minutes?: number;
   unknown_window?: boolean;
@@ -788,8 +782,8 @@ export interface NaturalWindow {
   label: string;
   unofficial: boolean;
   unofficial_label: string;
-  quota_group_id?: string;
-  quota_group_name?: string;
+  account_key?: string;
+  account_label?: string;
   starts_at: number;
   ends_at: number;
   reported_usd: number;
@@ -884,6 +878,8 @@ export interface SiteAdminUser {
 export interface SiteAdminPool {
   id: string;
   name: string;
+  provider?: string;
+  quota_tier?: string;
   created_at: number;
   disabled_at: number | null;
   member_count: number;

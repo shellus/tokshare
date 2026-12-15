@@ -167,7 +167,7 @@ func TestRework1QuotaBoundaryPersistsHeartbeatObsAndPartialEvents(t *testing.T) 
 func TestRework2ShareStartIgnoresZeroUsedSlidingReset(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, ukey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, _ := createPoolHelper(t, srv, ukey, "PoolZero", "Alice", "198.51.100.2")
+	pid, _ := createPoolWithProviderHelper(t, srv, ukey, "PoolZero", "Alice", "anthropic", "", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + ukey}
 	poolCookies := loginSessionHelper(t, srv, ukey)
 
@@ -323,7 +323,7 @@ func TestRework3ReinstallNewHostIDReconcileConverges(t *testing.T) {
 func TestRework4And5RejectedEventsPerCycleIsolationAndHostFields(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, _ := createPoolHelper(t, srv, aliceKey, "IntPool", "Alice", "198.51.100.2")
+	pid, _ := createPoolWithProviderHelper(t, srv, aliceKey, "IntPool", "Alice", "anthropic", "", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + aliceKey}
 	poolCookies := loginSessionHelper(t, srv, aliceKey)
 
@@ -543,7 +543,7 @@ func TestRound3CycleCacheTimeExpiry(t *testing.T) {
 		o.CycleCacheTTL = 30 * time.Second
 	})
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
-	pid, _ := createPoolHelper(t, srv, aliceKey, "TTLPool", "Alice", "198.51.100.2")
+	pid, _ := createPoolWithProviderHelper(t, srv, aliceKey, "TTLPool", "Alice", "anthropic", "", "198.51.100.2")
 	auth := map[string]string{"Authorization": "Bearer " + aliceKey}
 	poolCookies := loginSessionHelper(t, srv, aliceKey)
 

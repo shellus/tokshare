@@ -116,22 +116,13 @@ func TestGroupShareStartAlignedOnMergeAndPeerObs(t *testing.T) {
 	})
 	accBID := getTestAccountID(t, srv, u2Key, accB.Key)
 	_, vfB, resB := createTestShare(t, srv, u2Key, poolID, accBID)
-	if resB || vfB != now.UnixMilli() {
-		t.Fatalf("member share without own 7d obs should stay pending at now=%d, got %d %v", now.UnixMilli(), vfB, resB)
-	}
-
-	// 3. 管理员 1 小时后把 accA 和 accB 合并进同一额度组 -> accB 的待定共享应自动前移到 cycleStart！
-	clk.Advance(time.Hour)
-	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools/"+poolID+"/admin/quota-groups/merge", map[string]any{
-		"name":         "家庭组",
-		"account_keys": []string{accA.Key, accB.Key},
-	}, map[string]string{"Authorization": "Bearer " + u1Key}, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("merge failed: %d %s", rec.Code, rec.Body.String())
+	// 新模型下同一拼车池共用一份额度：u2 共享 accB 时直接对齐同池已有 7d 周期起点！
+	if !resB || vfB != cycleStart {
+		t.Fatalf("member share expected immediate alignment to pool 7d cycleStart=%d, got %d %v", cycleStart, vfB, resB)
 	}
 
 	// 核对共享记录已前移并 resolved=true，且共享前的事件在池总览中可见。
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+poolID+"/shares", nil,
+	rec := doReq(t, srv, http.MethodGet, "/api/v1/pools/"+poolID+"/shares", nil,
 		map[string]string{"Authorization": "Bearer " + u1Key}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("get pool shares failed: %d %s", rec.Code, rec.Body.String())
@@ -148,7 +139,7 @@ func TestGroupShareStartAlignedOnMergeAndPeerObs(t *testing.T) {
 		if s.AccountKey == accB.Key {
 			foundB = true
 			if s.ValidFrom != cycleStart || !s.StartResolved {
-				t.Fatalf("member share after merge expected valid_from=%d resolved=true, got %d %v", cycleStart, s.ValidFrom, s.StartResolved)
+				t.Fatalf("member share expected valid_from=%d resolved=true, got %d %v", cycleStart, s.ValidFrom, s.StartResolved)
 			}
 		}
 	}
@@ -165,7 +156,7 @@ func TestGroupShareStartAlignedOnMergeAndPeerObs(t *testing.T) {
 		Total int64 `json:"total"`
 	}](t, rec)
 	if evResp.Total != 1 {
-		t.Fatalf("expected pre-share event within 7d cycle to be included after group merge, got total=%d", evResp.Total)
+		t.Fatalf("expected pre-share event within 7d cycle to be included immediately, got total=%d", evResp.Total)
 	}
 }
 
@@ -215,7 +206,9 @@ func TestShareStartAlignedImmediatelyForSameAccountKeyAndPeerIngest(t *testing.T
 		t.Fatalf("second user sharing same account_key expected valid_from=%d resolved=true, got %d %v", cycleStart, vf2, res2)
 	}
 
-	// 场景 B：u1 和 u3 先共享（均无 7d 观测）并合并进新组，随后 2 小时内 u1 收到 7d 观测 -> 两人共享同时前移！
+	// 场景 B：在无 7d 观测的新池中，u1 和 u3 先共享（均无 7d 观测），随后 2 小时内 u1 收到 7d 观测 -> 两人共享同时前移！
+	pool2ID, pool2Key := createPoolHelper(t, srv, u1Key, "待定池", "U1", "198.51.100.15")
+	joinPoolByBearer(t, srv, u3Key, pool2Key, "U3")
 	accX := model.LoginAccount(model.ProviderGoogle, "group-x@example.invalid", "")
 	accY := model.LoginAccount(model.ProviderGoogle, "group-y@example.invalid", "")
 	ingestHelper(t, srv, u1Key, protocol.IngestRequest{
@@ -232,17 +225,10 @@ func TestShareStartAlignedImmediatelyForSameAccountKeyAndPeerIngest(t *testing.T
 	})
 	accXID := getTestAccountID(t, srv, u1Key, accX.Key)
 	accYID := getTestAccountID(t, srv, u3Key, accY.Key)
-	_, vfX, resX := createTestShare(t, srv, u1Key, poolID, accXID)
-	_, vfY, resY := createTestShare(t, srv, u3Key, poolID, accYID)
+	_, vfX, resX := createTestShare(t, srv, u1Key, pool2ID, accXID)
+	_, vfY, resY := createTestShare(t, srv, u3Key, pool2ID, accYID)
 	if resX || resY || vfX != now.UnixMilli() || vfY != now.UnixMilli() {
 		t.Fatalf("expected both pending initially, got X=(%d,%v) Y=(%d,%v)", vfX, resX, vfY, resY)
-	}
-	rec := doReq(t, srv, http.MethodPost, "/api/v1/pools/"+poolID+"/admin/quota-groups/merge", map[string]any{
-		"name":         "待定组",
-		"account_keys": []string{accX.Key, accY.Key},
-	}, map[string]string{"Authorization": "Bearer " + u1Key}, nil)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("merge pending group failed: %d %s", rec.Code, rec.Body.String())
 	}
 
 	clk.Advance(2 * time.Hour)
@@ -265,7 +251,7 @@ func TestShareStartAlignedImmediatelyForSameAccountKeyAndPeerIngest(t *testing.T
 		}},
 	})
 
-	rec = doReq(t, srv, http.MethodGet, "/api/v1/pools/"+poolID+"/shares", nil,
+	rec := doReq(t, srv, http.MethodGet, "/api/v1/pools/"+pool2ID+"/shares", nil,
 		map[string]string{"Authorization": "Bearer " + u1Key}, nil)
 	sharesResp := mustDecode[struct {
 		Shares []struct {

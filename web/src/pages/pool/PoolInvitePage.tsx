@@ -76,7 +76,7 @@ export default function PoolInvitePage() {
               <CopyButton value={inviteUrl} label="复制邀请链接" size="md" variant="filled" />
             </div>
           ) : (
-            <div className="notice-bar warn">当前未能获取到拼车 KEY，请刷新页面或联系所有者。</div>
+            <div className="notice-bar warn">当前未能获取到拼车 KEY，请刷新页面或联系池管理员。</div>
           )}
 
           {keyDisplay && (
@@ -111,7 +111,7 @@ export default function PoolInvitePage() {
           </div>
           <div className="panel-body-stack">
             <div className="text-secondary">
-              尚未安装客户端的车友可直接执行此命令：自动创建个人空间并加入本池，执行前将{' '}
+              尚未安装采集器的车友可直接执行此命令：自动创建用户并加入本池，执行前将{' '}
               <code className="mono">&lt;池内昵称&gt;</code> 替换为自己的昵称即可。
             </div>
 

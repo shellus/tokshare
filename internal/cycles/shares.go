@@ -66,7 +66,7 @@ func inferProviderFromAccountKey(accountKey string) model.Provider {
 	return ""
 }
 
-func normalizeEvents(in Input, catalog *pricing.Catalog, hostByID map[string]Host, groupMeta map[string]QuotaGroup) []normEvent {
+func normalizeEvents(in Input, catalog *pricing.Catalog, hostByID map[string]Host, mode Mode, poolKeyID string) []normEvent {
 	out := make([]normEvent, 0, len(in.Events))
 	for _, ev := range in.Events {
 		if ev.Deleted || ev.AccountRef == "" {
@@ -74,18 +74,23 @@ func normalizeEvents(in Input, catalog *pricing.Catalog, hostByID map[string]Hos
 		}
 		evTS := CorrectedTime(ev.TS, ev.ClockOffset)
 		userID := ev.UserID
-		// 规则：用量归属只由主机所属个人空间决定，不得用账号推断成员。
+		// 规则：用量归属只由主机所属用户决定，不得用账号推断成员。
 		if h, ok := hostByID[ev.HostID]; ok && h.UserID != "" {
 			userID = h.UserID
 		}
-		groupID := ResolveQuotaGroup(ev.AccountRef, evTS, in.GroupAssignments)
+		groupID := ev.AccountRef
+		if mode != ModePersonal {
+			groupID = poolKeyID
+		}
 		pr := catalog.Calculate(ev.Model, evTS, ev.Tokens)
 
 		var prov model.Provider
 		if pr.Entry != nil && pr.Entry.Provider != "" {
 			prov = pr.Entry.Provider
-		} else if gm, ok := groupMeta[groupID]; ok && gm.Provider != "" {
-			prov = gm.Provider
+		} else if mode != ModePersonal && in.PoolProvider != "" {
+			prov = in.PoolProvider
+		} else if p := in.AccountProviders[ev.AccountRef]; p != "" {
+			prov = model.Provider(p)
 		} else {
 			prov = inferProviderFromAccountKey(ev.AccountRef)
 		}
@@ -141,20 +146,23 @@ func addToModelBucket(m map[string]*modelBucket, groupID, rawModel, normModel st
 	b.eventCount++
 }
 
-func finalizeModelBuckets(m map[string]*modelBucket) []ModelUsage {
+func finalizeModelBuckets(m map[string]*modelBucket, includeAccountKey bool) []ModelUsage {
 	if len(m) == 0 {
 		return nil
 	}
 	out := make([]ModelUsage, 0, len(m))
 	for _, b := range m {
-		out = append(out, ModelUsage{
+		mu := ModelUsage{
 			Model:           b.modelName,
 			NormalizedModel: b.normModel,
-			QuotaGroupID:    b.groupID,
 			Tokens:          b.tokens,
 			USD:             b.usd,
 			EventCount:      b.eventCount,
-		})
+		}
+		if includeAccountKey {
+			mu.AccountKey = b.groupID
+		}
+		out = append(out, mu)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].USD != out[j].USD {
@@ -163,8 +171,8 @@ func finalizeModelBuckets(m map[string]*modelBucket) []ModelUsage {
 		if out[i].Tokens.Total() != out[j].Tokens.Total() {
 			return out[i].Tokens.Total() > out[j].Tokens.Total()
 		}
-		if out[i].QuotaGroupID != out[j].QuotaGroupID {
-			return out[i].QuotaGroupID < out[j].QuotaGroupID
+		if out[i].AccountKey != out[j].AccountKey {
+			return out[i].AccountKey < out[j].AccountKey
 		}
 		return out[i].Model < out[j].Model
 	})
@@ -258,60 +266,13 @@ func finalizeMemberUsage(m map[string]*usageBucket, nickByUser map[string]string
 	return out
 }
 
-// shareOverlapsGroup 判断共享段 s 是否在 [start, end) 内（或共享起止时刻）涉及目标额度组。
-func shareOverlapsGroup(s Share, groupID string, start, end int64, assignments []GroupAssignment) bool {
+// shareOverlapsCycle 判断共享段 s 是否与周期 [start, end) 存在交集。
+func shareOverlapsCycle(s Share, start, end int64) bool {
 	sEnd := s.ValidTo
 	if sEnd == 0 {
 		sEnd = math.MaxInt64
 	}
-	if s.ValidFrom >= end || sEnd <= start {
-		return false
-	}
-	checkPoints := []int64{max(start, s.ValidFrom)}
-	if s.ValidFrom >= start && s.ValidFrom < end {
-		checkPoints = append(checkPoints, s.ValidFrom)
-	}
-	if s.ValidTo > start && s.ValidTo < end {
-		checkPoints = append(checkPoints, s.ValidTo-1)
-	}
-	for _, a := range assignments {
-		if a.AccountKey == s.AccountKey {
-			if a.ValidFrom > start && a.ValidFrom < end {
-				checkPoints = append(checkPoints, a.ValidFrom)
-			}
-			if a.ValidTo > start && a.ValidTo < end {
-				checkPoints = append(checkPoints, a.ValidTo-1)
-			}
-		}
-	}
-	for _, pt := range checkPoints {
-		if ResolveQuotaGroup(s.AccountKey, pt, assignments) == groupID {
-			return true
-		}
-	}
-	return false
-}
-
-// accountBelongsToGroupInRange 判断账号在 [start, end) 任意时刻是否属于 groupID。
-func accountBelongsToGroupInRange(accountKey, groupID string, start, end int64, assignments []GroupAssignment) bool {
-	if ResolveQuotaGroup(accountKey, start, assignments) == groupID {
-		return true
-	}
-	if end > start && ResolveQuotaGroup(accountKey, end-1, assignments) == groupID {
-		return true
-	}
-	for _, a := range assignments {
-		if a.AccountKey != accountKey {
-			continue
-		}
-		if a.ValidFrom >= start && a.ValidFrom < end && ResolveQuotaGroup(accountKey, a.ValidFrom, assignments) == groupID {
-			return true
-		}
-		if a.ValidTo > start && a.ValidTo < end && ResolveQuotaGroup(accountKey, a.ValidTo-1, assignments) == groupID {
-			return true
-		}
-	}
-	return false
+	return s.ValidFrom < end && sEnd > start
 }
 
 func relevantHostsForCycle(rt *cycleRuntime, in Input) []Host {
@@ -323,7 +284,7 @@ func relevantHostsForCycle(rt *cycleRuntime, in Input) []Host {
 	}
 	relevantUsers := make(map[string]bool)
 	for _, s := range in.Shares {
-		if shareOverlapsGroup(s, rt.wc.groupID, rt.wc.startsAt, rt.wc.endsAt, in.GroupAssignments) {
+		if shareOverlapsCycle(s, rt.wc.startsAt, rt.wc.endsAt) {
 			relevantUsers[s.UserID] = true
 		}
 	}
@@ -348,7 +309,7 @@ func relevantHostsForCycle(rt *cycleRuntime, in Input) []Host {
 	return out
 }
 
-func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []IncompleteReason) {
+func evaluateCompleteness(rt *cycleRuntime, in Input, mode Mode, relHosts []Host) (bool, []IncompleteReason) {
 	c := rt.wc
 	if c.unknownWindow {
 		return false, nil
@@ -363,7 +324,7 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 		}
 	}
 
-	// 1. 周期开始后才有成员加入；以及销毁个人空间导致数据被移除。
+	// 1. 周期开始后才有成员加入；以及销毁用户导致数据被移除。
 	for _, m := range in.Members {
 		if m.JoinedAt > c.startsAt && m.JoinedAt < c.endsAt {
 			add(IncompleteMemberJoined)
@@ -377,7 +338,7 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 
 	// 2. 周期开始后才开始共享 / 周期内停止共享。
 	for _, s := range in.Shares {
-		if !shareOverlapsGroup(s, c.groupID, c.startsAt, c.endsAt, in.GroupAssignments) {
+		if !shareOverlapsCycle(s, c.startsAt, c.endsAt) {
 			continue
 		}
 		if s.ValidFrom > c.startsAt && s.ValidFrom < c.endsAt {
@@ -388,20 +349,7 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 		}
 	}
 
-	// 3. 周期内额度组归属变化。
-	for _, a := range in.GroupAssignments {
-		boundaryInCycle := (a.ValidFrom > c.startsAt && a.ValidFrom < c.endsAt) ||
-			(a.ValidTo > 0 && a.ValidTo > c.startsAt && a.ValidTo < c.endsAt)
-		if !boundaryInCycle {
-			continue
-		}
-		if a.GroupID == c.groupID || a.AccountKey == c.groupID ||
-			accountBelongsToGroupInRange(a.AccountKey, c.groupID, c.startsAt, c.endsAt, in.GroupAssignments) {
-			add(IncompleteQuotaGroupChanged)
-		}
-	}
-
-	// 4. 周期内有主机的事件被拒。
+	// 3. 周期内有主机的事件被拒。
 	relHostSet := make(map[string]bool, len(relHosts))
 	for _, h := range relHosts {
 		relHostSet[h.HostID] = true
@@ -412,7 +360,7 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 		if rej.At < c.startsAt || rej.At >= c.endsAt {
 			continue
 		}
-		if relHostSet[rej.HostID] || (rej.AccountKey != "" && ResolveQuotaGroup(rej.AccountKey, rej.At, in.GroupAssignments) == c.groupID) {
+		if relHostSet[rej.HostID] || (mode != ModePersonal && rej.AccountKey != "") || (mode == ModePersonal && rej.AccountKey == c.groupID) {
 			add(IncompleteRejectedEvents)
 		}
 	}
@@ -424,12 +372,12 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 		}
 	}
 
-	// 5. 存在未定价模型用量。
+	// 4. 存在未定价模型用量。
 	if len(rt.unpricedModels) > 0 {
 		add(IncompleteUnpricedModel)
 	}
 
-	// 6. 客户端离线后尚未补报（最后心跳早于周期起点 7 天以上的长期退役主机不计入）。
+	// 5. 客户端离线后尚未补报（最后心跳早于周期起点 7 天以上的长期退役主机不计入）。
 	for _, h := range relHosts {
 		if h.FirstSeen > 0 && h.FirstSeen >= c.endsAt {
 			continue
@@ -444,7 +392,7 @@ func evaluateCompleteness(rt *cycleRuntime, in Input, relHosts []Host) (bool, []
 		}
 	}
 
-	// 7. 冲突周期不参与 K 校准。
+	// 6. 冲突周期不参与 K 校准。
 	if c.conflict {
 		add(IncompleteConflict)
 	}
@@ -555,7 +503,7 @@ func percentile(values []float64, p float64) float64 {
 	return cp[lo]*(1-frac) + cp[hi]*frac
 }
 
-func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]string, groupID, groupName string) []NaturalWindow {
+func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]string, accountKey, accountLabel string) []NaturalWindow {
 	todayStart := in.TodayStart
 	if todayStart <= 0 {
 		t := time.UnixMilli(in.Now).UTC()
@@ -572,7 +520,8 @@ func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]str
 		{"last_7d", "近 7 天", in.Now - (7 * 24 * time.Hour).Milliseconds(), in.Now},
 	}
 
-	computeShare := in.Mode != ModePersonal
+	isPersonal := in.Mode == ModePersonal
+	computeShare := !isPersonal
 	out := make([]NaturalWindow, 0, len(specs))
 	for _, sp := range specs {
 		members := make(map[string]*usageBucket)
@@ -582,7 +531,7 @@ func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]str
 		var count int64
 
 		for _, ev := range events {
-			if groupID != "" && ev.groupID != groupID {
+			if accountKey != "" && ev.groupID != accountKey {
 				continue
 			}
 			if ev.evTS < sp.start || ev.evTS >= sp.end {
@@ -602,15 +551,15 @@ func buildNaturalWindows(in Input, events []normEvent, nickByUser map[string]str
 			Label:           sp.label,
 			Unofficial:      true,
 			UnofficialLabel: UnofficialLabel,
-			QuotaGroupID:    groupID,
-			QuotaGroupName:  groupName,
+			AccountKey:      accountKey,
+			AccountLabel:    accountLabel,
 			StartsAt:        sp.start,
 			EndsAt:          sp.end,
 			ReportedUSD:     totalUSD,
 			Tokens:          totalTokens,
 			EventCount:      count,
 			Members:         finalizeMemberUsage(members, nickByUser, totalUSD, computeShare, false),
-			UnpricedModels:  finalizeModelBuckets(unpriced),
+			UnpricedModels:  finalizeModelBuckets(unpriced, isPersonal),
 		})
 	}
 	return out

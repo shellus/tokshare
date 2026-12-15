@@ -58,12 +58,13 @@ type PersonalHostMeta struct {
 	Backfilling   bool
 }
 
-// PersonalAccountMeta 提供给个人空间周期计算的账号元数据。
+// PersonalAccountMeta 提供给个人周期计算的账号元数据。
 type PersonalAccountMeta struct {
-	Key       string
-	Provider  string
-	Label     string
-	QuotaTier string
+	Key             string
+	Provider        string
+	Label           string
+	QuotaTier       string
+	QuotaTierSource string
 }
 
 // PersonalCycleInput 是传给周期计算模块的个人空间数据。
@@ -314,15 +315,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/hosts", s.handlePoolHosts)
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/accounts", s.handlePoolAccounts)
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/shares", s.handlePoolShares)
-	s.mux.HandleFunc("GET /api/v1/pools/{id}/quota-groups", s.handlePoolQuotaGroups)
 	s.mux.HandleFunc("GET /api/v1/pools/{id}/cycles", s.handlePoolCycles)
 
-	// 拼车池管理（仅所有者）
-	s.mux.HandleFunc("PATCH /api/v1/pools/{id}/admin", s.handlePoolAdminRename)
+	// 拼车池管理（仅池管理员）
+	s.mux.HandleFunc("PATCH /api/v1/pools/{id}/admin", s.handlePoolAdminUpdate)
 	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/rotate-key", s.handlePoolAdminRotateKey)
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/admin/members/{user_id}", s.handlePoolAdminRemoveMember)
-	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/quota-groups/merge", s.handlePoolAdminMergeQuotaGroup)
-	s.mux.HandleFunc("POST /api/v1/pools/{id}/admin/quota-groups/{group_id}/split", s.handlePoolAdminSplitQuotaGroup)
 	s.mux.HandleFunc("DELETE /api/v1/pools/{id}/admin", s.handlePoolAdminDestroy)
 
 	// SSE
@@ -466,7 +464,7 @@ func (s *Server) authUserByBearer(w http.ResponseWriter, r *http.Request) (strin
 	`, kh).Scan(&userID, &keyPlain, &disabledAt)
 	if err == nil {
 		if disabledAt.Valid {
-			writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
+			writeError(w, http.StatusForbidden, "disabled", "该用户已被站点管理员停用")
 			return "", false
 		}
 		// 旧数据没有保存 KEY 原文时，用已验证的规范化 KEY 回填。
@@ -507,21 +505,21 @@ func (s *Server) authPersonal(w http.ResponseWriter, r *http.Request) (userID st
 	}
 	kind, subjectID, _, found := s.lookupSession(r.Context(), r, cookieSession)
 	if !found || kind != "user" {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "需要个人空间会话")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "需要登录用户会话")
 		return "", false, false
 	}
 	var disabledAt sql.NullInt64
 	err := s.readDB.QueryRowContext(r.Context(), `SELECT disabled_at FROM users WHERE id = ?`, subjectID).Scan(&disabledAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusUnauthorized, "unauthorized", "个人空间不存在或已销毁")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "用户不存在或已销毁")
 		return "", false, false
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "查询空间状态失败")
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询用户状态失败")
 		return "", false, false
 	}
 	if disabledAt.Valid {
-		writeError(w, http.StatusForbidden, "disabled", "该个人空间已被站点管理员停用")
+		writeError(w, http.StatusForbidden, "disabled", "该用户已被站点管理员停用")
 		return "", false, false
 	}
 	return subjectID, true, true
@@ -593,7 +591,7 @@ func (s *Server) authPoolOwner(w http.ResponseWriter, r *http.Request, poolID st
 		return "", false
 	}
 	if !ownerID.Valid || ownerID.String != userID {
-		writeError(w, http.StatusForbidden, "forbidden", "仅拼车池所有者可执行此操作")
+		writeError(w, http.StatusForbidden, "forbidden", "仅池管理员可执行此操作")
 		return "", false
 	}
 	return userID, true

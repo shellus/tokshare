@@ -159,7 +159,7 @@ export default function PoolMembersPage() {
                                   <span>{m.nickname}</span>
                                 </Link>
                                 {poolInfo.owner_user_id && m.user_id === poolInfo.owner_user_id && (
-                                  <span className="status-pill accent">所有者</span>
+                                  <span className="status-pill accent">池管理员</span>
                                 )}
                               </div>
                             </td>
@@ -215,7 +215,7 @@ export default function PoolMembersPage() {
                                 <span>{m.nickname}</span>
                               </Link>
                               {poolInfo.owner_user_id && m.user_id === poolInfo.owner_user_id && (
-                                <span className="status-pill accent">所有者</span>
+                                <span className="status-pill accent">池管理员</span>
                               )}
                             </div>
                             <span className={`status-pill ${m.active ? 'online' : 'neutral'}`}>

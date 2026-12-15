@@ -116,7 +116,7 @@ func TestPoolIsolationHTTPAndSSE(t *testing.T) {
 
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
 	_, bobKey := createUserHelper(t, srv, "Bob", "198.51.100.2")
-	pid, pkey := createPoolHelper(t, srv, aliceKey, "CarPool", "Alice", "198.51.100.3")
+	pid, pkey := createPoolWithProviderHelper(t, srv, aliceKey, "CarPool", "Alice", "anthropic", "", "198.51.100.3")
 
 	aliceCookies := loginSessionHelper(t, srv, aliceKey)
 	bobCookies := loginSessionHelper(t, srv, bobKey)
@@ -339,7 +339,7 @@ func TestShareLifecycleOverlapDedupAndStartAdvance(t *testing.T) {
 	srv, clk := newTestServer(t)
 	_, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.1")
 	_, ownerKey := createUserHelper(t, srv, "Owner", "198.51.100.2")
-	pid, pkey := createPoolHelper(t, srv, ownerKey, "PoolLife", "Owner", "198.51.100.3")
+	pid, pkey := createPoolWithProviderHelper(t, srv, ownerKey, "PoolLife", "Owner", "openai", "", "198.51.100.3")
 	aliceCookies := loginSessionHelper(t, srv, aliceKey)
 	poolCookies := loginSessionHelper(t, srv, ownerKey)
 

@@ -143,10 +143,10 @@ func TestLegacyMismatchedManualAssignmentInvalidatedAndReassignable(t *testing.T
 	hour := int64(time.Hour / time.Millisecond)
 
 	userID, aliceKey := createUserHelper(t, srv, "Alice", "198.51.100.41")
-	poolID, _ := createPoolHelper(t, srv, aliceKey, "Antigravity 拼车池", "Alice", "198.51.100.42")
+	poolID, _ := createPoolWithProviderHelper(t, srv, aliceKey, "OpenAI 拼车池", "Alice", "openai", "", "198.51.100.42")
 	auth := map[string]string{"Authorization": "Bearer " + aliceKey}
 
-	accOpenAIAPI := model.APIAccount(model.ProviderOpenAI, "https://router.example.invalid/v1", "")
+	accOpenAIAPI := model.LoginAccount(model.ProviderOpenAI, "codex-alice@example.invalid", "ws-1")
 	accGoogleLogin := model.LoginAccount(model.ProviderGoogle, "alice@example.invalid", "")
 
 	tBase := now - 2*hour
@@ -316,7 +316,7 @@ func TestLegacyMismatchedManualAssignmentInvalidatedAndReassignable(t *testing.T
 	}
 
 	// 池周期输入同样排除错配 manual 事件。
-	cycleIn, err := srv.PoolReader().LoadCycleInput(t.Context(), poolID, 0, 0, "", "", now, nil, nil)
+	cycleIn, err := srv.PoolReader().LoadCycleInput(t.Context(), poolID, 0, 0, "", now, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

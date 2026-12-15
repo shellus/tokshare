@@ -237,6 +237,9 @@ describe('PersonalSharesPage API account share warning', () => {
         {
           pool_id: 'pol_1',
           pool_name: 'Antigravity 拼车池',
+          provider: 'google',
+          quota_tier: 'antigravity-ultra-20x',
+          quota_tier_label: 'Ultra 20x',
           nickname: 'Alice',
           joined_at: now - 86400_000,
           left_at: null,
@@ -246,7 +249,7 @@ describe('PersonalSharesPage API account share warning', () => {
         },
       ],
     });
-    // 将 API 账号排在第一位，初始选中即触发 API 共享提示
+    // API 账号排在第一位，但拼车池仅接受同厂商登录账号，前端应自动排除 API 账号并选中 googleAcc
     vi.spyOn(api, 'getMeAccounts').mockResolvedValue({
       accounts: [apiAcc, googleAcc],
     });
@@ -270,23 +273,15 @@ describe('PersonalSharesPage API account share warning', () => {
 
     const preview = el.querySelector('[data-testid="share-account-preview"]');
     expect(preview).not.toBeNull();
-    expect(preview!.textContent).toContain('OpenAI');
-    expect(preview!.textContent).toContain('API');
-    expect(preview!.textContent).toContain('Codex');
-    expect(preview!.textContent).toContain('340.0K Token');
-    expect(preview!.textContent).toContain('$4.50');
-    expect(preview!.textContent).toContain('无官方额度池');
+    expect(preview!.textContent).toContain('Google');
+    expect(preview!.textContent).toContain('登录账号');
+    expect(preview!.textContent).toContain('Antigravity CLI');
+    expect(preview!.textContent).not.toContain('OpenAI');
 
-    const warning = el.querySelector('[data-testid="share-account-warning"]');
-    expect(warning).not.toBeNull();
-    expect(warning!.textContent).toContain('这是一个 API 账号，没有官方额度池');
-    expect(warning!.textContent).toContain('不参与官方周期份额');
-
-    // 确认只提示不禁止：提交按钮仍可用
     const submitBtn = el.querySelector('button[type="submit"]') as HTMLButtonElement | null;
     expect(submitBtn).not.toBeNull();
     expect(submitBtn!.disabled).toBe(false);
-    expect(submitBtn!.textContent).toContain('仍要共享此 API 账号');
+    expect(submitBtn!.textContent).toContain('开始共享');
   });
 
   it('shows localized quota pools and hides warning for a login account with quota pools', async () => {
@@ -325,6 +320,9 @@ describe('PersonalSharesPage API account share warning', () => {
         {
           pool_id: 'pol_1',
           pool_name: 'Antigravity 拼车池',
+          provider: 'google',
+          quota_tier: 'antigravity-ultra-20x',
+          quota_tier_label: 'Ultra 20x',
           nickname: 'Alice',
           joined_at: now - 86400_000,
           left_at: null,

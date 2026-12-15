@@ -296,4 +296,48 @@ describe('PersonalAccountsPage manual assignment filtering & invalid notices', (
     expect(appOptions.some((t) => t.includes('router.example.invalid'))).toBe(false);
     expect(appOptions.some((t) => t.includes('anth.example.invalid'))).toBe(false);
   });
+
+  it('shows 随拼车池：<档位> for actively shared accounts instead of manual tier selector', async () => {
+    mockMeProfile = {
+      id: 'usr_1',
+      name: 'Alice',
+      created_at: now - 86400_000,
+      host_count: 1,
+      pool_count: 1,
+      unshared_new_accounts_count: 0,
+      unknown_events_count: 0,
+      invalid_assignments_count: 0,
+      invalid_manual_events_count: 0,
+    };
+    const sharedGoogle: PersonalAccount = {
+      ...googleLogin,
+      id: 21,
+      key: 'login|google|shared@example.invalid|',
+      label: 'shared@example.invalid',
+      quota_tier: 'antigravity-ultra-20x',
+      quota_tier_source: 'pool',
+      ever_shared: true,
+      active_shares: [
+        {
+          share_id: 501,
+          pool_id: 'pol_1',
+          pool_name: '示例拼车池',
+          pool_quota_tier: 'antigravity-ultra-20x',
+          pool_quota_tier_label: 'Ultra 20x',
+          valid_from: now - 3600_000,
+          start_resolved: true,
+        },
+      ],
+    };
+
+    vi.spyOn(api, 'getMeAccounts').mockResolvedValue({
+      accounts: [sharedGoogle, googleLogin],
+    });
+    vi.spyOn(api, 'getMeHosts').mockResolvedValue({ hosts: [host] });
+    vi.spyOn(api, 'getMeAssignments').mockResolvedValue({ assignments: [] });
+
+    const el = await renderAccountsPage();
+    expect(el.textContent).toContain('随拼车池：Ultra 20x');
+    expect(el.textContent).toContain('示例拼车池');
+  });
 });

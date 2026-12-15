@@ -120,18 +120,17 @@ type TimeSeriesPoint struct {
 
 // PoolFilter 是拼车池总览与事件明细的通用筛选条件。
 type PoolFilter struct {
-	From         int64
-	To           int64
-	MemberID     string
-	HostID       string
-	Client       string
-	AccountKey   string
-	QuotaGroupID string
-	Model        string
-	Bucket       string // hour / day / auto
-	TZOffsetMin  int
-	Limit        int
-	Offset       int
+	From        int64
+	To          int64
+	MemberID    string
+	HostID      string
+	Client      string
+	AccountKey  string
+	Model       string
+	Bucket      string // hour / day / auto
+	TZOffsetMin int
+	Limit       int
+	Offset      int
 }
 
 // ResolveBucket 根据显式参数或时间跨度确定分桶粒度。
@@ -299,8 +298,6 @@ type PoolAccount struct {
 	Clients            []string     `json:"clients"`
 	QuotaPools         []string     `json:"quota_pools"`
 	LastUsedAt         int64        `json:"last_used_at"`
-	QuotaGroupID       string       `json:"quota_group_id"`
-	QuotaGroupName     string       `json:"quota_group_name"`
 	ActiveSharers      []SharerRef  `json:"active_sharers"`
 	Usage              UsageSummary `json:"usage"`
 }
@@ -320,23 +317,6 @@ type PoolShare struct {
 	ValidTo       *int64   `json:"valid_to"`
 	Active        bool     `json:"active"`
 	StartResolved bool     `json:"start_resolved"`
-}
-
-type QuotaGroupAccount struct {
-	AccountKey string `json:"account_key"`
-	Label      string `json:"label"`
-	Provider   string `json:"provider"`
-	Kind       string `json:"kind"`
-	ValidFrom  int64  `json:"valid_from"`
-	ValidTo    *int64 `json:"valid_to"`
-}
-
-type QuotaGroup struct {
-	ID        string              `json:"id"`
-	Provider  string              `json:"provider"`
-	Name      string              `json:"name"`
-	IsDefault bool                `json:"is_default"`
-	Accounts  []QuotaGroupAccount `json:"accounts"`
 }
 
 type PoolObservation struct {
@@ -367,6 +347,9 @@ type IncompleteMarker struct {
 type PoolInfo struct {
 	ID                   string             `json:"id"`
 	Name                 string             `json:"name"`
+	Provider             string             `json:"provider"`
+	QuotaTier            string             `json:"quota_tier"`
+	QuotaTierLabel       string             `json:"quota_tier_label"`
 	OwnerUserID          *string            `json:"owner_user_id"`
 	IsOwner              bool               `json:"is_owner"`
 	Key                  string             `json:"key"`
@@ -382,12 +365,13 @@ type PoolInfo struct {
 // CycleInput 是经 PoolReader 严格按 shares 过滤后提供给 internal/cycles 的只读输入。
 type CycleInput struct {
 	PoolID            string
+	PoolName          string
+	PoolProvider      string
+	PoolQuotaTier     string
 	Members           []PoolMember
 	Hosts             []PoolHost
 	Accounts          []PoolAccount
-	AccountTiers      map[string]string
 	Shares            []PoolShare
-	QuotaGroups       []QuotaGroup
 	Events            []PoolEvent
 	Observations      []PoolObservation
 	RejectedEvents    []RejectedEvent
@@ -395,6 +379,5 @@ type CycleInput struct {
 	Prices            []PriceRule
 	From              int64
 	To                int64
-	QuotaGroupID      string
 	QuotaPool         string
 }

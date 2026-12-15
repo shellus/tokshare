@@ -255,7 +255,7 @@ export default function PersonalAccountsPage() {
               <div>
                 <h2 className="panel-title">已发现账号（{accounts.length}）</h2>
                 <span className="text-caption">
-                  为支持参考值的登录账号选择套餐档位后，周期页将按社区实测估算 API 等值美元与统计覆盖率；共享账号的档位对同池成员可见。
+                  未共享的登录账号可手动选择套餐档位或自动识别；正在共享的账号以所在拼车池的套餐档位为准。
                 </span>
               </div>
               <Button component={Link} to="/me/shares" variant="default">
@@ -291,18 +291,23 @@ export default function PersonalAccountsPage() {
                       {accounts.map((a) => {
                         const recentCost = formatUsageCost(a.recent_usage);
                         const qPools = a.quota_pools || [];
+                        const activeShare = a.active_shares[0];
+                        const isShared = Boolean(activeShare);
+                        const poolTierLabel = activeShare?.pool_quota_tier
+                          ? activeShare.pool_quota_tier_label ||
+                            tierLabelMap[activeShare.pool_quota_tier] ||
+                            activeShare.pool_quota_tier
+                          : '未设置';
                         const providerTiers =
                           a.kind === 'login' ? tiersForProvider(quotaRefs, a.provider) : [];
                         const autoDetected =
-                          a.quota_tier_source === 'auto' && a.effective_quota_tier;
+                          !isShared && a.quota_tier_source === 'auto' && a.effective_quota_tier;
                         const autoLabel = autoDetected
                           ? tierLabelMap[a.effective_quota_tier!] || a.effective_quota_tier!
                           : '';
-                        const ambiguousHint = ambiguousTierHint(
-                          a.provider,
-                          a.plan_tier,
-                          a.effective_quota_tier,
-                        );
+                        const ambiguousHint = !isShared
+                          ? ambiguousTierHint(a.provider, a.plan_tier, a.effective_quota_tier)
+                          : null;
                         return (
                           <tr key={a.id}>
                             <td>
@@ -313,7 +318,16 @@ export default function PersonalAccountsPage() {
                               />
                             </td>
                             <td>
-                              {providerTiers.length > 0 ? (
+                              {isShared ? (
+                                <div className="tier-select-cell">
+                                  <span className="status-pill accent">
+                                    随拼车池：{poolTierLabel}
+                                  </span>
+                                  <div className="table-meta">
+                                    由「{activeShare.pool_name}」池管理员设置
+                                  </div>
+                                </div>
+                              ) : providerTiers.length > 0 ? (
                                 <div className="tier-select-cell">
                                   <Select
                                     size="sm"
@@ -418,18 +432,23 @@ export default function PersonalAccountsPage() {
                   <div className="mobile-stack-list tabular-nums">
                     {accounts.map((a) => {
                       const recentCost = formatUsageCost(a.recent_usage);
+                      const activeShare = a.active_shares[0];
+                      const isShared = Boolean(activeShare);
+                      const poolTierLabel = activeShare?.pool_quota_tier
+                        ? activeShare.pool_quota_tier_label ||
+                          tierLabelMap[activeShare.pool_quota_tier] ||
+                          activeShare.pool_quota_tier
+                        : '未设置';
                       const providerTiers =
                         a.kind === 'login' ? tiersForProvider(quotaRefs, a.provider) : [];
                       const autoDetected =
-                        a.quota_tier_source === 'auto' && a.effective_quota_tier;
+                        !isShared && a.quota_tier_source === 'auto' && a.effective_quota_tier;
                       const autoLabel = autoDetected
                         ? tierLabelMap[a.effective_quota_tier!] || a.effective_quota_tier!
                         : '';
-                      const ambiguousHint = ambiguousTierHint(
-                        a.provider,
-                        a.plan_tier,
-                        a.effective_quota_tier,
-                      );
+                      const ambiguousHint = !isShared
+                        ? ambiguousTierHint(a.provider, a.plan_tier, a.effective_quota_tier)
+                        : null;
                       return (
                         <div key={a.id} className="mobile-stack-item">
                           <div className="mobile-stack-head">
@@ -440,33 +459,42 @@ export default function PersonalAccountsPage() {
                               showQuotaPools
                             />
                           </div>
-                          {providerTiers.length > 0 && (
+                          {isShared ? (
                             <div className="tier-select-cell">
-                              <Select
-                                size="sm"
-                                label="套餐档位"
-                                value={a.quota_tier || ''}
-                                disabled={savingTierId === a.id}
-                                allowDeselect={false}
-                                data={[
-                                  {
-                                    value: '',
-                                    label: autoLabel ? `自动（${autoLabel}）` : '未设置',
-                                  },
-                                  ...providerTiers.map((t) => ({
-                                    value: t.id,
-                                    label: t.label,
-                                  })),
-                                ]}
-                                onChange={(val) => void handleQuotaTierChange(a, val ?? '')}
-                              />
-                              {autoDetected && (
-                                <div className="text-caption">已按观测档位自动带出</div>
-                              )}
-                              {ambiguousHint && (
-                                <div className="text-caption text-warn">{ambiguousHint}</div>
-                              )}
+                              <span className="status-pill accent">随拼车池：{poolTierLabel}</span>
+                              <div className="text-caption">
+                                由「{activeShare.pool_name}」池管理员设置
+                              </div>
                             </div>
+                          ) : (
+                            providerTiers.length > 0 && (
+                              <div className="tier-select-cell">
+                                <Select
+                                  size="sm"
+                                  label="套餐档位"
+                                  value={a.quota_tier || ''}
+                                  disabled={savingTierId === a.id}
+                                  allowDeselect={false}
+                                  data={[
+                                    {
+                                      value: '',
+                                      label: autoLabel ? `自动（${autoLabel}）` : '未设置',
+                                    },
+                                    ...providerTiers.map((t) => ({
+                                      value: t.id,
+                                      label: t.label,
+                                    })),
+                                  ]}
+                                  onChange={(val) => void handleQuotaTierChange(a, val ?? '')}
+                                />
+                                {autoDetected && (
+                                  <div className="text-caption">已按观测档位自动带出</div>
+                                )}
+                                {ambiguousHint && (
+                                  <div className="text-caption text-warn">{ambiguousHint}</div>
+                                )}
+                              </div>
+                            )
                           )}
                           <div className="action-row">
                             {a.active_shares.length > 0 ? (

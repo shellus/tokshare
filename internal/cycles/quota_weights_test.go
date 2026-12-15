@@ -32,12 +32,9 @@ func TestGeminiQuotaWeightsMixedSharesAndCoverage(t *testing.T) {
 			{HostID: "hA", UserID: "uA", FirstSeen: ms(base.Add(-24 * time.Hour)), LastHeartbeat: ms(base.Add(2 * time.Hour))},
 			{HostID: "hB", UserID: "uB", FirstSeen: ms(base.Add(-24 * time.Hour)), LastHeartbeat: ms(base.Add(2 * time.Hour))},
 		},
-		QuotaGroups: []QuotaGroup{
-			{ID: "login|google|acc1", Provider: model.ProviderGoogle, Name: "Pro Acc"},
-		},
-		AccountTiers: map[string]string{
-			"login|google|acc1": "antigravity-ultra-5x", // gemini-5h ref = $150
-		},
+		PoolID:        "pol_1",
+		PoolProvider:  model.ProviderGoogle,
+		PoolQuotaTier: "antigravity-ultra-5x", // gemini-5h ref = $150
 		Observations: []SharedObservation{
 			{
 				Observation: model.Observation{

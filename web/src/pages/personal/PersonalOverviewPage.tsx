@@ -188,7 +188,7 @@ export default function PersonalOverviewPage() {
       <div className="page-header">
         <div>
           <h1 className="page-title">个人用量概览</h1>
-          <p className="page-subtitle">汇总个人空间内所有机器与客户端的用量（含未共享账号与全部历史）</p>
+          <p className="page-subtitle">汇总用户名下所有主机与客户端的用量（含未共享账号与全部历史）</p>
         </div>
         <Button
           variant="default"

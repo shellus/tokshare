@@ -229,8 +229,8 @@ func TestAccountMetadataAndPoolIsolation(t *testing.T) {
 		"pool_id":    poolID,
 		"account_id": apiAcc.ID,
 	}, map[string]string{"Authorization": "Bearer " + aliceKey}, nil)
-	if apiShareRec.Code != http.StatusCreated {
-		t.Fatalf("POST /me/shares api: %d %s", apiShareRec.Code, apiShareRec.Body.String())
+	if apiShareRec.Code != http.StatusBadRequest {
+		t.Fatalf("POST /me/shares api must be rejected with 400, got %d %s", apiShareRec.Code, apiShareRec.Body.String())
 	}
 
 	// 校验 GET /api/v1/me/shares 返回 provider 与 kind
@@ -246,8 +246,8 @@ func TestAccountMetadataAndPoolIsolation(t *testing.T) {
 			Kind       string `json:"kind"`
 		} `json:"shares"`
 	}](t, meSharesRec)
-	if len(meShares.Shares) != 2 {
-		t.Fatalf("expected 2 shares, got %d", len(meShares.Shares))
+	if len(meShares.Shares) != 1 {
+		t.Fatalf("expected 1 share, got %d", len(meShares.Shares))
 	}
 	for _, s := range meShares.Shares {
 		if s.Provider == "" || s.Kind == "" {

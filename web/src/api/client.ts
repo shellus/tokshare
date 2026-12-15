@@ -27,7 +27,6 @@ import type {
   PriceRule,
   PriceRulePayload,
   PricingEntry,
-  QuotaGroup,
   QuotaRefCatalog,
   RotateKeyResponse,
   SessionResponse,
@@ -226,10 +225,10 @@ export const api = {
   deleteMeAssignment: (id: number) =>
     request<void>(`/api/v1/me/assignments/${id}`, { method: 'DELETE' }),
   getMePools: () => request<{ pools: MePoolMembership[] }>('/api/v1/me/pools'),
-  createPool: (name: string, nickname: string) =>
+  createPool: (name: string, nickname: string, provider: string, quota_tier?: string) =>
     request<CreatePoolResponse>('/api/v1/pools', {
       method: 'POST',
-      body: JSON.stringify({ name, nickname }),
+      body: JSON.stringify({ name, nickname, provider, quota_tier: quota_tier || '' }),
     }),
   joinPool: (pool_key: string, nickname: string) =>
     request<JoinPoolResponse>('/api/v1/me/pools', {
@@ -262,7 +261,6 @@ export const api = {
       host_id?: string;
       client?: string;
       account_key?: string;
-      quota_group_id?: string;
       model?: string;
       bucket?: string;
       tz_offset?: number;
@@ -280,7 +278,6 @@ export const api = {
       host_id?: string;
       client?: string;
       account_key?: string;
-      quota_group_id?: string;
       model?: string;
       limit?: number;
       offset?: number;
@@ -301,16 +298,11 @@ export const api = {
     ),
   getPoolShares: (poolId: string) =>
     request<{ shares: PoolShare[] }>(`/api/v1/pools/${encodeURIComponent(poolId)}/shares`),
-  getPoolQuotaGroups: (poolId: string) =>
-    request<{ quota_groups: QuotaGroup[] }>(
-      `/api/v1/pools/${encodeURIComponent(poolId)}/quota-groups`,
-    ),
   getPoolCycles: (
     poolId: string,
     params: {
       from?: number;
       to?: number;
-      quota_group_id?: string;
       quota_pool?: string;
       tz_offset?: number;
     },
@@ -319,7 +311,12 @@ export const api = {
       `/api/v1/pools/${encodeURIComponent(poolId)}/cycles${buildQuery(params)}`,
     ),
 
-  // Pool Owner Admin (/api/v1/pools/{id}/admin/*)
+  // Pool Admin (/api/v1/pools/{id}/admin/*)
+  updatePoolAdmin: (poolId: string, payload: { name?: string; quota_tier?: string }) =>
+    request<PoolInfo>(`/api/v1/pools/${encodeURIComponent(poolId)}/admin`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   renamePool: (poolId: string, name: string) =>
     request<PoolInfo>(`/api/v1/pools/${encodeURIComponent(poolId)}/admin`, {
       method: 'PATCH',
@@ -333,29 +330,6 @@ export const api = {
     request<void>(
       `/api/v1/pools/${encodeURIComponent(poolId)}/admin/members/${encodeURIComponent(userId)}`,
       { method: 'DELETE' },
-    ),
-  mergeQuotaGroup: (
-    poolId: string,
-    payload: { name: string; account_keys: string[]; effective_at: number },
-  ) =>
-    request<QuotaGroup>(
-      `/api/v1/pools/${encodeURIComponent(poolId)}/admin/quota-groups/merge`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
-  splitQuotaGroup: (
-    poolId: string,
-    groupId: string,
-    payload: { account_key: string; effective_at?: number },
-  ) =>
-    request<QuotaGroup>(
-      `/api/v1/pools/${encodeURIComponent(poolId)}/admin/quota-groups/${encodeURIComponent(groupId)}/split`,
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
     ),
   destroyPool: (poolId: string) =>
     request<void>(`/api/v1/pools/${encodeURIComponent(poolId)}/admin`, {

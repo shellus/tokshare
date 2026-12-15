@@ -326,7 +326,7 @@ func (s *Server) handleSiteAdminListPools(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rows, err := s.readDB.QueryContext(r.Context(), `
-		SELECT p.id, p.name, p.owner_user_id, p.created_at, p.disabled_at,
+		SELECT p.id, p.name, p.provider, p.quota_tier, p.owner_user_id, p.created_at, p.disabled_at,
 			(SELECT COUNT(*) FROM pool_members pm WHERE pm.pool_id = p.id AND pm.left_at IS NULL)
 		FROM pools p
 		ORDER BY p.created_at DESC
@@ -339,6 +339,8 @@ func (s *Server) handleSiteAdminListPools(w http.ResponseWriter, r *http.Request
 	type item struct {
 		ID          string  `json:"id"`
 		Name        string  `json:"name"`
+		Provider    string  `json:"provider"`
+		QuotaTier   string  `json:"quota_tier"`
 		OwnerUserID *string `json:"owner_user_id"`
 		CreatedAt   int64   `json:"created_at"`
 		DisabledAt  *int64  `json:"disabled_at"`
@@ -349,7 +351,7 @@ func (s *Server) handleSiteAdminListPools(w http.ResponseWriter, r *http.Request
 		var it item
 		var ownerID sql.NullString
 		var dis sql.NullInt64
-		if err := rows.Scan(&it.ID, &it.Name, &ownerID, &it.CreatedAt, &dis, &it.MemberCount); err != nil {
+		if err := rows.Scan(&it.ID, &it.Name, &it.Provider, &it.QuotaTier, &ownerID, &it.CreatedAt, &dis, &it.MemberCount); err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "扫描拼车池列表失败")
 			return
 		}

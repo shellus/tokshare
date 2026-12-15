@@ -10,7 +10,6 @@ import type {
   PoolHost,
   PoolMember,
   PoolOverviewResponse,
-  QuotaGroup,
 } from '../../api/types';
 import { ActiveCyclesQuotaStrip } from '../../components/ActiveCyclesQuotaStrip';
 import { AccountDisplay, AccountSelectOption } from '../../components/AccountDisplay';
@@ -33,7 +32,6 @@ import {
   formatUSD,
   getTzOffsetMinutes,
   incompleteReasonLabel,
-  providerLabel,
   resolveTimeRange,
 } from '../../utils/format';
 import {
@@ -53,7 +51,6 @@ const POOL_OVERVIEW_SCHEMA = {
     host_id: '',
     client: '',
     account_key: '',
-    quota_group_id: '',
     model: '',
     bucket: 'auto',
     tab: 'member',
@@ -81,7 +78,6 @@ export default function PoolOverviewPage() {
   const [members, setMembers] = useState<PoolMember[]>([]);
   const [hosts, setHosts] = useState<PoolHost[]>([]);
   const [accounts, setAccounts] = useState<PoolAccount[]>([]);
-  const [groups, setGroups] = useState<QuotaGroup[]>([]);
   const [activeCycles, setActiveCycles] = useState<Cycle[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -103,10 +99,9 @@ export default function PoolOverviewPage() {
           host_id: filters.host_id || undefined,
           client: filters.client || undefined,
           account_key: filters.account_key || undefined,
-          quota_group_id: filters.quota_group_id || undefined,
           model: filters.model || undefined,
         };
-        const [ov, memRes, hostRes, accRes, grpRes, evRes, cycRes] = await Promise.all([
+        const [ov, memRes, hostRes, accRes, evRes, cycRes] = await Promise.all([
           api.getPoolOverview(poolId, {
             ...common,
             bucket: filters.bucket,
@@ -115,7 +110,6 @@ export default function PoolOverviewPage() {
           api.getPoolMembers(poolId),
           api.getPoolHosts(poolId),
           api.getPoolAccounts(poolId),
-          api.getPoolQuotaGroups(poolId),
           filters.tab === 'events'
             ? api.getPoolEvents(poolId, {
                 ...common,
@@ -129,7 +123,6 @@ export default function PoolOverviewPage() {
         setMembers(memRes.members || []);
         setHosts(hostRes.hosts || []);
         setAccounts(accRes.accounts || []);
-        setGroups(grpRes.quota_groups || []);
         if (evRes) setEventsPage(evRes);
         if (cycRes) setActiveCycles(cycRes.cycles || []);
       } catch (err) {
@@ -228,7 +221,7 @@ export default function PoolOverviewPage() {
       {dupHosts.length > 0 && (
         <div className="notice-bar warn">
           <span>
-            检测到同一 <code className="mono">host_id</code> 经多个个人空间进入本池（{dupHosts.length} 条记录），可能导致用量重复计数，请在「成员」核查。
+            检测到同一 <code className="mono">host_id</code> 经多个用户进入本池（{dupHosts.length} 条记录），可能导致用量重复计数，请在「成员」核查。
           </span>
         </div>
       )}
@@ -302,23 +295,6 @@ export default function PoolOverviewPage() {
           value={filters.client}
           onChange={(v) => setFilters({ client: v ?? '' })}
           style={{ width: 155, maxWidth: '100%' }}
-          allowDeselect={false}
-        />
-
-        <Select
-          label="额度组"
-          data={[
-            { value: '', label: '全部额度组' },
-            ...groups.map((g) => ({
-              value: g.id,
-              label: g.is_default
-                ? formatAccountDisplay(g.id, accountMetaMap, g.name)
-                : `${g.name}${g.provider ? ` (${providerLabel(g.provider)})` : ''}`,
-            })),
-          ]}
-          value={filters.quota_group_id}
-          onChange={(v) => setFilters({ quota_group_id: v ?? '' })}
-          style={{ width: 210, maxWidth: '100%' }}
           allowDeselect={false}
         />
 
@@ -422,6 +398,7 @@ export default function PoolOverviewPage() {
             cycles={activeCycles}
             cyclesLink={`${base}/cycles`}
             accountMetaMap={accountMetaMap}
+            poolName={poolInfo.name}
             mode="pool"
           />
 
