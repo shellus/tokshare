@@ -8,7 +8,8 @@ import (
 )
 
 // resolveManualTierForCycle 按周期关联的账号查找手动配置的参考档位 ID。
-// 优先级：周期观测中出现过的账号（按最近观测倒序）> 额度组内生效账号（按账号键升序）> 默认单账号组 ID。
+// 合并额度组只认目前仍在组内（valid_to == 0）的账号，避免已拆出并改订其他套餐的账号污染旧组周期；
+// 默认单账号组优先级：周期观测中出现过的账号（按最近观测倒序）> 默认单账号组 ID。
 func resolveManualTierForCycle(rt *cycleRuntime, in Input) string {
 	if len(in.AccountTiers) == 0 {
 		return ""
@@ -18,11 +19,32 @@ func resolveManualTierForCycle(rt *cycleRuntime, in Input) string {
 		return tierID != "" && pricing.ValidQuotaTierForProvider(prov, tierID)
 	}
 
+	isCustomGroup := false
+	activeInGroup := make(map[string]bool)
+	overlapActiveSet := make(map[string]bool)
+	for _, a := range in.GroupAssignments {
+		if a.GroupID != rt.wc.groupID || a.AccountKey == "" {
+			continue
+		}
+		isCustomGroup = true
+		if a.ValidTo != 0 {
+			continue
+		}
+		activeInGroup[a.AccountKey] = true
+		if rt.wc.unknownWindow || a.ValidFrom == 0 || a.ValidFrom < rt.wc.endsAt {
+			overlapActiveSet[a.AccountKey] = true
+		}
+	}
+
 	// 1. 观测中出现过的账号，按最近观测时间降序（同时间按 account_key 升序）。
+	//    若为合并额度组，只采信目前仍在组内的账号。
 	if len(rt.wc.obs) > 0 {
 		latestByAcc := make(map[string]int64, len(rt.wc.obs))
 		for _, o := range rt.wc.obs {
 			if o.AccountRef == "" {
+				continue
+			}
+			if isCustomGroup && !activeInGroup[o.AccountRef] {
 				continue
 			}
 			if prev, ok := latestByAcc[o.AccountRef]; !ok || o.obsTS > prev {
@@ -46,31 +68,30 @@ func resolveManualTierForCycle(rt *cycleRuntime, in Input) string {
 		}
 	}
 
-	// 2. 合并额度组在周期内包含的账号（按 account_key 升序，确保确定性）。
-	if len(in.GroupAssignments) > 0 {
-		groupAccs := make([]string, 0)
-		seen := make(map[string]bool)
-		for _, a := range in.GroupAssignments {
-			if a.GroupID != rt.wc.groupID || a.AccountKey == "" || seen[a.AccountKey] {
-				continue
+	// 2. 合并额度组当前仍在组内的账号（优先与本周期重叠者，其次组内其他活跃成员；按 account_key 升序）。
+	if isCustomGroup {
+		overlapAccs := make([]string, 0, len(overlapActiveSet))
+		otherAccs := make([]string, 0, len(activeInGroup))
+		for acc := range activeInGroup {
+			if overlapActiveSet[acc] {
+				overlapAccs = append(overlapAccs, acc)
+			} else {
+				otherAccs = append(otherAccs, acc)
 			}
-			if !rt.wc.unknownWindow {
-				if a.ValidFrom > 0 && a.ValidFrom >= rt.wc.endsAt {
-					continue
-				}
-				if a.ValidTo > 0 && a.ValidTo <= rt.wc.startsAt {
-					continue
-				}
-			}
-			seen[a.AccountKey] = true
-			groupAccs = append(groupAccs, a.AccountKey)
 		}
-		sort.Strings(groupAccs)
-		for _, acc := range groupAccs {
+		sort.Strings(overlapAccs)
+		for _, acc := range overlapAccs {
 			if t := in.AccountTiers[acc]; isValid(t) {
 				return t
 			}
 		}
+		sort.Strings(otherAccs)
+		for _, acc := range otherAccs {
+			if t := in.AccountTiers[acc]; isValid(t) {
+				return t
+			}
+		}
+		return ""
 	}
 
 	// 3. 默认单账号额度组直接以 account_key 作为 groupID。

@@ -89,7 +89,8 @@ G   = max(0, 官方已用% × K − ΣQ_i)        未上报（估算，额度等
   - **Claude Code（Anthropic）**：`Pro`、`Max`（原 Max 5x）、`Ultra`（原 Max 20x，已验证账号无 5h 限，不填 5h）、`Team Standard`、`Team Premium` 的 `five_hour`、`seven_day`（按 Opus 5.5 / Sonnet 5.5 主力口径；Fable 5.2 专属 50% 子池记入条目备注，不单独建池）。
   - **Codex（OpenAI）**：`Plus`、`Business Standard`（原 Team）、`Pro 100`（原 Pro 5x / `prolite`，无 5h 限）、`Business Premium`（无 5h 限）、`Pro 200`（原 Pro 20x，无 5h 限）、`Pro 500`（无 5h 限）的 `codex-5h`、`codex-weekly`（按 GPT-6.2 Sol / 6.1 Sol 主力口径；纯 GPT-6.2 Astra 口径记入条目备注）。
 - **档位确定与同义映射**：账号所有者在个人账号页选择并保存 `quota_tier`（默认未设置）。当观测到的 `plan_tier` 经同义归一后能唯一确定参考表档位时，服务端自动带出（例如 Google `Google AI Pro`→`antigravity-pro`，Anthropic `max_5x`/`max`→`claude-max`、`max_20x`→`claude-ultra`，OpenAI `plus`→`codex-plus`、`team`→`codex-business-standard`、`prolite`/`pro_5x`→`codex-pro-100`、`pro_20x`→`codex-pro-200`）；对存在歧义的观测（如 Google `Google AI Ultra`、OpenAI `pro`/`business`、Anthropic `team`）绝不猜测，由账号所有者手动选择。无确定档位或该档位无对应额度池参考值（如无 5h 限的高档位）时，周期不显示美元参考值。
-- **拼车池可见性**：共享账号的档位严格经 `shares` 过滤入口对同池成员可见；合并额度组内只要有已共享账号配置了档位，该组周期即可据此展示参考值。
+- **拼车池可见性**：共享账号的档位严格经 `shares` 过滤入口对同池成员可见；合并额度组内只采信当前仍在组内（未拆分）账号的手动档位，避免已拆出并改订其他套餐的账号把旧组周期解析成新档位。
+  - **已知局限（精度服从简单）**：`accounts.quota_tier` 为账号级单值、不带历史有效期；若单个账号在**未合并的独立使用期间**自行升降级并修改了手动档位，新档位会一并作用于该账号更早的独立周期。如需按周期切换，建议清除手动档位改由观测到的 `plan_tier` 自动识别。
 - **周期参考美元**：
   ```text
   已用参考美元 X = 官方已用比例 (used_fraction) × 社区参考总额 Y

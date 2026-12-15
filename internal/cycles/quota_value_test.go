@@ -231,3 +231,83 @@ func TestComputePopulatesQuotaValueForPersonalAndFamilyGroupPool(t *testing.T) {
 		t.Fatalf("expected ~20%% low coverage, got pct=%.2f status=%q", *c.QuotaValue.CoveragePercent, c.QuotaValue.CoverageStatus)
 	}
 }
+
+func TestMergedGroupIgnoresSplitOutAccountManualTier(t *testing.T) {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	reset1 := base.Add(7 * 24 * time.Hour)
+	splitAt := base.Add(3 * 24 * time.Hour)
+	reset2 := base.Add(14 * 24 * time.Hour)
+	now := base.Add(10 * 24 * time.Hour)
+
+	accLeft := "login|google|left-member@example.invalid|"
+	accStay := "login|google|stay-member@example.invalid|"
+
+	in := Input{
+		Now:  now.UnixMilli(),
+		Mode: ModePool,
+		Members: []Member{
+			{UserID: "u1", Nickname: "U1", JoinedAt: base.Add(-24 * time.Hour).UnixMilli()},
+			{UserID: "u2", Nickname: "U2", JoinedAt: base.Add(-24 * time.Hour).UnixMilli()},
+		},
+		QuotaGroups: []QuotaGroup{
+			{ID: "qg-fam", Provider: model.ProviderGoogle, Name: "家庭组"},
+			{ID: accLeft, Provider: model.ProviderGoogle, Name: "left-member"},
+		},
+		GroupAssignments: []GroupAssignment{
+			{GroupID: "qg-fam", AccountKey: accLeft, ValidFrom: 0, ValidTo: splitAt.UnixMilli()},
+			{GroupID: "qg-fam", AccountKey: accStay, ValidFrom: 0, ValidTo: 0},
+		},
+		// accLeft 拆出家庭组后自己开了 Pro 并手动设为 antigravity-pro；仍在组内的 accStay 为 Ultra 20x。
+		AccountTiers: map[string]string{
+			accLeft: "antigravity-pro",
+			accStay: "antigravity-ultra-20x",
+		},
+		Observations: []SharedObservation{
+			// 拆出前：只有 accLeft 上报了家庭组周期观测。
+			{
+				Observation: model.Observation{
+					AccountRef:   accLeft,
+					QuotaPool:    "gemini-weekly",
+					UsedFraction: 0.30,
+					ResetAt:      reset1.UnixMilli(),
+					WindowMin:    10080,
+					ObservedAt:   base.Add(2 * 24 * time.Hour).UnixMilli(),
+					Client:       model.ClientAntigravityCLI,
+					PlanTier:     "Google AI Ultra",
+				},
+				UserID: "u1",
+				HostID: "h1",
+			},
+			// 拆出后：accLeft 单独使用时自己的周期。
+			{
+				Observation: model.Observation{
+					AccountRef:   accLeft,
+					QuotaPool:    "gemini-weekly",
+					UsedFraction: 0.40,
+					ResetAt:      reset2.UnixMilli(),
+					WindowMin:    10080,
+					ObservedAt:   base.Add(8 * 24 * time.Hour).UnixMilli(),
+					Client:       model.ClientAntigravityCLI,
+					PlanTier:     "Google AI Pro",
+				},
+				UserID: "u1",
+				HostID: "h1",
+			},
+		},
+	}
+
+	res := Compute(in)
+	if len(res.Cycles) != 2 {
+		t.Fatalf("expected 2 cycles, got %d", len(res.Cycles))
+	}
+	byGroup := map[string]Cycle{}
+	for _, c := range res.Cycles {
+		byGroup[c.QuotaGroupID] = c
+	}
+	if got := byGroup["qg-fam"].QuotaTier; got != "antigravity-ultra-20x" {
+		t.Fatalf("merged group historical cycle must ignore split-out account's manual Pro tier, want antigravity-ultra-20x got %q", got)
+	}
+	if got := byGroup[accLeft].QuotaTier; got != "antigravity-pro" {
+		t.Fatalf("standalone cycle after split should use account's manual Pro tier, want antigravity-pro got %q", got)
+	}
+}
