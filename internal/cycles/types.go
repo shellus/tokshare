@@ -33,6 +33,9 @@ const (
 	// EarlyResetDropThreshold 是提前重置判定的同账号下降阈值（cycles.md：超过 5 个百分点）。
 	EarlyResetDropThreshold = 0.05
 
+	// EarlyResetConfirmDurationMs 是同 reset_at 下判定提前重置/补额的持续低位确认窗口（cycles.md：5 分钟）。
+	EarlyResetConfirmDurationMs int64 = 5 * 60 * 1000
+
 	// ExhaustedThreshold 是额度耗尽后用量分界线（cycles.md：used >= 99.5%）。
 	ExhaustedThreshold = 0.995
 

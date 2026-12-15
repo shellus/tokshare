@@ -19,7 +19,7 @@ type normObs struct {
 }
 
 type pendingDrop struct {
-	obs            normObs
+	obsList        []normObs
 	peakBeforeDrop float64
 }
 
@@ -43,6 +43,7 @@ type workCycle struct {
 	planTierAt       int64
 	obs              []normObs
 	accPeak          map[string]float64
+	accHighTS        map[string]int64
 	pendingDrops     map[string]*pendingDrop
 	caughtUpAccounts map[string]bool
 	predecessor      *workCycle
@@ -97,6 +98,9 @@ func (c *workCycle) addObs(o normObs, updateReset bool) {
 	if o.UsedFraction > c.accPeak[o.AccountRef] {
 		c.accPeak[o.AccountRef] = o.UsedFraction
 	}
+	if o.UsedFraction >= c.accPeak[o.AccountRef]-EarlyResetDropThreshold-1e-9 && o.obsTS > c.accHighTS[o.AccountRef] {
+		c.accHighTS[o.AccountRef] = o.obsTS
+	}
 	if o.UsedFraction >= ExhaustedThreshold-1e-9 {
 		if c.exhaustedAt == 0 || o.obsTS < c.exhaustedAt {
 			c.exhaustedAt = o.obsTS
@@ -125,12 +129,16 @@ func (c *workCycle) rebuildStatsFromObs() {
 	c.planTier = ""
 	c.planTierAt = 0
 	c.accPeak = make(map[string]float64)
+	c.accHighTS = make(map[string]int64)
 	for _, o := range c.obs {
 		if o.UsedFraction > c.usedFraction {
 			c.usedFraction = o.UsedFraction
 		}
 		if o.UsedFraction > c.accPeak[o.AccountRef] {
 			c.accPeak[o.AccountRef] = o.UsedFraction
+		}
+		if o.UsedFraction >= c.accPeak[o.AccountRef]-EarlyResetDropThreshold-1e-9 && o.obsTS > c.accHighTS[o.AccountRef] {
+			c.accHighTS[o.AccountRef] = o.obsTS
 		}
 		if o.UsedFraction >= ExhaustedThreshold-1e-9 && (c.exhaustedAt == 0 || o.obsTS < c.exhaustedAt) {
 			c.exhaustedAt = o.obsTS
@@ -154,6 +162,7 @@ func newWorkCycle(seq int, o normObs) *workCycle {
 		quotaPool:        o.QuotaPool,
 		resetAt:          o.ResetAt,
 		accPeak:          make(map[string]float64),
+		accHighTS:        make(map[string]int64),
 		pendingDrops:     make(map[string]*pendingDrop),
 		caughtUpAccounts: make(map[string]bool),
 	}
@@ -200,13 +209,14 @@ func mergeObservations(raw []SharedObservation, assignments []GroupAssignment) m
 			if list[i].HostID != list[j].HostID {
 				return list[i].HostID < list[j].HostID
 			}
-			return list[i].UsedFraction < list[j].UsedFraction
+			// 同一时间戳优先处理较高 used，避免多终端同秒交替上报时低位排在高位前面。
+			return list[i].UsedFraction > list[j].UsedFraction
 		})
 
 		cycles := mergeBucketObservations(list)
 		detectConflicts(cycles)
 
-		// 按起点升序（未知窗口按 resetAt 升序）排列，便于后续重叠分配与 K 校准。
+		// 按起点升序（未知窗口按 resetAt 升序）排列，便于后续提前重置关闭、重叠分配与 K 校准。
 		sort.SliceStable(cycles, func(i, j int) bool {
 			ai, aj := cycles[i].startsAt, cycles[j].startsAt
 			if cycles[i].unknownWindow {
@@ -223,6 +233,7 @@ func mergeObservations(raw []SharedObservation, assignments []GroupAssignment) m
 			}
 			return cycles[i].seq < cycles[j].seq
 		})
+		closeOverlappingEarlyResets(cycles)
 		result[key] = cycles
 	}
 	return result
@@ -272,26 +283,36 @@ func mergeBucketObservations(list []normObs) []*workCycle {
 			continue
 		}
 
-		// 规则 5：同一账号在同一周期内 used 下降超过 5 个百分点（不跨账号比较）。
+		// 规则 5：同一账号在同一周期内 used 下降超过 5 个百分点（不跨账号比较），
+		// 须持续低位至少 EarlyResetConfirmDurationMs（5 分钟）且期间无高位回弹才确认提前重置。
 		prevPeak, seenAcc := target.accPeak[o.AccountRef]
 		if pd := target.pendingDrops[o.AccountRef]; pd != nil {
 			if o.UsedFraction < pd.peakBeforeDrop-EarlyResetDropThreshold-1e-9 {
-				// 后续观测也处于低位：确认提前重置，从 pd.obs.obsTS 关闭旧周期并开新周期。
-				next := splitEarlyReset(target, pd, o, nextSeq)
-				nextSeq++
-				cycles = append(cycles, next)
+				if o.obsTS-pd.obsList[0].obsTS >= EarlyResetConfirmDurationMs {
+					// 持续低位满确认窗口：确认提前重置，从首次下降时刻关闭旧周期并开新周期。
+					next := splitEarlyReset(target, pd, o, nextSeq)
+					nextSeq++
+					cycles = append(cycles, next)
+					continue
+				}
+				// 仍在确认窗口内：暂存低位观测，等待持续确认或高位回弹取消。
+				pd.obsList = append(pd.obsList, o)
 				continue
 			}
-			// 孤立的单次下降：恢复到高位，忽略之前的单次下降。
+			// 确认窗口内回到高位（孤立下降或陈旧终端交替上报）：取消待确认。
 			delete(target.pendingDrops, o.AccountRef)
 			target.addObs(o, true)
 			continue
 		}
 
 		if seenAcc && prevPeak-o.UsedFraction > EarlyResetDropThreshold+1e-9 {
-			// 首次观测到同账号下降超过 5 个百分点，暂存待后续观测确认。
+			// 与高位观测同一时刻（或更早）到达的陈旧低位观测直接忽略，不开 pendingDrop。
+			if o.obsTS <= target.accHighTS[o.AccountRef] {
+				continue
+			}
+			// 首次观测到同账号下降超过 5 个百分点，暂存待持续低位确认。
 			target.pendingDrops[o.AccountRef] = &pendingDrop{
-				obs:            o,
+				obsList:        []normObs{o},
 				peakBeforeDrop: prevPeak,
 			}
 			continue
@@ -334,7 +355,7 @@ func routeAcrossEarlyReset(head *workCycle, o normObs) *workCycle {
 }
 
 func splitEarlyReset(old *workCycle, pd *pendingDrop, confirm normObs, nextSeq int) *workCycle {
-	splitAt := pd.obs.obsTS
+	splitAt := pd.obsList[0].obsTS
 	old.earlyReset = true
 	old.earlyResetAt = splitAt
 	old.endsAt = splitAt
@@ -351,6 +372,7 @@ func splitEarlyReset(old *workCycle, pd *pendingDrop, confirm normObs, nextSeq i
 		startsAt:         splitAt,
 		endsAt:           confirm.ResetAt,
 		accPeak:          make(map[string]float64),
+		accHighTS:        make(map[string]int64),
 		pendingDrops:     make(map[string]*pendingDrop),
 		caughtUpAccounts: map[string]bool{confirm.AccountRef: true},
 		predecessor:      old,
@@ -376,15 +398,18 @@ func splitEarlyReset(old *workCycle, pd *pendingDrop, confirm normObs, nextSeq i
 		if acc == confirm.AccountRef {
 			continue
 		}
-		if otherPD.obs.obsTS >= splitAt && otherPD.obs.UsedFraction < pd.peakBeforeDrop-EarlyResetDropThreshold-1e-9 {
-			movedToNext = append(movedToNext, otherPD.obs)
-			next.caughtUpAccounts[acc] = true
+		for _, po := range otherPD.obsList {
+			if po.obsTS >= splitAt && po.UsedFraction < pd.peakBeforeDrop-EarlyResetDropThreshold-1e-9 {
+				movedToNext = append(movedToNext, po)
+				next.caughtUpAccounts[acc] = true
+			}
 		}
 	}
 	old.pendingDrops = make(map[string]*pendingDrop)
 	old.rebuildStatsFromObs()
 
-	movedToNext = append(movedToNext, pd.obs, confirm)
+	movedToNext = append(movedToNext, pd.obsList...)
+	movedToNext = append(movedToNext, confirm)
 	sort.SliceStable(movedToNext, func(i, j int) bool {
 		return movedToNext[i].obsTS < movedToNext[j].obsTS
 	})
@@ -392,6 +417,33 @@ func splitEarlyReset(old *workCycle, pd *pendingDrop, confirm normObs, nextSeq i
 		next.addObs(mo, true)
 	}
 	return next
+}
+
+// closeOverlappingEarlyResets 按规则 5 在 reset_at 跳转产生新周期时关闭被截断的旧周期：
+// 若同组同池的非冲突、已知窗口新周期起点落在旧周期 [startsAt, endsAt) 内，
+// 则旧周期在该新起点关闭并标记 early_reset，避免页面同时出现多个进行中的周期。
+func closeOverlappingEarlyResets(cycles []*workCycle) {
+	for i := 0; i < len(cycles); i++ {
+		prev := cycles[i]
+		if prev.conflict || prev.unknownWindow {
+			continue
+		}
+		for j := i + 1; j < len(cycles); j++ {
+			next := cycles[j]
+			if next.conflict || next.unknownWindow {
+				continue
+			}
+			if next.startsAt <= prev.startsAt {
+				continue
+			}
+			if next.startsAt < prev.endsAt {
+				prev.earlyReset = true
+				prev.earlyResetAt = next.startsAt
+				prev.endsAt = next.startsAt
+			}
+			break
+		}
+	}
 }
 
 // detectConflicts 按规则 6 标记持续 30 分钟以上由不同主机或账号给出超出容差 reset_at 的周期。

@@ -321,6 +321,170 @@ func TestRule5_ConfirmedEarlyResetAndDelayedAccountRouting(t *testing.T) {
 	}
 }
 
+func TestRule5_AlternatingStaleAndFreshDoesNotTriggerEarlyReset(t *testing.T) {
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	resetAt := ms(base.Add(7 * 24 * time.Hour))
+	now := ms(base.Add(2 * time.Hour))
+
+	// 合成数据：同一主机同账号多终端/多客户端交替上报（含同秒内 25.2% 与 15.7% 交替、
+	// 以及短时连续多条陈旧低位 46.8% 与 76.1% 交替），均不应误切周期。
+	obs := []SharedObservation{
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.252, ResetAt: resetAt, ObservedAt: ms(base.Add(10 * time.Minute))}, UserID: "u1", HostID: "h1"},
+		// 同一毫秒/同秒交替上报
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.157, ResetAt: resetAt, ObservedAt: ms(base.Add(10*time.Minute + time.Second))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.252, ResetAt: resetAt, ObservedAt: ms(base.Add(10*time.Minute + time.Second))}, UserID: "u1", HostID: "h1"},
+		// 短时连续 3 条低位（跨越 2 分钟 < 5 分钟确认窗口），随后恢复高位
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.157, ResetAt: resetAt, ObservedAt: ms(base.Add(20 * time.Minute))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.157, ResetAt: resetAt, ObservedAt: ms(base.Add(20*time.Minute + 500*time.Millisecond))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.157, ResetAt: resetAt, ObservedAt: ms(base.Add(22 * time.Minute))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.280, ResetAt: resetAt, ObservedAt: ms(base.Add(23 * time.Minute))}, UserID: "u1", HostID: "h1"},
+		// 再次出现高值 76.1% 与短时突发低值 46.8%（跨 30 秒），再回到 76.1%
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.761, ResetAt: resetAt, ObservedAt: ms(base.Add(30 * time.Minute))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.468, ResetAt: resetAt, ObservedAt: ms(base.Add(30*time.Minute + 5*time.Second))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.468, ResetAt: resetAt, ObservedAt: ms(base.Add(30*time.Minute + 6*time.Second))}, UserID: "u1", HostID: "h1"},
+		{Observation: model.Observation{AccountRef: "acc-multi", QuotaPool: "gemini-weekly", UsedFraction: 0.761, ResetAt: resetAt, ObservedAt: ms(base.Add(30*time.Minute + 20*time.Second))}, UserID: "u1", HostID: "h1"},
+	}
+
+	in := Input{
+		Now:          now,
+		Pricing:      syntheticPricing(),
+		PoolRules:    syntheticRules(),
+		Members:      []Member{{UserID: "u1", Nickname: "Alice"}, {UserID: "u2", Nickname: "Bob"}},
+		Hosts:        []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: now}, {HostID: "h2", UserID: "u2", LastHeartbeat: now}},
+		Observations: obs,
+		Events: []SharedEvent{
+			usdEvent("e1", ms(base.Add(15*time.Minute)), "u1", "h1", "acc-multi", "test-gemini", 6.0),
+			usdEvent("e2", ms(base.Add(35*time.Minute)), "u2", "h2", "acc-multi", "test-gemini", 4.0),
+		},
+	}
+
+	res := Compute(in)
+	if len(res.Cycles) != 1 {
+		t.Fatalf("交替陈旧上报不应误切周期，got %d cycles: %+v", len(res.Cycles), res.Cycles)
+	}
+	c := res.Cycles[0]
+	if c.EarlyReset || c.Status != StatusActive {
+		t.Errorf("周期应保持 active 且不标 early_reset，got status=%s early=%v", c.Status, c.EarlyReset)
+	}
+	if !almostEqual(c.UsedFraction, 0.761, 1e-9) {
+		t.Errorf("UsedFraction 应保持最高值 0.761，got %.4f", c.UsedFraction)
+	}
+	if !almostEqual(c.ReportedUSD, 10.0, 1e-9) {
+		t.Errorf("两笔事件应全部汇总在同一周期（10.0），got %.4f", c.ReportedUSD)
+	}
+}
+
+func TestRule5_ResetAtJumpClosesOldCycleAsEarlyReset(t *testing.T) {
+	// 7d 周周期 [Dec 1 06:00, Dec 8 06:00) 在 Dec 5 22:00 官方提前重置，
+	// 新周期为 [Dec 5 22:00, Dec 12 22:00)。在 now = Dec 6 12:00 时：
+	// 旧周期应在 Dec 5 22:00 关闭并标 early_reset，仅新周期为 active。
+	oldStart := time.Date(2026, 12, 1, 6, 0, 0, 0, time.UTC)
+	oldReset := oldStart.Add(7 * 24 * time.Hour)
+	newStart := time.Date(2026, 12, 5, 22, 0, 0, 0, time.UTC)
+	newReset := newStart.Add(7 * 24 * time.Hour)
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	in := Input{
+		Now:       ms(now),
+		Pricing:   syntheticPricing(),
+		PoolRules: syntheticRules(),
+		Members:   []Member{{UserID: "u1", Nickname: "Alice"}},
+		Hosts:     []Host{{HostID: "h1", UserID: "u1", LastHeartbeat: ms(now)}},
+		Observations: []SharedObservation{
+			{Observation: model.Observation{AccountRef: "acc-wk", QuotaPool: "gemini-weekly", UsedFraction: 0.73, ResetAt: ms(oldReset), ObservedAt: ms(newStart.Add(-10 * time.Minute))}, UserID: "u1", HostID: "h1"},
+			{Observation: model.Observation{AccountRef: "acc-wk", QuotaPool: "gemini-weekly", UsedFraction: 0.02, ResetAt: ms(newReset), ObservedAt: ms(newStart.Add(5 * time.Minute))}, UserID: "u1", HostID: "h1"},
+		},
+		Events: []SharedEvent{
+			usdEvent("e-old", ms(newStart.Add(-1*time.Hour)), "u1", "h1", "acc-wk", "test-gemini", 20.0),
+			usdEvent("e-new", ms(newStart.Add(1*time.Hour)), "u1", "h1", "acc-wk", "test-gemini", 5.0),
+		},
+	}
+
+	res := Compute(in)
+	if len(res.Cycles) != 2 {
+		t.Fatalf("应有 2 个周周期，got %d", len(res.Cycles))
+	}
+	newC, oldC := res.Cycles[0], res.Cycles[1]
+	if newC.Status != StatusActive || newC.EarlyReset || newC.StartsAt != ms(newStart) || newC.EndsAt != ms(newReset) {
+		t.Errorf("新周期应为 active [%d, %d)，got %+v", ms(newStart), ms(newReset), newC)
+	}
+	if oldC.Status != StatusEarlyReset || !oldC.EarlyReset || oldC.EarlyResetAt != ms(newStart) || oldC.EndsAt != ms(newStart) {
+		t.Errorf("旧周期应在新起点 %d 关闭并标 early_reset，got status=%s early=%v endsAt=%d", ms(newStart), oldC.Status, oldC.EarlyReset, oldC.EndsAt)
+	}
+	if !almostEqual(oldC.ReportedUSD, 20.0, 1e-9) || !almostEqual(newC.ReportedUSD, 5.0, 1e-9) {
+		t.Errorf("事件金额归属异常: old=%.2f new=%.2f", oldC.ReportedUSD, newC.ReportedUSD)
+	}
+}
+
+func TestRule5_ChainedResetAtJumpsCloseEachPredecessor(t *testing.T) {
+	c1Start := time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC)
+	c2Start := time.Date(2026, 12, 5, 23, 0, 0, 0, time.UTC)
+	c3Start := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+
+	in := Input{
+		Now:       ms(now),
+		Pricing:   syntheticPricing(),
+		PoolRules: syntheticRules(),
+		Observations: []SharedObservation{
+			{Observation: model.Observation{AccountRef: "acc-chain", QuotaPool: "gemini-weekly", UsedFraction: 0.54, ResetAt: ms(c1Start.Add(7 * 24 * time.Hour)), ObservedAt: ms(c1Start.Add(24 * time.Hour))}, UserID: "u1", HostID: "h1"},
+			{Observation: model.Observation{AccountRef: "acc-chain", QuotaPool: "gemini-weekly", UsedFraction: 0.31, ResetAt: ms(c2Start.Add(7 * 24 * time.Hour)), ObservedAt: ms(c2Start.Add(2 * time.Hour))}, UserID: "u1", HostID: "h1"},
+			{Observation: model.Observation{AccountRef: "acc-chain", QuotaPool: "gemini-weekly", UsedFraction: 0.15, ResetAt: ms(c3Start.Add(7 * 24 * time.Hour)), ObservedAt: ms(c3Start.Add(2 * time.Hour))}, UserID: "u1", HostID: "h1"},
+		},
+	}
+
+	res := Compute(in)
+	if len(res.Cycles) != 3 {
+		t.Fatalf("应有 3 个周期，got %d", len(res.Cycles))
+	}
+	c3, c2, c1 := res.Cycles[0], res.Cycles[1], res.Cycles[2]
+	if c3.Status != StatusActive || c3.EarlyReset {
+		t.Errorf("最新周期 c3 应为 active，got %+v", c3)
+	}
+	if c2.Status != StatusEarlyReset || !c2.EarlyReset || c2.EndsAt != ms(c3Start) {
+		t.Errorf("c2 应在 c3 起点关闭并标 early_reset，got %+v", c2)
+	}
+	if c1.Status != StatusEarlyReset || !c1.EarlyReset || c1.EndsAt != ms(c2Start) {
+		t.Errorf("c1 应在 c2 起点关闭并标 early_reset，got %+v", c1)
+	}
+}
+
+func TestRule5_ConflictCyclesNotClosedAsEarlyReset(t *testing.T) {
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	now := ms(base.Add(2 * time.Hour))
+	resetA := ms(base.Add(5 * time.Hour))
+	resetB := ms(base.Add(6 * time.Hour))
+
+	in := Input{
+		Now:       now,
+		Pricing:   syntheticPricing(),
+		PoolRules: syntheticRules(),
+		QuotaGroups: []QuotaGroup{
+			{ID: "bad-grp", Provider: model.ProviderGoogle, Name: "误合并组"},
+		},
+		GroupAssignments: []GroupAssignment{
+			{GroupID: "bad-grp", AccountKey: "accA", ValidFrom: 0},
+			{GroupID: "bad-grp", AccountKey: "accB", ValidFrom: 0},
+		},
+		Observations: []SharedObservation{
+			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.20, ResetAt: resetA, ObservedAt: ms(base)}, UserID: "u1", HostID: "h1"},
+			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.30, ResetAt: resetB, ObservedAt: ms(base.Add(2 * time.Minute))}, UserID: "u2", HostID: "h2"},
+			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.25, ResetAt: resetA, ObservedAt: ms(base.Add(37 * time.Minute))}, UserID: "u1", HostID: "h1"},
+			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.35, ResetAt: resetB, ObservedAt: ms(base.Add(38 * time.Minute))}, UserID: "u2", HostID: "h2"},
+		},
+	}
+
+	res := Compute(in)
+	if len(res.Cycles) != 2 {
+		t.Fatalf("应保留 2 个冲突周期，got %d", len(res.Cycles))
+	}
+	for _, c := range res.Cycles {
+		if c.Status != StatusConflict || !c.Conflict || c.EarlyReset {
+			t.Errorf("冲突周期不应被误关为 early_reset，got status=%s conflict=%v early=%v", c.Status, c.Conflict, c.EarlyReset)
+		}
+	}
+}
+
 // -----------------------------------------------------------------------------
 // 规则 6：不同主机/账号持续 30 分钟以上给出超出容差的 reset_at -> conflict
 // -----------------------------------------------------------------------------
