@@ -255,7 +255,7 @@ export function FeatureShowcase() {
               <br />
               账算得清
             </h2>
-            <p className="hp-scene-subtitle">拼车、家庭组、同登账号，谁用多少按周期算明白</p>
+            <p className="hp-scene-subtitle">拼车、家庭组、共登账号，谁用多少按周期算明白</p>
           </div>
           <div className="hp-scene-visual hp-bleed-right">
             <TornReceiptVisual />
