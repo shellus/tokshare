@@ -417,11 +417,6 @@ func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	gid, err := generateID("qg")
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "生成额度组 ID 失败")
-		return
-	}
 	now := s.now().UnixMilli()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -431,15 +426,120 @@ func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.R
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO quota_groups (id, pool_id, provider, name, created_at)
-		VALUES (?, ?, ?, ?, ?)
-	`, gid, poolID, provider, name, now); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "创建额度组失败")
+	// 查找同池同提供方已有额度组：若某已有组的全部当前活跃成员都包含在本次合并集合中
+	// （例如往已有额度组追加新账号，或合并两个已有组），则直接复用原组并更新名称，避免新建同名组与遗留空壳。
+	type existingGroup struct {
+		id         string
+		name       string
+		activeKeys map[string]bool
+	}
+	var existing []*existingGroup
+	existingByID := map[string]*existingGroup{}
+	egRows, err := tx.QueryContext(ctx, `
+		SELECT id, name
+		FROM quota_groups
+		WHERE pool_id = ? AND provider = ?
+		ORDER BY created_at ASC, id ASC
+	`, poolID, provider)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "查询已有额度组失败")
+		return
+	}
+	for egRows.Next() {
+		var g existingGroup
+		if err := egRows.Scan(&g.id, &g.name); err != nil {
+			egRows.Close()
+			writeError(w, http.StatusInternalServerError, "internal_error", "扫描已有额度组失败")
+			return
+		}
+		g.activeKeys = map[string]bool{}
+		existing = append(existing, &g)
+		existingByID[g.id] = &g
+	}
+	egRows.Close()
+	if err := egRows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "读取已有额度组失败")
 		return
 	}
 
+	if len(existing) > 0 {
+		mRows, err := tx.QueryContext(ctx, `
+			SELECT qga.group_id, qga.account_key
+			FROM quota_group_accounts qga
+			JOIN quota_groups qg ON qg.id = qga.group_id
+			WHERE qg.pool_id = ? AND qg.provider = ? AND qga.valid_to IS NULL
+		`, poolID, provider)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "查询已有额度组成员失败")
+			return
+		}
+		for mRows.Next() {
+			var gID, accKey string
+			if err := mRows.Scan(&gID, &accKey); err != nil {
+				mRows.Close()
+				writeError(w, http.StatusInternalServerError, "internal_error", "扫描已有额度组成员失败")
+				return
+			}
+			if g := existingByID[gID]; g != nil {
+				g.activeKeys[accKey] = true
+			}
+		}
+		mRows.Close()
+		if err := mRows.Err(); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "读取已有额度组成员失败")
+			return
+		}
+	}
+
+	var reuse *existingGroup
+	for _, g := range existing {
+		if len(g.activeKeys) == 0 {
+			continue
+		}
+		allIncluded := true
+		for k := range g.activeKeys {
+			if !seen[k] {
+				allIncluded = false
+				break
+			}
+		}
+		if !allIncluded {
+			continue
+		}
+		if reuse == nil || (g.name == name && reuse.name != name) {
+			reuse = g
+		}
+	}
+
+	var gid string
+	if reuse != nil {
+		gid = reuse.id
+		if reuse.name != name {
+			if _, err := tx.ExecContext(ctx, `UPDATE quota_groups SET name = ? WHERE id = ?`, name, gid); err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "更新额度组名称失败")
+				return
+			}
+		}
+	} else {
+		gid, err = generateID("qg")
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "生成额度组 ID 失败")
+			return
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO quota_groups (id, pool_id, provider, name, created_at)
+			VALUES (?, ?, ?, ?, ?)
+		`, gid, poolID, provider, name, now); err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "创建额度组失败")
+			return
+		}
+	}
+
 	for _, k := range uniqKeys {
+		// 复用原组且 effective_at > 0 时，已在原组活跃的成员保持既有归属不变，只追加新成员。
+		if reuse != nil && req.EffectiveAt > 0 && reuse.activeKeys[k] {
+			continue
+		}
 		// 结束该账号在同池其他额度组中仍进行中的归属。
 		if req.EffectiveAt == 0 {
 			_, err = tx.ExecContext(ctx, `
@@ -466,6 +566,18 @@ func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.R
 			writeError(w, http.StatusInternalServerError, "internal_error", "写入额度组成员失败")
 			return
 		}
+	}
+
+	// 自动清理没有任何成员记录（含历史）的空壳额度组。
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM quota_groups
+		WHERE pool_id = ?
+			AND NOT EXISTS (
+				SELECT 1 FROM quota_group_accounts qga WHERE qga.group_id = quota_groups.id
+			)
+	`, poolID); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "清理空额度组失败")
+		return
 	}
 
 	if err := tx.Commit(); err != nil {
