@@ -40,7 +40,7 @@ App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/
 - 插件观测到的账号（无会话 ID）落入本地 spool，经 `agent` 写入 `antigravity-app` 的客户端账号时间线（`source="plugin"`，与其余客户端 10 秒轮询的 `AccountSource` 同等地位，产出 `inferred` 归属；停机或插件停止期间换号插入 `gap` 未知区间），并按既有升级规则把规则允许范围内的既有 `unknown` App 事件提升为 `inferred`；插件未运行或安装前的历史事件仍为 `unknown`。transcript 与本机 LS 响应均无会话 ID 到账号的绑定，不硬升 `exact`。
 - 插件每轮轮询后把自身状态原子写入 `~/.tokshare/plugin-status.json`：版本、进程号、启动与更新时间、最近识别的账号与套餐名，以及每个本机接口最近一次请求的 HTTP 状态码、错误摘要、是否识别到账号、产出的观测数和响应 JSON 的字段路径（只含字段名，不含任何值，最多 120 项、4 层）；额度接口另记各分组池的 `bucketId` 与 `window` 原值（最多 20 项，不含额度数值），用于核对与 CLI 池名是否一致。agent 读取该文件并随诊断快照上报。
 - 插件启动时记下自身可执行文件的大小与修改时间，每轮轮询前检查；被 OTA 替换后写入 `exit_reason: "binary_replaced"` 并以非零码退出，由 sidecar 的 `on-failure` 策略用新版本重新拉起。替换过程中文件暂时不存在时不判为替换。
-- 仅当接口返回带明确分组池名与窗口的 `RetrieveUserQuotaSummary`（当前结构为 `response.groups[].buckets[]`，早期为平铺的 `groups[]`；含 `bucketId` 与可判定的 5h/weekly 窗口：`window` 为 `5h`/`7d`/`weekly` 等简写、含 `FIVE_HOUR`/`WEEKLY` 的枚举名或 `18000s`/`604800s` 时长，否则从 `bucketId` 中的 `5h`/`weekly` 判定）时才产出观测，池名直接取 `bucketId` 与 CLI 归并到同一池；窗口不明确的分组一律丢弃。失败时只丢观测，不影响 token 采集，App 配额默认依赖同额度组的 CLI 观测。
+- 仅当接口返回带明确分组池名与窗口的 `RetrieveUserQuotaSummary`（当前结构为 `response.groups[].buckets[]`，早期为平铺的 `groups[]`；含 `bucketId` 与可判定的 5h/weekly 窗口：`window` 为 `5h`/`7d`/`weekly` 等简写、含 `FIVE_HOUR`/`WEEKLY` 的枚举名或 `18000s`/`604800s` 时长，否则从 `bucketId` 中的 `5h`/`weekly` 判定）时才产出观测，池名直接取 `bucketId` 与 CLI 归并到同一池；窗口不明确的分组一律丢弃。失败时只丢观测，不影响 token 采集，App 配额默认依赖同拼车池或同账号的 CLI 观测。
 
 ### 接入 statusLine
 
@@ -79,7 +79,7 @@ App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/
 2. 该客户端的账号时间线。agent 每 10 秒检查 `AccountSource`（Antigravity App 由 sidecar 插件 `tokshare hook plugin` 轮询本机 LS 写入时间线）并记录切换时刻，取匹配时刻有效的账号：`inferred`。
 3. Antigravity CLI 日志的 `applyAuthResult`（邮箱 + 时间）与 `Logging out current user`（登出）行（已验证存在，glog 格式无年份且为本地时区，按文件名年份换算 UTC；缓存各日志文件大小与修改时间避免重复全扫）：`inferred`。
 4. 安装之后，该主机的该客户端只出现过一个账号：取该账号，`inferred`。不适用于安装前的历史，因为当时可能是别的账号。
-5. 以上都没有：`unknown`，单列显示，不猜。只在个人空间可见，不进入任何拼车池；本人可按主机、客户端、时间段指定账号（`manual`），只作用于 `unknown`（及已失效的存量错配 `manual`）。手动指定必须与客户端厂商及支持的账号类型匹配（`antigravity-cli`/`antigravity-app` → `google` 登录账号；`codex` → `openai` 登录/API 账号；`claude-code` → `anthropic` 登录/API 账号，统一以 `model.Client.AcceptsAccount` 为准）；存量不匹配的 `manual` 指定不删除原记录，但在所有归属读取入口视为无效（事件按 `unknown` 处理、不进入拼车池），并在个人页提示本人重新指定。
+5. 以上都没有：`unknown`，单列显示，不猜。只在本人账号下可见，不进入任何拼车池；本人可按主机、客户端、时间段指定账号（`manual`），只作用于 `unknown`（及已失效的存量错配 `manual`）。手动指定必须与客户端厂商及支持的账号类型匹配（`antigravity-cli`/`antigravity-app` → `google` 登录账号；`codex` → `openai` 登录/API 账号；`claude-code` → `anthropic` 登录/API 账号，统一以 `model.Client.AcceptsAccount` 为准）；存量不匹配的 `manual` 指定不删除原记录，但在所有归属读取入口视为无效（事件按 `unknown` 处理、不进入拼车池），并在个人页提示本人重新指定。
 
 ### 中途换账号
 

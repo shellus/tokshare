@@ -15,7 +15,7 @@
 | --- | --- |
 | `tokshare server` | 服务端，网页以 `embed` 内嵌 |
 | `tokshare agent` | 前台运行采集与上报，由系统服务拉起 |
-| `tokshare install --server URL [--key 个人KEY] [--pool 拼车KEY --name 昵称]` | 写配置、接入配额、注册自启；可同时建个人空间、入池、勾选共享 |
+| `tokshare install --server URL [--key 个人KEY] [--pool 拼车KEY --name 昵称]` | 写配置、接入配额、注册自启；可同时建用户、入池、勾选共享 |
 | `tokshare uninstall` | 还原第三方配置并移除自启 |
 | `tokshare target add/list/remove` | 管理多个目标 |
 | `tokshare status` / `doctor` | 显示采集器、账号、配额来源、各目标上报状态；`doctor` 先列诊断结论与处理方法，`doctor --fix` 自动处理可修复项（只动 tokshare 自己的进程） |
@@ -49,7 +49,7 @@
 - 本地事件库长期保留，因此已采集的事件不受源日志清理影响，中断多久都能补。agent 停止期间产生、启动前又被工具清理的日志无法恢复（Claude Code 默认清理 30 天前的会话）。
 - 对账：启动、连接恢复后、服务端重启后（上报响应的 `boot_id` 变化，覆盖停机短于心跳的快速回滚）以及每 6 小时，agent 按目标提交全部历史每天、每客户端的事件数与 token 合计，服务端返回不一致的日期，agent 重发这些日期的事件。
 - 补报的事件按发生时间计入原周期，服务端重算受影响的份额、缺口与可疑区间，原提示随之撤销。“最后用量”取事件时间，“最后心跳”取接收时间。
-- App 插件的配额观测无法补取；缺失时段靠同组其他观测，不影响用量补报。
+- App 插件的配额观测无法补取；缺失时段靠同拼车池其他成员或同账号的 CLI 观测，不影响用量补报。
 - `uninstall` 默认保留配置与状态，重装沿用 `host_id`，期间用量会补报；`--purge` 才删除。
 
 ### 更正
@@ -101,57 +101,54 @@ agent 心跳得知新版本 -> 下载 -> 验签 + SHA-256 -> 自检 -> 替换重
 | 表 | 关键字段 |
 | --- | --- |
 | `users` | id、key_hash、key_plain、username（不区分大小写唯一，可空）、password_hash、name、created_at、disabled_at |
-| `pools` | id、key_hash、key_plain、owner_user_id、name、created_at、disabled_at |
+| `pools` | id、key_hash、key_plain、owner_user_id、name、provider、quota_tier、created_at、disabled_at |
 | `pool_members` | pool_id、user_id、nickname（池内唯一）、joined_at、left_at |
-| `shares` | pool_id、user_id、account_id、valid_from、valid_to |
+| `shares` | pool_id、user_id、account_id、valid_from、valid_to（部分唯一索引保证同一 `account_id` 同一时间最多一条活跃共享） |
 | `hosts` | user_id、host_id、hostname、os、agent_version、first_seen、last_heartbeat、last_event_at、clock_offset、rejected_count、corrected_count、update_status、diagnostics_json、diagnostics_at（最近一份诊断快照，仅本人与站点管理员可读） |
-| `accounts` | user_id、provider、kind、label、account_key；池内按 `account_key` 视为同一账号 |
+| `accounts` | user_id、provider、kind、label、account_key、quota_tier；池内按 `account_key` 视为同一账号 |
 | `account_assignments` | user_id、host_id、client、from、to、account_id；本人对未知用量的指定 |
-| `quota_groups` | pool_id、provider、name |
-| `quota_group_accounts` | group_id、account_key、valid_from、valid_to |
 | `events` | 统一事件 + user_id、host_id、received_at；唯一键 `(user_id, event_id)` |
 | `quota_observations` | user_id、account、quota_pool、used_fraction、reset_at、observed_at、host_id |
-| `cycles` | pool_id、quota_group、quota_pool、reset_at、starts_at、status |
 | `prices` | model 匹配、生效日期、各分量单价、scope（v1 只有 `site`，预留 `pool`） |
 
-事件与观测只存一份，属于个人空间。数据层只有两种读取方式：
+事件与观测只存一份，属于用户名下。数据层只有两种读取方式：
 
 - 个人：`user_id = 本人`。
 - 池：经 `shares` 连接，账号与时间落在有效共享段内。同一事件命中多段共享只计一次。池的所有接口只能走这一个入口，不得直接查事件表。
 
-两种方式都没有跨空间查询接口（站点管理员的统计除外）。事件与观测长期保留，不做汇总删除。
+两种方式都没有跨用户查询接口（站点管理员的统计除外）。事件与观测长期保留，不做汇总删除。
 
 ## 接口
 
 | 接口 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `POST /api/v1/auth/register` | 无，受开关与限流约束 | 用户名密码注册并自动登录，同时生成并保存个人 KEY 原文 |
-| `POST /api/v1/users` | 无，受开关与限流约束 | 保留给 CLI 匿名创建无密码个人空间，返回个人 KEY |
-| `POST /api/v1/pools` | 登录会话 / Bearer，限流 | 创建拼车池，创建者成为所有者并自动加入，返回池信息与拼车 KEY |
+| `POST /api/v1/users` | 无，受开关与限流约束 | 保留给 CLI 匿名创建无密码用户，返回个人 KEY |
+| `POST /api/v1/pools` | 登录会话 / Bearer，限流 | 创建拼车池（必填 `provider`，可选 `quota_tier`），创建者成为池管理员并自动加入，返回池信息与拼车 KEY |
 | `POST /api/v1/ingest` | `Bearer 个人KEY` | 心跳 + 事件 + 观测合并提交，gzip，单次 ≤ 1 MB、≤ 2000 条，逐条返回接受或拒绝，以及服务器时间、当前客户端版本号；旧账号无 KEY 原文时自动回填 |
 | `POST /api/v1/reconcile` | `Bearer 个人KEY` | 提交按日合计，返回不一致的日期 |
 | `POST /api/v1/session` | 用户名密码或个人 KEY | 换取 HttpOnly、SameSite=Lax Cookie；仅支持用户会话，传拼车 KEY 返回 `400 pool_key_not_allowed`；旧账号凭 KEY 登录时自动回填原文 |
-| `GET /api/v1/invites/{pool_key}` | 无，失败限流 | 按拼车 KEY 查询公开邀请信息（池名称与活跃成员数） |
+| `GET /api/v1/invites/{pool_key}` | 无，失败限流 | 按拼车 KEY 查询公开邀请信息（池名称、厂商、档位与活跃成员数） |
 | `/api/v1/me/*` | 用户会话 / Bearer | 本人数据、主机、账号、未知用量指定、查看个人 KEY（`/me/key`）、设置或修改用户名密码（`/me/credentials`）、轮换与销毁 |
-| `/api/v1/me/pools`、`/api/v1/me/shares` | 用户会话 / Bearer | 加入（提交拼车 KEY）、退出（所有者不可退出，返回 409）、共享与停止共享 |
-| `GET /api/v1/pools/{id}/*` | 已加入该池的活跃成员会话 / Bearer | 池信息（含邀请码、邀请路径与所有者标识）、总览、周期、成员、主机、账号、共享记录；支持成员/主机/客户端/账号/额度组/模型/时间筛选 |
-| `/api/v1/pools/{id}/admin/*` | 池所有者会话 / Bearer | 改名、轮换拼车 KEY、额度组合并拆分、移出成员（不可移出自己）、销毁池；已取消管理码 |
+| `/api/v1/me/pools`、`/api/v1/me/shares` | 用户会话 / Bearer | 加入（提交拼车 KEY）、退出（池管理员不可退出，返回 409）、共享与停止共享（仅接受同厂商登录账号，同一账号同时最多共享给一个池） |
+| `GET /api/v1/pools/{id}/*` | 已加入该池的活跃成员会话 / Bearer | 池信息（含厂商、档位、邀请码、邀请路径与池管理员标识）、总览、周期、成员、主机、账号、共享记录；支持成员/主机/客户端/账号/模型/时间筛选 |
+| `/api/v1/pools/{id}/admin/*` | 池管理员会话 / Bearer | 改名、设置池套餐档位、轮换拼车 KEY、移出成员（不可移出自己）、销毁池；已取消管理码 |
 | `GET /api/v1/stream` | 用户会话 Cookie | SSE，只推送“有变化”，网页据此重新查询；`?pool_id=` 仅允许活跃成员订阅且只推送与共享数据有关的变化 |
-| `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用用户与池（含无所有者旧池）、自助注册开关 |
+| `/api/v1/site-admin/*` | 管理员密码会话 | 价格、停用用户与池（含无池管理员旧池）、自助注册开关 |
 | `GET /download/*` | 无 | 各平台安装包、签名清单 |
 
 主机时钟偏差由 `sent_at` 与服务器接收时间估算；超过 2 分钟时按各事件采集时的偏差校正事件与观测时间并在主机页提示。
 
 ## 网页
 
-页面：登录/注册（含“用个人 KEY 登录”次要入口）、公开邀请页 `/join/:poolKey`、公开安装指引 `/install`、站点管理 `/site-admin/*`；登录后在同一面板外壳内管理个人数据（`/me/*`：总览、周期、主机、账号与未知用量指定、共享、拼车池、安装客户端、设置）与已加入的拼车池（`/pools/:id/*`：总览、周期、成员、账号、共享、邀请，所有者多一个“管理”）。个人空间的周期只显示官方百分比与本人用量，不算份额和缺口。遵循筛选进 URL、深浅色、移动端可用。
+页面：登录/注册（含“用个人 KEY 登录”次要入口）、公开邀请页 `/join/:poolKey`、公开安装指引 `/install`、站点管理 `/site-admin/*`；登录后在同一面板外壳内管理个人数据（`/me/*`：总览、周期、主机、账号与未知用量指定、共享、拼车池、安装客户端、设置）与已加入的拼车池（`/pools/:id/*`：总览、周期、成员、账号、共享、邀请，池管理员多一个“管理”）。个人周期页只显示官方百分比与本人用量，不算份额和缺口。遵循筛选进 URL、深浅色、移动端可用。
 
 ## 安全
 
 - 用户密码（8～72 字节）使用 bcrypt cost 12 存储；站点管理员密码按同样 bcrypt 规则存于 `config.yaml`。
 - 个人 KEY 与拼车 KEY 在数据库保存 SHA-256 摘要用于查表鉴权，同时保存原文以供登录用户在界面查看与复制；旧账号在首次凭个人 KEY 登录或客户端上报时用已验证的 KEY 自动回填原文。
 - 鉴权失败按 IP 限流：10 次/分钟（含登录、无效邀请码查询、修改凭据时的当前密码校验、Bearer/入池 KEY 校验、站点管理员登录）；注册、匿名创建用户与创建拼车池合计按 IP 20 个/天、全站 200 个/天。反向代理后只信任配置的代理 IP 头。
-- 从未上报且不拥有拼车池的个人空间、无成员无共享的池 7 天后删除；已有数据的空间不自动删除。单空间每日事件上限 20 万条，超出在 `200` 响应中标为 `retryable: true` 并在次日继续；新主机首次补录另给 200 万条。
+- 从未上报且不管理拼车池的用户、无成员无共享的池 7 天后删除；已有数据的用户不自动删除。单用户每日事件上限 20 万条，超出在 `200` 响应中标为 `retryable: true` 并在次日继续；新主机首次补录另给 200 万条。
 - 写操作校验 Origin；昵称、主机名等自报文本限长 64 并按纯文本渲染。
 - 远程排查只靠客户端主动上报的只读诊断快照（状态、计数、版本、错误摘要、本机接口的响应字段名），不提供任何远程执行命令或读取文件的通道；快照不含对话内容、会话标题、工作目录、代码与凭据，也不含其他上报目标的地址；只有本人（`/me/hosts`）与站点管理员（`/site-admin/hosts`）能读，任何拼车池接口都不返回。
 - 轮换后旧 KEY 立即失效；已加入池的成员不受拼车 KEY 轮换影响；修改密码后吊销其他会话。

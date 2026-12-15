@@ -7,7 +7,7 @@
 - 基础路径：`/api/v1`；内容类型统一为 `application/json; charset=utf-8`（`/api/v1/stream` 为 `text/event-stream`，`/download/*` 为静态文件）。
 - 所有时间戳均为 **UTC 毫秒**（`int64`）。
 - 金额不落库；查询接口按价格表动态计算。当计价模块未装配或模型未定价时，`cost_usd` 为 `null`，且返回 `unpriced_events`、`unpriced_tokens` 供前端标注“未定价”。
-- 自报名称类文本（用户名称、池名称、成员昵称、额度组名称）长度限制为 **64 个 Unicode 字符**，前后空白将被裁剪，前端须按纯文本渲染。
+- 自报名称类文本（用户名称、池名称、成员昵称）长度限制为 **64 个 Unicode 字符**，前后空白将被裁剪，前端须按纯文本渲染。
 - 用户名与密码：
   - 用户名：3～32 位字母、数字、`_`、`-`、`.`（`^[A-Za-z0-9_.-]{3,32}$`），不区分大小写唯一。
   - 密码：8～72 UTF-8 字节，使用 bcrypt cost 12 存储；拒绝超过 72 字节的输入以防截断。
@@ -38,13 +38,13 @@
 | 400 | `too_many_items` | 单次 ingest 超过 2000 条（事件 + 观测） |
 | 401 | `unauthorized` | 未登录、会话已失效、用户名/密码错误、当前密码错误或 Bearer 缺失/无效 |
 | 401 | `pool_key_not_allowed` | 上报/对账接口误用了拼车 KEY，须改用个人 KEY |
-| 403 | `disabled` | 个人空间或拼车池已被站点管理员停用 |
-| 403 | `forbidden` | 无权限访问该资源（例如非池活跃成员访问池接口、非所有者访问池管理接口） |
+| 403 | `disabled` | 用户或拼车池已被站点管理员停用 |
+| 403 | `forbidden` | 无权限访问该资源（例如非池活跃成员访问池接口、非池管理员访问池管理接口） |
 | 403 | `invalid_origin` | 写操作 `Origin` 校验失败或 Cookie 鉴权写操作缺少 `Origin` |
-| 403 | `self_register_disabled` | 站点已关闭自助注册与匿名创建个人空间 |
+| 403 | `self_register_disabled` | 站点已关闭自助注册与匿名创建用户 |
 | 404 | `not_found` | 资源不存在或邀请码无效 |
 | 404 | `key_unavailable` | 旧账号尚未回填个人 KEY 原文 |
-| 409 | `conflict` | 用户名占用、昵称冲突、已加入、所有者尝试退出或移出自己、已处于共享中或额度组合并约束冲突 |
+| 409 | `conflict` | 用户名占用、昵称冲突、已加入、池管理员尝试退出或移出自己、已处于共享中或该账号已共享给其他拼车池 |
 | 413 | `payload_too_large` | ingest 请求体压缩前或解压后超过 1 MiB |
 | 426 | `upgrade_required` | 上报协议版本过旧，客户端须先升级 |
 | 429 | `rate_limited` | 触发 IP 鉴权失败限流或创建配额限流（附 `Retry-After` 头） |
@@ -61,7 +61,7 @@
 安全约束：
 
 - 写操作（`POST`/`PUT`/`PATCH`/`DELETE`）：若请求携带 `Origin` 头，其来源必须与当前请求的 `Host`（经可信代理时取 `X-Forwarded-Host`）一致；使用 Cookie 鉴权的写操作必须携带有效的 `Origin` 头。
-- 限流：鉴权失败按客户端 IP 限制 **10 次/分钟**（覆盖登录、无效邀请码查询、改密/改用户名校验当前密码、Bearer/入池 KEY 校验及站点管理员登录）；注册、匿名创建个人空间与创建拼车池合计按 IP **20 个/天**、全站 **200 个/天**。仅当连接来源属于 `trusted_proxies` 时才读取 `X-Forwarded-For` / `X-Real-IP`。
+- 限流：鉴权失败按客户端 IP 限制 **10 次/分钟**（覆盖登录、无效邀请码查询、改密/改用户名校验当前密码、Bearer/入池 KEY 校验及站点管理员登录）；注册、匿名创建用户与创建拼车池合计按 IP **20 个/天**、全站 **200 个/天**。仅当连接来源属于 `trusted_proxies` 时才读取 `X-Forwarded-For` / `X-Real-IP`。
 
 ---
 
@@ -192,14 +192,17 @@
 
 ```json
 {
-  "pool_name": "示例拼车组",
+  "pool_name": "示例拼车池",
+  "provider": "google",
+  "quota_tier": "antigravity-ultra-20x",
+  "quota_tier_label": "Google AI Ultra 20x",
   "member_count": 3
 }
 ```
 
 ---
 
-## 注册、空间与池创建
+## 注册、用户与拼车池创建
 
 ### `POST /api/v1/auth/register`
 
@@ -263,25 +266,32 @@
 
 ### `POST /api/v1/pools`
 
-创建拼车池。**须登录**（`tokshare_session` Cookie + `Origin`，或 `Bearer <个人KEY>`），受创建限流约束。创建者自动成为该池所有者并加入成员列表，同时保存拼车 KEY 原文；不再生成或返回管理码。
+创建拼车池。**须登录**（`tokshare_session` Cookie + `Origin`，或 `Bearer <个人KEY>`），受创建限流约束。创建者自动成为该池管理员并加入成员列表，同时保存拼车 KEY 原文；不再生成或返回管理码。
 
 请求：
 
 ```json
 {
-  "name": "示例拼车组",
-  "nickname": "Alice"
+  "name": "示例拼车池",
+  "nickname": "Alice",
+  "provider": "google",
+  "quota_tier": "antigravity-ultra-20x"
 }
 ```
 
-`name` 与 `nickname` 均必填，1～64 字符。
+- `name` 与 `nickname`：必填，1～64 字符。
+- `provider`：必填，池对应的官方厂商，取值为 `"google"`、`"anthropic"` 或 `"openai"`，创建后不可更改。
+- `quota_tier`：可选，套餐档位 ID（须存在于参考表并与 `provider` 匹配，未设置传 `""`）。
 
 响应 `201`：
 
 ```json
 {
   "id": "pol_0123456789abcdef",
-  "name": "示例拼车组",
+  "name": "示例拼车池",
+  "provider": "google",
+  "quota_tier": "antigravity-ultra-20x",
+  "quota_tier_label": "Google AI Ultra 20x",
   "nickname": "Alice",
   "owner_user_id": "usr_0123456789abcdef",
   "is_owner": true,
@@ -379,7 +389,7 @@
 - `protocol < 1` 返回 `426`（`upgrade_required`）。
 - 逐条校验事件与观测；合法条目入库。非法事件返回 `rejected`（`retryable: false`）并写入带时间戳的 `rejected_events`（同一 `event_id` 后续被接受时自动清除）；非法观测仅在 `rejected` 中返回，不记入 `rejected_events` 与主机 `rejected_count`。
 - 空模型事件（`model` 为 `""`，例如整会话未记录模型名）：合法接收并入库，不按错误拒绝；计价与周期中按未定价、未匹配模型处理（`cost_usd: null`、`priced: false`，进入 `unmatched_models`/`unpriced_models`）；接口原样返回 `model: ""`，网页展示为“未知模型”。
-- 每日事件配额（单空间 20 万条/UTC 日 + 新主机首次补录 200 万条）：心跳、账号与配额观测始终落库，配额内事件正常入库；超出配额的新事件不入库、不写入 `rejected_events` 也不计入 `rejected_count`，而在 HTTP `200` 响应的 `rejected` 中逐条返回 `retryable: true`、`reason: "daily_quota_exceeded"`，同时响应头携带 `Retry-After`（距次日 UTC 零点秒数），客户端据此确认已收下条目并仅暂停事件重试、持续保持心跳在线。
+- 每日事件配额（单用户 20 万条/UTC 日 + 新主机首次补录 200 万条）：心跳、账号与配额观测始终落库，配额内事件正常入库；超出配额的新事件不入库、不写入 `rejected_events` 也不计入 `rejected_count`，而在 HTTP `200` 响应的 `rejected` 中逐条返回 `retryable: true`、`reason: "daily_quota_exceeded"`，同时响应头携带 `Retry-After`（距次日 UTC 零点秒数），客户端据此确认已收下条目并仅暂停事件重试、持续保持心跳在线。
 - 同一 `(user_id, event_id)` 合并规则：
   - 重装后 `host_id` 变化且重报既有 `event_id` 时，将该事件的归属主机迁至当前 `host_id`（不重复计数），确保对账收敛且合计不变。
   - `parser_version` 更高：整条覆盖，累加主机 `corrected_count`。
@@ -387,7 +397,7 @@
   - `parser_version` 更低：忽略解析值变更（计入 `accepted`）。
 - 时钟偏差：`clock_offset = sent_at - server_time`；事件或观测的 `|clock_offset| > 120000`（2 分钟）时，查询与共享过滤使用校正时间 `ts - clock_offset`。
 - 诊断快照：`heartbeat.diagnostics`（`protocol.Diagnostics`）可选，agent 每 5 分钟刷新一次并随心跳携带。服务端原样存入主机的 `diagnostics_json` 与 `diagnostics_at`；序列化后超过 64 KiB 时丢弃该快照、保留上一份，心跳照常成功；不带快照的心跳不清空已有快照。
-- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到自身或同池同额度组（经 `shares` 过滤，含多人共享同一 `account_key` 与自定义合并额度组）包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时，或在 24 小时内被合并进已有 7d 观测的额度组时，自动将 `valid_from` 前移至 `reset_at - window`。
+- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到自身或同拼车池其他共享账号（经 `shares` 过滤）包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时，自动将 `valid_from` 前移至 `reset_at - window`。
 
 ### `POST /api/v1/reconcile`
 
@@ -395,13 +405,13 @@
 
 ---
 
-## 个人空间 `/api/v1/me/*`
+## 用户接口 `/api/v1/me/*`
 
-鉴权：个人 `tokshare_session` Cookie，或 `Authorization: Bearer <个人KEY>`。
+鉴权：用户 `tokshare_session` Cookie，或 `Authorization: Bearer <个人KEY>`。
 
 ### `GET /api/v1/me`
 
-返回个人空间概要信息。
+返回当前用户概要信息。
 
 响应 `200`：
 
@@ -422,15 +432,15 @@
 ```
 
 字段补充：
-- `unknown_events_count`：当前个人空间按有效归属口径视为 `unknown` 的未删除事件条数（含因存量厂商/类型不匹配而失效的 `manual` 事件）。
+- `unknown_events_count`：当前用户名下按有效归属口径视为 `unknown` 的未删除事件条数（含因存量厂商/类型不匹配而失效的 `manual` 事件）。
 - `invalid_assignments_count`：存量 `account_assignments` 中因账号厂商或类型与客户端不匹配而已失效的规则条数。
 - `invalid_manual_events_count`：存量未删除事件中因厂商或类型不匹配而已失效的 `manual` 归属事件条数；供个人页向本人提示可重新指定。
 
 ### `PATCH /api/v1/me`
 
-更新个人空间名称。
+更新用户显示名称。
 
-请求：`{ "name": "Alice" }`（最长 64 字符）。响应 `200` 返回更新后的空间基础字段（含 `username`、`has_password`）。
+请求：`{ "name": "Alice" }`（最长 64 字符）。响应 `200` 返回更新后的用户基础字段（含 `username`、`has_password`）。
 
 ### `GET /api/v1/me/key`
 
@@ -483,13 +493,13 @@
 
 ### `DELETE /api/v1/me`
 
-销毁个人空间及其全部主机、账号、事件、观测、共享与成员关系；相关拼车池会记录“成员已销毁”的不完整周期标记并收到 SSE 变更通知。
+销毁用户及其全部主机、账号、事件、观测、共享与成员关系；相关拼车池会记录“成员已销毁”的不完整周期标记并收到 SSE 变更通知。
 
 请求：`{ "confirm": true }`。响应 `204`。
 
 ### `GET /api/v1/me/overview`
 
-个人空间总览聚合（只含未删除事件）。
+用户总览聚合（只含未删除事件）。
 
 查询参数：
 
@@ -575,7 +585,7 @@
 
 ### `GET /api/v1/me/events`
 
-分页查询个人空间未删除事件明细。支持 `from`、`to`、`host_id`、`client`、`account_id`（支持 `"unknown"`）、`model`、`limit`（默认 50，上限 200）、`offset`（默认 0）。按 `effective_ts DESC, id DESC` 排序。
+分页查询当前用户未删除事件明细。支持 `from`、`to`、`host_id`、`client`、`account_id`（支持 `"unknown"`）、`model`、`limit`（默认 50，上限 200）、`offset`（默认 0）。按 `effective_ts DESC, id DESC` 排序。
 
 响应 `200`：
 
@@ -620,7 +630,7 @@
 
 ### `GET /api/v1/me/hosts`
 
-返回个人空间全部主机及在线状态（`online`：3 分钟内；`delayed`：3～10 分钟；`offline`：超过 10 分钟）。
+返回当前用户全部主机及在线状态（`online`：3 分钟内；`delayed`：3～10 分钟；`offline`：超过 10 分钟）。
 
 - `diagnostics`：该主机最近一份只读诊断快照（结构同 `internal/protocol.Diagnostics`：`findings` 诊断结论、`plugin` App 插件状态与本机接口请求结果、`clients` 各客户端最近 24 小时用量与未归属条数、`integrations` 第三方接入、`quota_probe` 额度探针），旧版客户端未上报时为 `null`；`diagnostics_at` 为服务端收到该快照的时间。拼车池的主机接口不返回这两个字段。
 - `rejected_count`：该主机当前仍处于永久拒绝状态的事件条数（与服务端 `rejected_events` 表实时一致；同一 `event_id` 后续被接受后自动减少，不含配额临时拒绝 `retryable: true` 与被拒配额观测）。
@@ -680,7 +690,7 @@
 
 ### `GET /api/v1/me/accounts`
 
-返回个人空间全部账号、客户端、观测到的官方额度池、最近 7 天动态计价用量与共享状态。
+返回当前用户全部账号、客户端、观测到的官方额度池、最近 7 天动态计价用量与共享状态。
 
 响应 `200`：
 
@@ -695,8 +705,8 @@
       "label": "user@example.invalid",
       "plan_tier": "pro",
       "quota_tier": "",
-      "effective_quota_tier": "",
-      "quota_tier_source": "",
+      "effective_quota_tier": "claude-max",
+      "quota_tier_source": "pool",
       "first_seen": 1764500000000,
       "last_seen": 1764575980000,
       "last_used_at": 1764575980000,
@@ -708,7 +718,9 @@
         {
           "share_id": 10,
           "pool_id": "pol_0123456789abcdef",
-          "pool_name": "示例拼车组",
+          "pool_name": "示例拼车池",
+          "pool_quota_tier": "claude-max",
+          "pool_quota_tier_label": "Claude Max",
           "valid_from": 1764000000000,
           "start_resolved": true
         }
@@ -720,15 +732,15 @@
 
 字段补充：
 - `last_used_at`：该账号最近一条未删除事件的校正时间（UTC 毫秒；尚无事件时为 `0`）。
-- `clients`：该账号在个人空间未删除事件或配额观测中出现过的客户端列表（去重升序）。
+- `clients`：该账号在当前用户名下未删除事件或配额观测中出现过的客户端列表（去重升序）。
 - `quota_pools`：该账号采集到的非禁用官方额度池名称列表（去重升序；API 类账号通常为空数组 `[]`）。
-- `quota_tier`：账号所有者手动设置的参考表档位 ID（未设置时为 `""`）；不会被后续观测的 `plan_tier` 覆盖。
-- `effective_quota_tier` / `quota_tier_source`：生效参考档位 ID 及来源（`"manual"` 手动设置、`"auto"` 由唯一可确定的观测 `plan_tier` 经同义映射自动带出、`""` 未确定，对 `Google AI Ultra` / OpenAI `pro` / OpenAI `business` / Anthropic `team` 等存在歧义的观测不猜测）。
+- `quota_tier`：用户在账号页手动设置的参考表档位 ID（未设置时为 `""`）；不会被后续观测的 `plan_tier` 覆盖。
+- `effective_quota_tier` / `quota_tier_source`：生效参考档位 ID 及来源。正在共享中时随所共享拼车池的档位（`quota_tier_source: "pool"`，若池未设档位则 `effective_quota_tier` 为 `""`）；未共享时取 `"manual"`（手动设置）或 `"auto"`（由唯一可确定的观测 `plan_tier` 经同义映射自动带出）或 `""`（未确定）。
 - `recent_usage`：最近 7 天内未删除事件的 token 与动态计价汇总（结构同 `overview.summary`）。
 
 ### `PATCH /api/v1/me/accounts/{id}`
 
-仅账号所有者可修改本人账号的订阅套餐档位（向后兼容；未设置时传 `""` 清空手动覆写）。
+修改本人未共享账号的订阅套餐档位（传 `""` 清空手动覆写）。正在共享中的账号的档位由拼车池决定。
 
 请求：
 
@@ -741,7 +753,7 @@
 校验与副作用：
 - 账号不存在或不属于当前登录用户返回 `404`（`not_found`）。
 - `quota_tier` 非空时，要求账号为 `login` 类型且档位存在于参考表并与账号 `provider` 匹配，否则返回 `400`（`bad_request`）。
-- 更新后立即失效本人及经 `shares` 关联的拼车池周期缓存，并仅向本人及这些关联池推送 `reason: "account"` 的 SSE 变更通知（未共享账号不会触发任何池推送）。
+- 更新后立即失效本人及关联拼车池的周期缓存，并推送 `reason: "account"` 的 SSE 变更通知。
 
 响应 `200`：
 
@@ -761,7 +773,7 @@
 
 ### `GET /api/v1/me/observations`
 
-查询个人空间的配额观测。支持 `account_id`、`from`、`to`、`limit`（默认 100，上限 500）。
+查询当前用户的配额观测。支持 `account_id`、`from`、`to`、`limit`（默认 100，上限 500）。
 
 响应 `200`：
 
@@ -789,7 +801,7 @@
 
 ### `GET /api/v1/me/cycles`
 
-个人空间官方周期查询（`ModePersonal`：只展示官方已用百分比与本人用量，不计算份额、K 校准、缺口与可疑区间）。响应结构直接对应 `internal/cycles.Result`（详见 `GET /api/v1/pools/{id}/cycles`）。
+用户个人官方周期查询（`ModePersonal`：只展示官方已用百分比与本人用量，不计算份额、K 校准、缺口与可疑区间）。响应结构直接对应 `internal/cycles.Result`（详见 `GET /api/v1/pools/{id}/cycles`）。
 
 查询参数（均可选）：
 
@@ -866,7 +878,7 @@
 
 ### `GET /api/v1/me/pools`
 
-列出当前个人空间加入过的拼车池（包含当前活跃与已退出的记录）。
+列出当前用户加入过的拼车池（包含当前活跃与已退出的记录）。
 
 响应 `200`：
 
@@ -875,7 +887,10 @@
   "pools": [
     {
       "pool_id": "pol_0123456789abcdef",
-      "pool_name": "示例拼车组",
+      "pool_name": "示例拼车池",
+      "provider": "google",
+      "quota_tier": "antigravity-ultra-20x",
+      "quota_tier_label": "Google AI Ultra 20x",
       "owner_user_id": "usr_0123456789abcdef",
       "is_owner": true,
       "nickname": "Alice",
@@ -914,7 +929,7 @@
 
 ### `DELETE /api/v1/me/pools/{pool_id}`
 
-退出拼车池。设置 `left_at = now`，并将该池下全部进行中的共享段设为 `valid_to = now`（已共享历史保留）。所有者不能退出池，调用时返回 `409`（`conflict`）。响应 `204`。
+退出拼车池。设置 `left_at = now`，并将该池下全部进行中的共享段设为 `valid_to = now`（已共享历史保留）。池管理员不能退出池，调用时返回 `409`（`conflict`）。响应 `204`。
 
 ### `GET /api/v1/me/shares`
 
@@ -957,10 +972,14 @@
 }
 ```
 
+准入校验：
+
+- 只接受与拼车池 `provider` 相同的**登录**账号（`kind = "login"`），API KEY 账号或其他厂商账号返回 `400`（`bad_request`）。
+- 同一账号（含不同用户共登的同一 `account_key`）同一时间最多共享给一个拼车池：若该账号当前已共享给其他拼车池，返回 `409`（`conflict`）；多人共登同一账号共享到同一个拼车池不受限制。
+
 起点规则：
 
-- 登录账号：取共享时刻该账号自身及同池同额度组（经 `shares` 过滤，含多人共享同一 `account_key`）各 7d 池当前周期的最早起点；尚无包含共享时刻的 7d 观测时，先取共享时刻并置 `start_resolved = false`，24 小时内收到自身或同组首条包含共享时刻的 7d 观测，或在 24 小时内并入已有 7d 观测的额度组后自动前移至该周期起点。
-- API 账号：取共享时刻并置 `start_resolved = true`。
+- 取共享时刻该账号自身及同拼车池已有共享账号（经 `shares` 过滤）各 7d 额度池当前周期的最早起点；尚无包含共享时刻的 7d 观测时，先取共享时刻并置 `start_resolved = false`，24 小时内收到自身或同池首条包含共享时刻的 7d 观测后自动前移至该周期起点。
 
 响应 `201`：返回新建的 share 对象。
 
@@ -978,14 +997,17 @@
 
 ### `GET /api/v1/pools/{id}`
 
-返回池基本信息、邀请信息（活跃成员均可见）、所有者标识及不完整周期标记（例如有成员销毁空间）。
+返回池基本信息（含厂商、套餐档位）、邀请信息（活跃成员均可见）、池管理员标识及不完整周期标记（例如有成员销毁用户）。
 
 响应 `200`：
 
 ```json
 {
   "id": "pol_0123456789abcdef",
-  "name": "示例拼车组",
+  "name": "示例拼车池",
+  "provider": "google",
+  "quota_tier": "antigravity-ultra-20x",
+  "quota_tier_label": "Google AI Ultra 20x",
   "owner_user_id": "usr_0123456789abcdef",
   "is_owner": true,
   "key": "WXYZ5678MNPR",
@@ -1013,7 +1035,6 @@
 | `host_id` | string | 按主机 ID 筛选 |
 | `client` | string | 按客户端筛选 |
 | `account_key` | string | 按共享账号 `account_key` 筛选 |
-| `quota_group_id` | string | 按额度组 ID 筛选 |
 | `model` | string | 按模型筛选 |
 | `bucket` | string | `hour` / `day` / `auto` |
 | `tz_offset` | int | 浏览器时区偏移分钟 |
@@ -1101,8 +1122,6 @@
       "clients": ["claude-code"],
       "quota_pools": ["five_hour", "seven_day"],
       "last_used_at": 1764575980000,
-      "quota_group_id": "default:login|anthropic|user@example.invalid|org-1",
-      "quota_group_name": "user@example.invalid",
       "active_sharers": [
         { "user_id": "usr_0123456789abcdef", "nickname": "Alice" }
       ],
@@ -1141,38 +1160,9 @@
 }
 ```
 
-### `GET /api/v1/pools/{id}/quota-groups`
-
-列出池内额度组（包括管理员手动合并的额度组，以及未归入合并组的默认单账号额度组）。
-
-响应 `200`：
-
-```json
-{
-  "quota_groups": [
-    {
-      "id": "qg_0123456789abcdef",
-      "provider": "google",
-      "name": "家庭组 A",
-      "is_default": false,
-      "accounts": [
-        {
-          "account_key": "login|google|a@example.invalid|",
-          "label": "a@example.invalid",
-          "provider": "google",
-          "kind": "login",
-          "valid_from": 0,
-          "valid_to": null
-        }
-      ]
-    }
-  ]
-}
-```
-
 ### `GET /api/v1/pools/{id}/cycles`
 
-查询池内官方周期、成员份额、K 校准、未上报缺口、可疑区间、覆盖完整性与无观测时的自然窗口。所有输入数据严格经 `poolread.Reader` 按 `shares` 过滤，结果按空间缓存，数据变更时立即失效，并按短 TTL 及最近周期结束/主机离线边界自动过期刷新；筛选在完整 K 校准计算后应用，确保历史校准样本完整。
+查询池内官方周期、成员份额、K 校准、未上报缺口、可疑区间、覆盖完整性与无观测时的自然窗口。所有输入数据严格经 `poolread.Reader` 按 `shares` 过滤，按 `(拼车池, 额度池)` 合并计算；结果按池缓存，数据变更时立即失效，并按短 TTL 及最近周期结束/主机离线边界自动过期刷新；筛选在完整 K 校准计算后应用，确保历史校准样本完整。
 
 查询参数（均可选）：
 
@@ -1180,7 +1170,6 @@
 | --- | --- | --- |
 | `from` | int64 | 筛选与 `[from, to)` 有交集的周期（UTC 毫秒） |
 | `to` | int64 | 结束时间（UTC 毫秒） |
-| `quota_group_id` | string | 按额度组 ID 筛选（兼容 `default:<account_key>` 与 `<account_key>`） |
 | `quota_pool` | string | 按额度池名精确筛选 |
 | `tz_offset` | int | 浏览器时区相对 UTC 的分钟偏移，用于自然窗口 `today` 边界，默认 `0` |
 
@@ -1191,15 +1180,13 @@
   "generated_at": 1764576000000,
   "cycles": [
     {
-      "id": "qg_0123456789abcdef|seven_day|1764000000000|1764604800000",
-      "quota_group_id": "qg_0123456789abcdef",
-      "quota_group_name": "家庭组 A",
+      "id": "pool|seven_day|1764000000000|1764604800000",
       "provider": "anthropic",
       "quota_pool": "seven_day",
       "plan_tier": "pro",
-      "quota_tier": "antigravity-ultra-20x",
-      "quota_tier_label": "Google AI Ultra 20x",
-      "quota_tier_source": "manual",
+      "quota_tier": "claude-max",
+      "quota_tier_label": "Claude Max",
+      "quota_tier_source": "pool",
       "quota_value": {
         "tier_id": "antigravity-ultra-20x",
         "tier_label": "Google AI Ultra 20x",
@@ -1320,8 +1307,6 @@
       "label": "今天",
       "unofficial": true,
       "unofficial_label": "非官方周期",
-      "quota_group_id": "login|anthropic|user@example.invalid|org-1",
-      "quota_group_name": "user@example.invalid",
       "starts_at": 1764547200000,
       "ends_at": 1764576000000,
       "reported_usd": 4.2,
@@ -1334,7 +1319,6 @@
   "unmatched_models": [],
   "calibrations": [
     {
-      "quota_group_id": "qg_0123456789abcdef",
       "quota_pool": "seven_day",
       "plan_tier": "pro",
       "status": "calibrated",
@@ -1354,18 +1338,32 @@
 - `k_status`：`calibrated`、`insufficient_samples`、`unavailable`。
 - `quota_weighted` / `quota_usd` / `applied_weights`：仅当周期内实际命中了内置模型额度权重（如 `gemini-4-carbon` 3×）时返回。`reported_usd` 与成员 `usd` 始终保持 API 列表价口径；加权周期的 `quota_usd`（及成员/账号的 `quota_usd`）为按模型额度权重折算的额度等值美元，用于计算 `share`、`k`、`expected_usd`、`gap_usd` 与 `quota_value.coverage_ratio`。
 - `quota_value`：仅在账号具有确定档位且命中内置参考值表时返回，否则省略；`coverage_status` 取值为 `low`（`<80%`）、`normal`（`80%～100%`）、`over_100`（`>100%`）、`used_too_small`（官方已用 `<3%`，此时 `coverage_shown` 为 `false`）。
-- `incomplete_reasons`：`member_joined`、`share_started`、`share_stopped`、`quota_group_changed`、`rejected_events`、`unpriced_model`、`host_offline_unbackfilled`、`member_destroyed`、`conflict`。
+- `incomplete_reasons`：`member_joined`、`share_started`、`share_stopped`、`rejected_events`、`unpriced_model`、`host_offline_unbackfilled`、`member_destroyed`、`conflict`。
 - 标注 `omitempty` 的可选字段在零值或为空时可能省略。
 
 ---
 
 ## 拼车池管理 `/api/v1/pools/{id}/admin/*`
 
-鉴权：已登录用户（`tokshare_session` Cookie + `Origin`，或 `Bearer <个人KEY>`）且为该池所有者（`pools.owner_user_id`）。非所有者或无所有者旧池返回 `403`（`forbidden`）。已取消池管理码与 `admin/session`、`rotate-admin-code` 接口。
+鉴权：已登录用户（`tokshare_session` Cookie + `Origin`，或 `Bearer <个人KEY>`）且为该池管理员（`pools.owner_user_id`）。非池管理员或无管理员旧池返回 `403`（`forbidden`）。已取消池管理码与 `admin/session`、`rotate-admin-code` 接口。
 
 ### `PATCH /api/v1/pools/{id}/admin`
 
-重命名拼车池。请求：`{ "name": "新池名" }`（1～64 字符）。响应 `200` 返回更新后的池基本信息。
+重命名拼车池或设置拼车池套餐档位（两者可单独传或同时传，至少提供一项）。
+
+请求：
+
+```json
+{
+  "name": "新池名",
+  "quota_tier": "antigravity-ultra-20x"
+}
+```
+
+- `name`：可选，1～64 字符。
+- `quota_tier`：可选，传 `""` 清空手动档位；非空时须存在于参考表并与池的 `provider` 匹配，否则返回 `400`（`bad_request`）。更新档位后立即失效本池及当前共享进该池的相关用户周期缓存，并推送 SSE 变更通知。
+
+响应 `200`：返回更新后的池基本信息。
 
 ### `POST /api/v1/pools/{id}/admin/rotate-key`
 
@@ -1383,48 +1381,11 @@
 
 ### `DELETE /api/v1/pools/{id}/admin/members/{user_id}`
 
-移出池成员。设置 `left_at = now` 并结束其在该池的全部进行中共享（`valid_to = now`），历史保留。所有者不能移出自己（返回 `409 conflict`）。响应 `204`。
-
-### `POST /api/v1/pools/{id}/admin/quota-groups/merge`
-
-手动合并同提供方的登录账号至同一额度组。若已有额度组的全部当前活跃成员都包含在本次合并集合中（如往已有额度组追加新账号或合并多个已有组），则直接复用原组并更新名称，不新建同名组；合并后自动清理无任何成员记录的空壳额度组。
-
-请求：
-
-```json
-{
-  "name": "家庭组 A",
-  "account_keys": [
-    "login|google|a@example.invalid|",
-    "login|google|b@example.invalid|"
-  ],
-  "effective_at": 0
-}
-```
-
-- `account_keys` 至少 2 个，均须已在该池共享过、均为 `login` 类型、且 `provider` 相同。
-- `effective_at` 可选，默认 `0`（对全部历史生效）。
-
-响应 `201`：返回创建或更新后的额度组对象。
-
-### `POST /api/v1/pools/{id}/admin/quota-groups/{group_id}/split`
-
-将指定账号从额度组中拆分。
-
-请求：
-
-```json
-{
-  "account_key": "login|google|b@example.invalid|",
-  "effective_at": 1764576000000
-}
-```
-
-`effective_at` 可选，默认当前服务器时间。响应 `200` 返回更新后的额度组对象。
+移出池成员。设置 `left_at = now` 并结束其在该池的全部进行中共享（`valid_to = now`），历史保留。池管理员不能移出自己（返回 `409 conflict`）。响应 `204`。
 
 ### `DELETE /api/v1/pools/{id}/admin`
 
-销毁拼车池（不删除各成员个人空间中的数据）。请求：`{ "confirm": true }`。响应 `204`。
+销毁拼车池（不删除各成员用户名下的数据）。请求：`{ "confirm": true }`。响应 `204`。
 
 ---
 
@@ -1434,7 +1395,7 @@
 
 鉴权：用户登录会话 `tokshare_session` Cookie。
 
-- 默认订阅本人空间变更；可通过 `?pool_id=<id>` 订阅已加入且活跃的拼车池变更（非活跃成员或已退出成员返回 `403`）。
+- 默认订阅本人变更；可通过 `?pool_id=<id>` 订阅已加入且活跃的拼车池变更（非活跃成员或已退出成员返回 `403`）。
 
 事件格式：
 
@@ -1447,7 +1408,7 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 ```
 
 - 只推送“有变化”的通知，不携带明细数据；网页据此按当前筛选条件重新请求查询接口。
-- 拼车池订阅者仅在确实命中该池 `shares` 的事件/观测变化，或池内成员/共享/额度组/池设置变化时收到 `changed`。未共享账号、未共享时段或未贡献共享用量的主机产生的数据绝不会触发拼车池推送。
+- 拼车池订阅者仅在确实命中该池 `shares` 的事件/观测变化，或池内成员/共享/池设置变化时收到 `changed`。未共享账号、未共享时段或未贡献共享用量的主机产生的数据绝不会触发拼车池推送。
 - 每 25 秒发送一次注释保活 `: keepalive`。
 
 ---
@@ -1506,15 +1467,15 @@ data: {"scope":"pool","id":"pol_0123456789abcdef","reason":"ingest","ts":1764576
 
 ### `POST /api/v1/site-admin/users/{id}/disable` / `enable`
 
-停用或重新启用个人空间。停用后该空间的上报与会话立即失效。响应 `200` 返回更新后的空间摘要。
+停用或重新启用用户。停用后该用户的上报与会话立即失效。响应 `200` 返回更新后的用户摘要。
 
 ### `GET /api/v1/site-admin/pools`
 
-列出全站拼车池摘要（`id`、`name`、`owner_user_id`、`created_at`、`disabled_at`、`member_count`）。
+列出全站拼车池摘要（`id`、`name`、`provider`、`quota_tier`、`owner_user_id`、`created_at`、`disabled_at`、`member_count`）。
 
 ### `POST /api/v1/site-admin/pools/{id}/disable` / `enable`
 
-停用或重新启用拼车池（无所有者旧池只能由此处停用）。停用后该池的读取与邀请立即失效。响应 `200` 返回更新后的池摘要。
+停用或重新启用拼车池（无管理员旧池只能由此处停用）。停用后该池的读取与邀请立即失效。响应 `200` 返回更新后的池摘要。
 
 ### `GET /api/v1/site-admin/prices`
 
