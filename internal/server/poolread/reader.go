@@ -1024,6 +1024,55 @@ func (r *Reader) SharedObservations(ctx context.Context, poolID string, from, to
 	return out, rows.Err()
 }
 
+// SharedObservationsForAccounts 返回经 shares 过滤、指定 account_key 且 reset_at > minResetAt 的有效观测，
+// 供登录账号在缺乏自身 7d 观测时复用同额度组的 7d 周期起点。
+func (r *Reader) SharedObservationsForAccounts(ctx context.Context, poolID string, accountKeys []string, minResetAt int64) ([]PoolObservation, error) {
+	if len(accountKeys) == 0 {
+		return nil, nil
+	}
+	placeholders := make([]string, len(accountKeys))
+	args := make([]any, 0, len(accountKeys)+2)
+	args = append(args, poolID, minResetAt)
+	for i, k := range accountKeys {
+		placeholders[i] = "?"
+		args = append(args, k)
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT o.id, o.user_id, o.host_id, a.account_key,
+			o.quota_pool, o.used_fraction, o.reset_at, o.window_minutes,
+			o.observed_at, o.clock_offset, o.effective_observed_at,
+			o.client, o.disabled, o.plan_tier
+		FROM quota_observations o
+		JOIN accounts a ON a.id = o.account_id
+		WHERE `+shareObsFilterSQL+`
+			AND o.disabled = 0
+			AND o.used_fraction > 0
+			AND o.reset_at > ?
+			AND a.account_key IN (`+strings.Join(placeholders, ",")+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PoolObservation, 0)
+	for rows.Next() {
+		var ob PoolObservation
+		var disabled int
+		if err := rows.Scan(
+			&ob.ID, &ob.UserID, &ob.HostID, &ob.AccountKey,
+			&ob.QuotaPool, &ob.UsedFraction, &ob.ResetAt, &ob.WindowMinutes,
+			&ob.ObservedAt, &ob.ClockOffset, &ob.EffectiveObservedAt,
+			&ob.Client, &disabled, &ob.PlanTier,
+		); err != nil {
+			return nil, err
+		}
+		ob.Disabled = disabled != 0
+		out = append(out, ob)
+	}
+	return out, rows.Err()
+}
+
 // RejectedEvents 返回经 shares 严格过滤的池级被拒事件（供 cycles 精确判定受影响周期）。
 // 归属已知账号的被拒事件必须命中该账号在该池的有效共享段；无已知账号归属的被拒事件
 // 仅在主机已为该池贡献过共享用量且该用户在该时刻存在有效共享段时返回，且绝不暴露未共享 account_key。

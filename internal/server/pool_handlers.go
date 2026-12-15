@@ -473,6 +473,11 @@ func (s *Server) handlePoolAdminMergeQuotaGroup(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	if _, err := s.resolvePendingGroupShares(ctx, poolID, gid, now); err != nil {
+		// 合并已提交；前移失败不阻塞主流程，但仍失效缓存并刷新。
+		_ = err
+	}
+
 	s.cycleCache.Invalidate("pool", poolID)
 	s.sse.Publish(SSEEvent{Scope: "pool", ID: poolID, Reason: "quota_group", TS: now})
 	groups, err := s.poolRead.QuotaGroups(ctx, poolID)

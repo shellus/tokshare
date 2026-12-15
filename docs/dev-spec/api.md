@@ -387,7 +387,7 @@
   - `parser_version` 更低：忽略解析值变更（计入 `accepted`）。
 - 时钟偏差：`clock_offset = sent_at - server_time`；事件或观测的 `|clock_offset| > 120000`（2 分钟）时，查询与共享过滤使用校正时间 `ts - clock_offset`。
 - 诊断快照：`heartbeat.diagnostics`（`protocol.Diagnostics`）可选，agent 每 5 分钟刷新一次并随心跳携带。服务端原样存入主机的 `diagnostics_json` 与 `diagnostics_at`；序列化后超过 64 KiB 时丢弃该快照、保留上一份，心跳照常成功；不带快照的心跳不清空已有快照。
-- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时自动将 `valid_from` 前移至 `reset_at - window`。
+- 7d 共享起点前移：若某账号存在 24 小时内新建且尚待确定起点的共享段，收到自身或同池同额度组（经 `shares` 过滤，含多人共享同一 `account_key` 与自定义合并额度组）包含共享时刻且 `used_fraction > 0`（排除滑动 reset 观测）的 7d 观测时，或在 24 小时内被合并进已有 7d 观测的额度组时，自动将 `valid_from` 前移至 `reset_at - window`。
 
 ### `POST /api/v1/reconcile`
 
@@ -959,7 +959,7 @@
 
 起点规则：
 
-- 登录账号：取共享时刻该账号各 7d 池当前周期的最早起点；尚无包含共享时刻的 7d 观测时，先取共享时刻并置 `start_resolved = false`，24 小时内收到首条包含共享时刻的 7d 观测后自动前移至该周期起点。
+- 登录账号：取共享时刻该账号自身及同池同额度组（经 `shares` 过滤，含多人共享同一 `account_key`）各 7d 池当前周期的最早起点；尚无包含共享时刻的 7d 观测时，先取共享时刻并置 `start_resolved = false`，24 小时内收到自身或同组首条包含共享时刻的 7d 观测，或在 24 小时内并入已有 7d 观测的额度组后自动前移至该周期起点。
 - API 账号：取共享时刻并置 `start_resolved = true`。
 
 响应 `201`：返回新建的 share 对象。

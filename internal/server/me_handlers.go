@@ -2506,7 +2506,8 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 
 	// 4. 计算共享起点：
 	//    - API 账号：valid_from = now, start_resolved = 1。
-	//    - 登录账号：取该账号各 7d 池包含 now 的当前周期的最早起点；尚无 7d 观测时取 now 且 start_resolved = 0（24h 内可前移）。
+	//    - 登录账号：取该账号自身及同池同额度组（经 shares 过滤）各 7d 池包含 now 的当前周期的最早起点；
+	//      尚无 7d 观测时取 now 且 start_resolved = 0（24h 内收到自身或同组 7d 观测、或并入有 7d 观测的额度组时前移）。
 	validFrom := now
 	startResolved := 1
 	if model.AccountKind(accKind) == model.AccountLogin {
@@ -2514,6 +2515,15 @@ func (s *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "internal_error", "计算 7d 周期起点失败")
 			return
+		}
+		groupEarliest, groupFound, err := s.findGroup7dStart(ctx, tx, req.PoolID, accKey, now)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "计算额度组 7d 周期起点失败")
+			return
+		}
+		if groupFound && (!found || groupEarliest < earliest) {
+			earliest = groupEarliest
+			found = true
 		}
 		if found {
 			validFrom = earliest

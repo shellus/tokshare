@@ -654,7 +654,7 @@ func (s *Server) handleIngest(w http.ResponseWriter, r *http.Request) {
 			if !ob.Disabled && ob.UsedFraction > 0 && ob.ResetAt > effObsAt {
 				if winMs, is7d := is7dWindow(ob.WindowMin, ob.QuotaPool); is7d {
 					cycleStart := ob.ResetAt - winMs
-					advPools, err := advancePendingSharesTx(ctx, tx, userID, accID, cycleStart, ob.ResetAt, now)
+					advPools, err := advancePendingSharesTx(ctx, tx, userID, accID, ob.AccountRef, effObsAt, cycleStart, ob.ResetAt, now)
 					if err != nil {
 						writeError(w, http.StatusInternalServerError, "internal_error", "前移共享起点失败")
 						return
@@ -838,8 +838,9 @@ func validateObservation(ob model.Observation, accounts map[string]int64) string
 	return ""
 }
 
-// advancePendingSharesTx 在 24 小时内收到包含共享时刻的有效 7d 周期观测时，将待定共享的 valid_from 前移到周期起点。
-func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, accountID, cycleStart, resetAt, now int64) ([]string, error) {
+// advancePendingSharesTx 在 24 小时内收到包含共享时刻的有效 7d 周期观测时，将待定共享的 valid_from 前移到周期起点；
+// 若该观测已共享至某拼车池，同时为同池同额度组（含多人共享同一 account_key 与自定义合并额度组）内尚待确定起点的共享前移。
+func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, accountID int64, accountKey string, effObsAt, cycleStart, resetAt, now int64) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT id, pool_id, created_at, valid_from
 		FROM shares
@@ -868,7 +869,15 @@ func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, acco
 		return nil, err
 	}
 
+	affectedSet := map[string]bool{}
 	var affected []string
+	markAffected := func(pid string) {
+		if !affectedSet[pid] {
+			affectedSet[pid] = true
+			affected = append(affected, pid)
+		}
+	}
+
 	for _, ps := range list {
 		if now > ps.createdAt+shareAdvanceWindow {
 			_, _ = tx.ExecContext(ctx, `UPDATE shares SET start_resolved = 1 WHERE id = ?`, ps.id)
@@ -884,9 +893,98 @@ func advancePendingSharesTx(ctx context.Context, tx *sql.Tx, userID string, acco
 			`, newFrom, ps.id); err != nil {
 				return nil, err
 			}
-			affected = append(affected, ps.poolID)
+			markAffected(ps.poolID)
 		}
 	}
+
+	// 若该 7d 观测本身已共享至拼车池（包含刚被上一步前移覆盖的池），继续前移同池同额度组内其他待定共享。
+	pRows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT pool_id
+		FROM shares
+		WHERE user_id = ? AND account_id = ?
+			AND ? >= valid_from
+			AND (valid_to IS NULL OR ? < valid_to)
+	`, userID, accountID, effObsAt, effObsAt)
+	if err != nil {
+		return nil, err
+	}
+	var sharedPools []string
+	for pRows.Next() {
+		var pid string
+		if err := pRows.Scan(&pid); err != nil {
+			pRows.Close()
+			return nil, err
+		}
+		sharedPools = append(sharedPools, pid)
+	}
+	pRows.Close()
+	if err := pRows.Err(); err != nil {
+		return nil, err
+	}
+
+	for _, pid := range sharedPools {
+		peerRows, err := tx.QueryContext(ctx, `
+			SELECT DISTINCT s.id, s.created_at, s.valid_from
+			FROM shares s
+			JOIN accounts a ON a.id = s.account_id
+			WHERE s.pool_id = ?
+				AND s.start_resolved = 0
+				AND a.kind = 'login'
+				AND (
+					a.account_key = ?
+					OR EXISTS (
+						SELECT 1
+						FROM quota_group_accounts qga1
+						JOIN quota_groups qg ON qg.id = qga1.group_id
+						JOIN quota_group_accounts qga2 ON qga2.group_id = qga1.group_id
+						WHERE qg.pool_id = s.pool_id
+							AND qga1.account_key = ?
+							AND qga1.valid_from <= ?
+							AND (qga1.valid_to IS NULL OR ? < qga1.valid_to)
+							AND qga2.account_key = a.account_key
+							AND qga2.valid_from <= s.created_at
+							AND (qga2.valid_to IS NULL OR s.created_at < qga2.valid_to)
+					)
+				)
+		`, pid, accountKey, accountKey, effObsAt, effObsAt)
+		if err != nil {
+			return nil, err
+		}
+		var peers []pendingShare
+		for peerRows.Next() {
+			var ps pendingShare
+			ps.poolID = pid
+			if err := peerRows.Scan(&ps.id, &ps.createdAt, &ps.validFrom); err != nil {
+				peerRows.Close()
+				return nil, err
+			}
+			peers = append(peers, ps)
+		}
+		peerRows.Close()
+		if err := peerRows.Err(); err != nil {
+			return nil, err
+		}
+
+		for _, ps := range peers {
+			if now > ps.createdAt+shareAdvanceWindow {
+				_, _ = tx.ExecContext(ctx, `UPDATE shares SET start_resolved = 1 WHERE id = ?`, ps.id)
+				continue
+			}
+			if cycleStart <= ps.createdAt && ps.createdAt < resetAt {
+				newFrom := ps.validFrom
+				if cycleStart < newFrom {
+					newFrom = cycleStart
+				}
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE shares SET valid_from = ?, start_resolved = 1 WHERE id = ?
+				`, newFrom, ps.id); err != nil {
+					return nil, err
+				}
+				markAffected(pid)
+			}
+		}
+	}
+
 	return affected, nil
 }
 
