@@ -179,6 +179,9 @@ export default function PersonalCyclesPage() {
                         >
                           {cycleStatusLabel(cyc.status)}
                         </span>
+                        {cyc.drop_times?.map((ts) => (
+                          <span key={ts} className="status-pill neutral">已用比例回落 · {formatDateTime(ts)}</span>
+                        ))}
                         {cyc.unknown_window && (
                           <span className="status-pill delayed">
                             {cyc.unknown_window_label || '未知窗口'}
@@ -235,7 +238,7 @@ export default function PersonalCyclesPage() {
                       {cyc.post_exhaustion && (
                         <div className="notice-bar warn">
                           <span>
-                            额度耗尽后用量（≥99.5% 之后）：
+                            额度耗尽后用量（≥99.5% 至恢复或重置）：
                             <span className="mono">{formatTokens(tokensTotal(cyc.post_exhaustion.tokens))}</span> Token，折算{' '}
                             <span className="mono">{formatUSD(cyc.post_exhaustion.usd, true)}</span>（
                             <span className="mono">{formatInt(cyc.post_exhaustion.event_count)}</span> 条事件）

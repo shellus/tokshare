@@ -82,6 +82,7 @@ func Compute(in Input) Result {
 				ConflictObservations: wc.conflictObs,
 				UsedFraction:         clamp01(wc.usedFraction),
 				UsedPercent:          clamp01(wc.usedFraction) * 100.0,
+				DropTimes:            wc.drops,
 				ExhaustedAt:          wc.exhaustedAt,
 				ObservationCount:     len(wc.obs),
 				LastObservedAt:       wc.lastObservedAt,
@@ -176,8 +177,8 @@ func Compute(in Input) Result {
 				chosen.eventHostIDs[ev.HostID] = true
 			}
 
-			// 额度耗尽后用量：used 达到 99.5% 到重置之间的事件单列，不计入份额。
-			if chosen.wc.exhaustedAt > 0 && ev.evTS >= chosen.wc.exhaustedAt {
+			// 额度耗尽后用量：used 达到 99.5% 到恢复或重置之间的事件单列，不计入份额。
+			if chosen.wc.isExhaustedAt(ev.evTS) {
 				chosen.postTokens = addTokens(chosen.postTokens, ev.Tokens)
 				chosen.postUSD += ev.price.USD
 				chosen.postCount++
@@ -254,8 +255,9 @@ func Compute(in Input) Result {
 			rt.out.UnmatchedModels = finalizeModelBuckets(rt.unmatchedModels, isPersonal)
 			if rt.postCount > 0 {
 				rt.out.PostExhaustion = &PostExhaustionUsage{
-					From:       rt.wc.exhaustedAt,
-					To:         rt.wc.endsAt,
+					Intervals:  rt.wc.exhausted,
+					From:       rt.wc.exhausted[0].From,
+					To:         rt.wc.exhausted[len(rt.wc.exhausted)-1].To,
 					Tokens:     rt.postTokens,
 					USD:        rt.postUSD,
 					EventCount: rt.postCount,
@@ -303,7 +305,7 @@ func Compute(in Input) Result {
 			var samples []float64
 			for _, rt := range ep.cycles {
 				isEnded := rt.wc.endsAt <= in.Now || rt.wc.earlyReset
-				if !rt.wc.unknownWindow && isEnded && rt.out.Complete && rt.wc.usedFraction >= KMinUsedFraction-1e-9 {
+				if !rt.wc.unknownWindow && isEnded && len(rt.wc.drops) == 0 && rt.out.Complete && rt.wc.usedFraction >= KMinUsedFraction-1e-9 {
 					usedPct := rt.wc.usedFraction * 100.0
 					if usedPct > 0 {
 						samples = append(samples, rt.quotaUSD/usedPct)

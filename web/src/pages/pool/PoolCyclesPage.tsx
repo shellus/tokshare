@@ -416,6 +416,9 @@ function CycleDetailPanel({
           >
             {cycleStatusLabel(cycle.status)}
           </span>
+          {cycle.drop_times?.map((ts) => (
+            <span key={ts} className="status-pill neutral">已用比例回落 · {formatDateTime(ts)}</span>
+          ))}
           <span className={`status-pill ${cycle.complete ? 'online' : 'delayed'}`}>
             {cycle.complete ? '覆盖完整' : '覆盖不完整'}
           </span>
@@ -826,11 +829,13 @@ function CycleDetailPanel({
         {cycle.post_exhaustion && (
           <div>
             <div className="section-label">
-              额度耗尽后用量（≥99.5% 至重置期间，不计入份额，可能走 AI 点数或其他额度）
+              额度耗尽后用量（≥99.5% 至恢复或重置，不计入份额，可能走 AI 点数或其他额度）
             </div>
             <div className="notice-bar">
               <div className="tabular-nums">
-                时段：<span className="mono">{formatDateTime(cycle.post_exhaustion.from)} ~ {formatDateTime(cycle.post_exhaustion.to)}</span> · 合计{' '}
+                时段：<span className="mono">{(cycle.post_exhaustion.intervals ?? [cycle.post_exhaustion])
+                  .map(({ from, to }) => formatDateTime(from) + ' ~ ' + formatDateTime(to))
+                  .join('、')}</span> · 合计{' '}
                 <strong className="mono text-strong">{formatTokens(tokensTotal(cycle.post_exhaustion.tokens))}</strong> Token · 折算{' '}
                 <strong className="mono text-strong">{formatUSD(cycle.post_exhaustion.usd, true)}</strong>（
                 <span className="mono">{formatInt(cycle.post_exhaustion.event_count)}</span> 条事件）

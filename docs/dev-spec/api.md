@@ -1334,6 +1334,7 @@
 ```
 
 字段枚举说明：
+- `drop_times` 为周期内已确认回落的起始时间列表（UTC 毫秒）。`exhausted_at` 只表示尚未恢复的耗尽起点。耗尽后用量按 `post_exhaustion.intervals` 的各个 `[from, to)` 区间合计，外层 `from/to` 仅表示整体范围。
 - `status`：`active`、`ended`、`early_reset`、`conflict`（冲突时返回 `conflict_hint` 与 `conflict_observations`）。
 - `k_status`：`calibrated`、`insufficient_samples`、`unavailable`。
 - `quota_weighted` / `quota_usd` / `applied_weights`：仅当周期内实际命中了内置模型额度权重（如 `gemini-4-carbon` 3×）时返回。`reported_usd` 与成员 `usd` 始终保持 API 列表价口径；加权周期的 `quota_usd`（及成员/账号的 `quota_usd`）为按模型额度权重折算的额度等值美元，用于计算 `share`、`k`、`expected_usd`、`gap_usd` 与 `quota_value.coverage_ratio`。

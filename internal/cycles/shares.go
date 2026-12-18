@@ -412,8 +412,13 @@ func detectSuspiciousIntervals(rt *cycleRuntime, relHosts []Host, nickByUser map
 		used float64
 	}
 	var pts []maxPt
+	drops := c.drops
 	curMax := -1.0
 	for _, o := range c.obs {
+		if len(drops) > 0 && o.obsTS >= drops[0] {
+			curMax = -1
+			drops = drops[1:]
+		}
 		if o.UsedFraction < curMax-1e-12 {
 			continue
 		}

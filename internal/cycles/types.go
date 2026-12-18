@@ -30,11 +30,11 @@ const (
 	// ConflictMinDurationMs 是冲突判定的持续时间下限（cycles.md：30 分钟）。
 	ConflictMinDurationMs int64 = 30 * 60 * 1000
 
-	// EarlyResetDropThreshold 是提前重置判定的同账号下降阈值（cycles.md：超过 5 个百分点）。
-	EarlyResetDropThreshold = 0.05
+	// DropThreshold 是确认回落的同账号下降阈值（cycles.md：超过 5 个百分点）。
+	DropThreshold = 0.05
 
-	// EarlyResetConfirmDurationMs 是同 reset_at 下判定提前重置/补额的持续低位确认窗口（cycles.md：5 分钟）。
-	EarlyResetConfirmDurationMs int64 = 5 * 60 * 1000
+	// DropConfirmDurationMs 是同 reset_at 下判定回落的持续低位确认窗口（cycles.md：5 分钟）。
+	DropConfirmDurationMs int64 = 5 * 60 * 1000
 
 	// ExhaustedThreshold 是额度耗尽后用量分界线（cycles.md：used >= 99.5%）。
 	ExhaustedThreshold = 0.995
@@ -243,14 +243,20 @@ type ModelUsage struct {
 	EventCount      int64        `json:"event_count"`
 }
 
-// PostExhaustionUsage 单列官方额度达到 99.5% 之后到重置之间的用量（不计入份额）。
+type ExhaustionInterval struct {
+	From int64 `json:"from"`
+	To   int64 `json:"to"`
+}
+
+// PostExhaustionUsage 只累计耗尽区间内的事件。
 type PostExhaustionUsage struct {
-	From       int64         `json:"from"`
-	To         int64         `json:"to"`
-	Tokens     model.Tokens  `json:"tokens"`
-	USD        float64       `json:"usd"`
-	EventCount int64         `json:"event_count"`
-	Members    []MemberUsage `json:"members,omitempty"`
+	Intervals  []ExhaustionInterval `json:"intervals"`
+	From       int64                `json:"from"`
+	To         int64                `json:"to"`
+	Tokens     model.Tokens         `json:"tokens"`
+	USD        float64              `json:"usd"`
+	EventCount int64                `json:"event_count"`
+	Members    []MemberUsage        `json:"members,omitempty"`
 }
 
 // ConflictObservation 展示产生冲突的各主机/账号各自给出的观测。
@@ -339,6 +345,7 @@ type Cycle struct {
 	ConflictObservations []ConflictObservation `json:"conflict_observations,omitempty"`
 	UsedFraction         float64               `json:"used_fraction"`
 	UsedPercent          float64               `json:"used_percent"`
+	DropTimes            []int64               `json:"drop_times,omitempty"`
 	ExhaustedAt          int64                 `json:"exhausted_at,omitempty"`
 	ObservationCount     int                   `json:"observation_count"`
 	LastObservedAt       int64                 `json:"last_observed_at,omitempty"`

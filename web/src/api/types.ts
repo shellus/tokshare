@@ -623,6 +623,7 @@ export interface CycleModelUsage {
 }
 
 export interface PostExhaustionUsage {
+  intervals?: { from: number; to: number }[];
   from: number;
   to: number;
   tokens: TokensBreakdown;
@@ -746,6 +747,7 @@ export interface Cycle {
   conflict_observations?: ConflictObservation[];
   used_fraction: number;
   used_percent: number;
+  drop_times?: number[];
   exhausted_at?: number;
   observation_count: number;
   last_observed_at?: number;

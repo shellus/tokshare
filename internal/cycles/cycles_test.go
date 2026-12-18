@@ -265,7 +265,7 @@ func TestRule5_DelayedAccountDoesNotLowerUsedOrTriggerEarlyReset(t *testing.T) {
 	}
 }
 
-func TestRule5_ConfirmedEarlyResetAndDelayedAccountRouting(t *testing.T) {
+func TestRule5_ConfirmedDropKeepsCycleAndIgnoresDelayedHigh(t *testing.T) {
 	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	resetAt := ms(base.Add(5 * time.Hour))
 	splitTime := ms(base.Add(60 * time.Minute))
@@ -278,36 +278,57 @@ func TestRule5_ConfirmedEarlyResetAndDelayedAccountRouting(t *testing.T) {
 		PoolID:       "pol_1",
 		PoolProvider: model.ProviderGoogle,
 		Observations: []SharedObservation{
-			// 提前重置前
+			// 回落前
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.60, ResetAt: resetAt, ObservedAt: ms(base.Add(20 * time.Minute))}, UserID: "u1", HostID: "h1"},
 			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.58, ResetAt: resetAt, ObservedAt: ms(base.Add(25 * time.Minute))}, UserID: "u2", HostID: "h2"},
-			// 账号 A 在 11:00 观测到下降至 10%，并在 11:05 确认仍处于低位 12% -> 确认提前重置
+			// 账号 A 在 11:00 观测到下降至 10%，并在 11:05 确认仍处于低位 12% -> 确认回落
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.10, ResetAt: resetAt, ObservedAt: splitTime}, UserID: "u1", HostID: "h1"},
 			{Observation: model.Observation{AccountRef: "accA", QuotaPool: "gemini-5h", UsedFraction: 0.12, ResetAt: resetAt, ObservedAt: ms(base.Add(65 * time.Minute))}, UserID: "u1", HostID: "h1"},
-			// 账号 B 在 11:08 仍未收到刷新，报 0.58 -> 应归入旧周期，不拉高新周期的 used！
+			// 账号 B 在 11:08 仍未收到刷新，报 0.58 -> 不拉高已用比例
 			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.58, ResetAt: resetAt, ObservedAt: ms(base.Add(68 * time.Minute))}, UserID: "u2", HostID: "h2"},
-			// 账号 B 在 11:15 终于观测到低位 0.18 -> 切换到新周期
+			// 账号 B 在 11:15 终于观测到低位 0.18 -> 恢复采纳
 			{Observation: model.Observation{AccountRef: "accB", QuotaPool: "gemini-5h", UsedFraction: 0.18, ResetAt: resetAt, ObservedAt: ms(base.Add(75 * time.Minute))}, UserID: "u2", HostID: "h2"},
 		},
 	}
 
+	in.Events = []SharedEvent{
+		usdEvent("before", splitTime-1, "u1", "h1", "accA", "test-gemini", 20),
+		usdEvent("after", splitTime, "u2", "h2", "accB", "test-gemini", 10),
+	}
 	res := Compute(in)
-	if len(res.Cycles) != 2 {
-		t.Fatalf("确认提前重置应拆为 2 个周期，got %d", len(res.Cycles))
+	if len(res.Cycles) != 1 {
+		t.Fatalf("cycles=%d", len(res.Cycles))
 	}
-	// Cycles 按 StartsAt 倒序：索引 0 为新周期，索引 1 为旧周期
-	newC, oldC := res.Cycles[0], res.Cycles[1]
-	if !oldC.EarlyReset || oldC.Status != StatusEarlyReset || oldC.EndsAt != splitTime {
-		t.Errorf("旧周期应标记 early_reset 并在 splitTime 关闭，got %+v", oldC)
+	c := res.Cycles[0]
+	if c.EarlyReset || c.StartsAt != ms(base) || c.EndsAt != resetAt || len(c.DropTimes) != 1 || c.DropTimes[0] != splitTime || c.UsedFraction != 0.18 || len(c.Members) != 2 || c.ReportedUSD != 30 {
+		t.Fatalf("回落后应保留整个周期的成员用量: %+v", c)
 	}
-	if !almostEqual(oldC.UsedFraction, 0.60, 1e-9) {
-		t.Errorf("旧周期 used 应为 0.60，got %.4f", oldC.UsedFraction)
+}
+
+func TestExhaustionRecoveryAndSecondExhaustion(t *testing.T) {
+	start := ms(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	at := func(min int64) int64 { return start + min*60000 }
+	in := Input{Now: at(90), Pricing: syntheticPricing(), PoolRules: syntheticRules(), PoolID: "pol_1", PoolProvider: model.ProviderGoogle}
+	observe := func(min int64, used float64) {
+		in.Observations = append(in.Observations, SharedObservation{Observation: model.Observation{AccountRef: "a", QuotaPool: "gemini-5h", UsedFraction: used, ResetAt: at(300), ObservedAt: at(min)}, UserID: "u1", HostID: "h1"})
 	}
-	if newC.StartsAt != splitTime || newC.EndsAt != resetAt || newC.EarlyReset {
-		t.Errorf("新周期起点应为 splitTime，终点为 resetAt，got %+v", newC)
+	observe(10, 1)
+	observe(20, 0)
+	observe(25, 0.1)
+	in.Events = []SharedEvent{
+		usdEvent("pre", at(9), "u1", "h1", "a", "test-gemini", 10),
+		usdEvent("during", at(10), "u1", "h1", "a", "test-gemini", 5),
+		usdEvent("back", at(20), "u1", "h1", "a", "test-gemini", 20),
 	}
-	if !almostEqual(newC.UsedFraction, 0.18, 1e-9) {
-		t.Errorf("新周期 used 应为 0.18（未被延迟账号的 0.58 污染），got %.4f", newC.UsedFraction)
+	c := Compute(in).Cycles[0]
+	if c.ExhaustedAt != 0 || c.ReportedUSD != 30 || c.PostExhaustion == nil || c.PostExhaustion.To != at(20) || c.PostExhaustion.USD != 5 {
+		t.Fatalf("恢复后归属错误 %+v", c)
+	}
+	observe(40, 1)
+	in.Events = append(in.Events, usdEvent("again", at(41), "u1", "h1", "a", "test-gemini", 7))
+	c = Compute(in).Cycles[0]
+	if c.ExhaustedAt != at(40) || c.ReportedUSD != 30 || c.PostExhaustion == nil || len(c.PostExhaustion.Intervals) != 2 || c.PostExhaustion.USD != 12 {
+		t.Fatalf("再次耗尽归属错误 %+v", c)
 	}
 }
 
