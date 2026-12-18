@@ -101,7 +101,7 @@ func TestE2E_RealBinaries_FullClientLifecycle(t *testing.T) {
 			t.Fatalf("期望已安装二进制 %s: %v", installedTok, err)
 		}
 
-		// 2. statusLine hook 转发原命令输出不变 + 配额观测落入 spool。
+		// 2. 已有状态栏不被改动；用户组合的 `-- 下游命令` 输出原样透传 + 配额观测落入 spool。
 		resetTS := time.Now().UTC().Add(3 * time.Hour).Format(time.RFC3339)
 		slPayload := fmt.Sprintf(`{
 			"product":"antigravity",
@@ -110,7 +110,7 @@ func TestE2E_RealBinaries_FullClientLifecycle(t *testing.T) {
 			"plan_tier":"pro",
 			"quota":{"gemini-5h":{"remaining_fraction":0.62,"reset_time":%q}}
 		}`, resetTS)
-		slOut := runCmd(t, installedTok, env, strings.NewReader(slPayload), "hook", "statusline", "--client", "antigravity-cli")
+		slOut := runCmd(t, installedTok, env, strings.NewReader(slPayload), "hook", "statusline", "--client", "antigravity-cli", "--", "echo", "ORIG_AGY_SL_OK")
 		if !strings.Contains(slOut, "ORIG_AGY_SL_OK") {
 			t.Fatalf("statusLine 原命令输出应原样透传，got %q", slOut)
 		}

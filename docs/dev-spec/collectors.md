@@ -44,8 +44,9 @@ App：官方 App 2.x 支持 Sidecar（`~/.gemini/config/sidecars/` 或插件 `~/
 
 ### 接入 statusLine
 
-- `install` 备份 `settings.json`，写入 `tokshare hook statusline`，把原 `statusLine` 配置存入 tokshare 状态目录。
-- hook 读完 stdin 后追加到本地 spool 文件（按大小轮转，agent 读取入库后清理；不依赖 agent 在运行），再把相同 stdin 交给原命令，原样输出其 stdout 与退出码；没有原命令时把 `stack_with_default` 设为 true 且不输出内容，保留内置状态栏。
+- 状态栏归用户或其配置工具管理，tokshare 不接管已有命令。`install` 仅在 `statusLine` 没有命令时备份 `settings.json` 并写入 `tokshare hook statusline`（Antigravity CLI 同时设 `stack_with_default: true`，不输出内容，保留内置状态栏）。
+- 已有其他命令时 install 不改动文件，只提示组合命令 `tokshare hook statusline --client <客户端> -- <原命令>`，由用户在管理该配置的地方改写；已有命令本身包含 tokshare hook（外部组合）时只在安装清单登记 `external`，供状态检查与额度探针识别，uninstall 不还原。
+- hook 读完 stdin 后追加到本地 spool 文件（按大小轮转，agent 读取入库后清理；不依赖 agent 在运行），再把相同 stdin 交给下游命令，原样输出其 stdout 与退出码。下游命令取 `--` 之后的参数（按空格拼接交给 shell，含空格的参数需在原命令中自行引用）；未给出时沿用旧版 install 保存在 `install/hook-<client>.json` 的原命令；都没有时不输出内容。Windows Antigravity CLI 的 `hook-agy.cmd` 包装透传 `%*`。
 - hook 自身耗时预算 50 毫秒，任何错误都不影响原命令。spool 只保留配额、账号、会话 ID 字段。
 - `uninstall` 仅在当前值仍为 tokshare 写入的值时还原；已被用户改动则提示，不覆盖。
 

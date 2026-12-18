@@ -20,7 +20,7 @@
 | `tokshare target add/list/remove` | 管理多个目标 |
 | `tokshare status` / `doctor` | 显示采集器、账号、配额来源、各目标上报状态；`doctor` 先列诊断结论与处理方法，`doctor --fix` 自动处理可修复项（只动 tokshare 自己的进程） |
 | `tokshare update` | 立即检查并升级，或设置 `auto`/`notify`/`off` |
-| `tokshare hook statusline` | 供 statusLine 调用，快速落盘后转发原命令 |
+| `tokshare hook statusline` | 供 statusLine 调用，快速落盘后转发 `--` 之后的下游命令 |
 | `tokshare hook plugin` | App 插件进程入口 |
 
 自启方式：Windows 用户级计划任务，macOS LaunchAgent，Linux systemd user unit。SQLite 使用纯 Go 驱动（modernc），保证免 CGO 交叉编译。

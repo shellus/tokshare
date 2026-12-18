@@ -59,8 +59,9 @@ func TestThirdParty_ByteForByteRestoreAndUserModificationProtection(t *testing.T
 	}
 
 	// 故意使用非标准缩进、保留键顺序和尾部空行，以严格测试逐字节还原！
-	origAgyBytes := []byte("{\n    \"theme\": \"dark\",\n    \"statusLine\": { \"type\": \"command\", \"command\": \"echo orig-agy\", \"padding\": 1 }\n}\n\n")
-	origClaudeBytes := []byte("{\n\t\"model\": \"sonnet\",\n\t\"statusLine\": {\"type\": \"command\", \"command\": \"echo orig-claude\", \"padding\": 2}\n}\n")
+	// 已有 statusLine 命令时 tokshare 不改动（见 existing_statusline_is_never_modified），此处只测无命令时的接入与还原。
+	origAgyBytes := []byte("{\n    \"theme\": \"dark\",\n    \"statusLine\": { \"padding\": 1 }\n}\n\n")
+	origClaudeBytes := []byte("{\n\t\"model\": \"sonnet\"\n}\n")
 
 	agySettings := filepath.Join(agyCLIDir, "settings.json")
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
@@ -86,14 +87,10 @@ func TestThirdParty_ByteForByteRestoreAndUserModificationProtection(t *testing.T
 		t.Fatalf("second IntegrateThirdParty failed: %v", err)
 	}
 
-	// 检查原命令已保存到 hook 状态目录。
+	// 原本没有命令：hook 无需转发。
 	savedAgy, err := hook.LoadSavedStatusLine(layout, model.ClientAntigravityCLI)
-	if err != nil || savedAgy.ActiveOriginalCommand() != "echo orig-agy" {
+	if err != nil || savedAgy.ActiveOriginalCommand() != "" {
 		t.Fatalf("saved agy statusline = %+v, err=%v", savedAgy, err)
-	}
-	savedClaude, err := hook.LoadSavedStatusLine(layout, model.ClientClaudeCode)
-	if err != nil || savedClaude.ActiveOriginalCommand() != "echo orig-claude" {
-		t.Fatalf("saved claude statusline = %+v, err=%v", savedClaude, err)
 	}
 
 	// 检查 App 插件已写入符合官方 plugin.json / sidecars 文档的正确结构。
@@ -236,7 +233,7 @@ func TestThirdParty_ByteForByteRestoreAndUserModificationProtection(t *testing.T
 			t.Fatalf("claude expected restored_partial, got %+v", byTarget[TargetClaudeCodeStatusLine])
 		}
 		gotClaude2, _ := os.ReadFile(claudeSettings)
-		if !strings.Contains(string(gotClaude2), `"keep-me"`) || !strings.Contains(string(gotClaude2), `"echo orig-claude"`) {
+		if !strings.Contains(string(gotClaude2), `"keep-me"`) || strings.Contains(string(gotClaude2), "statusLine") {
 			t.Fatalf("claude partial restore lost user key or original statusLine: %s", string(gotClaude2))
 		}
 
@@ -794,4 +791,76 @@ func TestUninstallWindowsTask_StopsProcessesEvenWhenTaskMissing(t *testing.T) {
 	if stoppedRoot != layout.Root {
 		t.Fatalf("StopProcesses called with %q, want %q", stoppedRoot, layout.Root)
 	}
+}
+
+func TestThirdParty_ExistingStatusLineIsNeverModified(t *testing.T) {
+	home := t.TempDir()
+	layout := config.Layout{Root: filepath.Join(t.TempDir(), ".tokshare")}
+	tokBin := filepath.Join(layout.Bin(), "tokshare")
+	agyDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	claudeDir := filepath.Join(home, ".claude")
+	for _, d := range []string{agyDir, claudeDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hookAgy := HookStatusLineCommand(tokBin, model.ClientAntigravityCLI, "linux")
+	agyBytes := []byte("{\n  \"statusLine\": {\"type\": \"command\", \"command\": \"example-bar\"}\n}\n")
+	composed, _ := json.Marshal(hookAgyFor(tokBin) + " -- example-bar")
+	claudeBytes := []byte(`{"statusLine": {"type": "command", "command": ` + string(composed) + `}}` + "\n")
+	agySettings := filepath.Join(agyDir, "settings.json")
+	claudeSettings := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(agySettings, agyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeSettings, claudeBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := IntegrateOptions{Layout: layout, HomeDir: home, TokshareBin: tokBin, OS: "linux"}
+	for i := 0; i < 2; i++ {
+		results, err := IntegrateThirdParty(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		by := map[string]IntegrateResult{}
+		for _, r := range results {
+			by[r.Target] = r
+		}
+		agy := by[TargetAntigravityCLIStatusLine]
+		if agy.Action != "skipped_existing" || !strings.Contains(agy.Warning, hookAgy+" -- example-bar") {
+			t.Fatalf("agy expected skipped_existing with composed hint, got %+v", agy)
+		}
+		if by[TargetClaudeCodeStatusLine].Action != "skipped_external" {
+			t.Fatalf("claude expected skipped_external, got %+v", by[TargetClaudeCodeStatusLine])
+		}
+	}
+	for path, want := range map[string][]byte{agySettings: agyBytes, claudeSettings: claudeBytes} {
+		if got, _ := os.ReadFile(path); !bytes.Equal(got, want) {
+			t.Fatalf("%s was modified: %q", path, got)
+		}
+	}
+	if ok, _ := IsStatusLineIntegrated(layout, model.ClientAntigravityCLI); ok {
+		t.Fatal("agy with a foreign command must not count as integrated")
+	}
+	if ok, reason := IsStatusLineIntegrated(layout, model.ClientClaudeCode); !ok {
+		t.Fatalf("externally composed claude command should count as integrated: %s", reason)
+	}
+	results, err := RestoreThirdParty(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.Target == TargetClaudeCodeStatusLine && r.Action != "skipped_external" {
+			t.Fatalf("external entry must not be restored: %+v", r)
+		}
+	}
+	for path, want := range map[string][]byte{agySettings: agyBytes, claudeSettings: claudeBytes} {
+		if got, _ := os.ReadFile(path); !bytes.Equal(got, want) {
+			t.Fatalf("%s was modified by uninstall: %q", path, got)
+		}
+	}
+}
+
+func hookAgyFor(tokBin string) string {
+	return HookStatusLineCommand(tokBin, model.ClientClaudeCode, "linux")
 }

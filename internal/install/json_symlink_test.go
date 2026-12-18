@@ -29,8 +29,7 @@ func TestSurgicalJSONEdit_PreservesOrderIndentBOMCRLFAndNoHTMLEscape(t *testing.
 		"    \"zebra\": \"a && b > c < d\",\r\n" +
 		"    \"alpha\": 42,\r\n" +
 		"    \"statusLine\": {\r\n" +
-		"        \"type\": \"command\",\r\n" +
-		"        \"command\": \"echo x && y > /dev/null\"\r\n" +
+		"        \"padding\": 3\r\n" +
 		"    },\r\n" +
 		"    \"middle\": [1, 2, 3]\r\n" +
 		"}\r\n\r\n"

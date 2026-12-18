@@ -28,7 +28,7 @@ curl -fsSL <服务器>/download/install.sh | sh -s -- --server <服务器> --key
 & ([scriptblock]::Create((irm <服务器>/download/install.ps1))) -Server <服务器> -Key <个人KEY> -Pool <拼车KEY> -Name <昵称> -NonInteractive
 ```
 
-脚本会下载并校验客户端，安装到 `~/.tokshare/bin/`，接入 Antigravity CLI、Claude Code 的 statusLine 和 Antigravity App 插件（原配置先备份），注册用户级自启并立即运行。不需要管理员权限，不要用 sudo。
+脚本会下载并校验客户端，安装到 `~/.tokshare/bin/`，接入 Antigravity CLI、Claude Code 的 statusLine（仅限尚未配置状态栏命令的客户端）和 Antigravity App 插件（原配置先备份），注册用户级自启并立即运行。不需要管理员权限，不要用 sudo。
 
 ## 3. 验证
 
@@ -45,7 +45,8 @@ curl -fsSL <服务器>/download/install.sh | sh -s -- --server <服务器> --key
 
 ## 不要做
 
-- 不要手动改 statusLine、插件或其他第三方配置；只由安装与卸载命令处理，卸载时能还原。
+- 不要手动改插件或其他第三方配置；只由安装与卸载命令处理，卸载时能还原。
+- 已有状态栏命令的客户端，install 会原样保留并输出组合命令提示；如需采集额度，把提示转告用户，由用户在管理该配置的地方改成 `tokshare hook statusline --client <客户端> -- <原命令>`，不要替用户改写。
 - 不要把 KEY 写进仓库、日志或发给其他服务。
 - 不要替用户决定共享哪些账号。
 

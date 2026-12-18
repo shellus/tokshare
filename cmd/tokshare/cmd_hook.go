@@ -48,12 +48,15 @@ func runHookStatusLine(args []string) error {
 	_ = fs.Parse(args)
 
 	client := model.Client(*clientStr)
-	var origCmd string
+	// `--` 之后的参数是下游状态栏命令，按空格拼接后交给 shell；未给出时沿用 install 保存的原命令。
+	origCmd := strings.Join(fs.Args(), " ")
 	var layout config.Layout
 	if root, err := config.Home(); err == nil {
 		layout = config.Layout{Root: root}
-		if saved, err := hook.LoadSavedStatusLine(layout, client); err == nil {
-			origCmd = saved.ActiveOriginalCommand()
+		if origCmd == "" {
+			if saved, err := hook.LoadSavedStatusLine(layout, client); err == nil {
+				origCmd = saved.ActiveOriginalCommand()
+			}
 		}
 	}
 

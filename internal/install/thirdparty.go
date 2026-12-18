@@ -47,6 +47,8 @@ type BackupEntry struct {
 	SidecarsParentExist bool              `json:"sidecars_parent_exist,omitempty"`
 	PluginFiles         map[string]string `json:"plugin_files,omitempty"` // relPath -> written sha256
 	PluginBackups       map[string]string `json:"plugin_backups,omitempty"`
+	// External 表示 statusLine 由用户或其他配置工具组合接入 tokshare，install 未写入，uninstall 不还原。
+	External bool `json:"external,omitempty"`
 }
 
 // IntegrateOptions 配置第三方工具接入路径（测试时传入临时 HomeDir，绝不触碰真实配置）。
@@ -62,7 +64,7 @@ type IntegrateOptions struct {
 type IntegrateResult struct {
 	Target  string
 	Path    string
-	Action  string // installed / updated / skipped_not_found / skipped_invalid_json
+	Action  string // installed / updated / skipped_existing / skipped_external / skipped_not_found / skipped_invalid_json
 	Message string
 	Warning string
 }
@@ -70,7 +72,7 @@ type IntegrateResult struct {
 type RestoreResult struct {
 	Target  string
 	Path    string
-	Action  string // restored / restored_partial / removed / skipped_modified / already_removed
+	Action  string // restored / restored_partial / removed / skipped_modified / skipped_external / already_removed
 	Warning string
 }
 
@@ -189,7 +191,7 @@ func ensureWindowsAgyWrapper(tokshareBin string) error {
 	}
 	wrapper := filepath.Join(filepath.Dir(tokshareBin), "hook-agy.cmd")
 	base := filepath.Base(tokshareBin)
-	content := fmt.Sprintf("@echo off\r\n\"%%~dp0%s\" hook statusline --client %s\r\n", base, model.ClientAntigravityCLI)
+	content := fmt.Sprintf("@echo off\r\n\"%%~dp0%s\" hook statusline --client %s %%*\r\n", base, model.ClientAntigravityCLI)
 	return config.WriteFileAtomic(wrapper, []byte(content), 0o755)
 }
 
@@ -330,8 +332,34 @@ func integrateStatusLine(opts IntegrateOptions, manifest *BackupManifest, target
 	}
 	curCmd, _ := curSL["command"].(string)
 
-	// 若当前命令已经是 tokshare 写入的 hook 命令，则幂等更新，绝不覆盖原始备份！
-	alreadyHooked := existingEntry != nil && curCmd != "" && (curCmd == existingEntry.WrittenCommand || isTokshareHookCmd(curCmd, client))
+	// 已有 statusLine 命令且不是 tokshare 上次写入的值：绝不改动，状态栏归用户或其他配置工具管理。
+	alreadyHooked := existingEntry != nil && !existingEntry.External && curCmd != "" && curCmd == existingEntry.WrittenCommand
+	if curCmd != "" && !alreadyHooked {
+		if isTokshareHookCmd(curCmd, client) {
+			// 外部已把 tokshare 组合进命令：仅登记供状态检查使用；命令即事实，清理隐藏的转发状态。
+			if existingEntry != nil && existingEntry.BackupFile != "" {
+				_ = os.Remove(filepath.Join(backupsDir(opts.Layout), existingEntry.BackupFile))
+			}
+			_ = os.Remove(hook.SavedStatusLinePath(opts.Layout, client))
+			manifest.upsert(BackupEntry{
+				ID:             targetID,
+				Kind:           "statusline",
+				Client:         client,
+				TargetPath:     settingsPath,
+				Existed:        existed,
+				WrittenCommand: curCmd,
+				External:       true,
+			})
+			return IntegrateResult{Target: targetID, Path: settingsPath, Action: "skipped_external"}, nil
+		}
+		return IntegrateResult{
+			Target: targetID,
+			Path:   settingsPath,
+			Action: "skipped_existing",
+			Warning: fmt.Sprintf("%s 已配置 statusLine，tokshare 不改动；如需采集额度，请在管理该配置的地方把命令改为：%s -- %s",
+				settingsPath, hookCmd, curCmd),
+		}, nil
+	}
 
 	var entry BackupEntry
 	if alreadyHooked {
@@ -609,6 +637,10 @@ func RestoreThirdParty(layout config.Layout) ([]RestoreResult, error) {
 	for _, e := range manifest.Entries {
 		switch e.Kind {
 		case "statusline":
+			if e.External {
+				results = append(results, RestoreResult{Target: e.ID, Path: e.TargetPath, Action: "skipped_external"})
+				continue
+			}
 			res, keep, err := restoreStatusLineEntry(layout, e)
 			if err != nil {
 				return results, err
